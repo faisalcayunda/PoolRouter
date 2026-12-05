@@ -8,3 +8,10 @@ deploy/compose/secrets/
 # Aturan kerja agen dan catatan pengambilalihan bersifat lokal; repo dipindah setelah proyek selesai
 CLAUDE.md
 .takeover/
+
+# docs-site (generated and local files)
+docs-site/node_modules
+docs-site/build
+docs-site/.docusaurus
+docs-site/docs/api/
+docs-site/docs/kode-error.md

@@ -18,10 +18,13 @@ FROM docker.io/nginxinc/nginx-unprivileged:1.28-alpine@sha256:7377697a821c131a92
 # openssl, curl, dan paket lain dengan CVE HIGH/CRITICAL yang perbaikannya sudah ada di repo.
 # ARC-76: lepas pin itu, upgrade ke patch terbaru, lalu bersihkan cache (pola sama dengan backend).
 # Image dasar sudah USER 101, jadi naikkan ke root hanya untuk upgrade; USER 10001 di bawah tetap.
+# alpine-baselayout 3.7.2 gagal di build Kaniko (/var/run berisi mount secret read-only); tahan sampai itu beres.
 USER root
 RUN sed -i 's/^\(nginx[^=]*\)=.*/\1/' /etc/apk/world \
  && apk del --no-cache nginx-module-geoip nginx-module-image-filter nginx-module-xslt nginx-module-njs \
- && apk upgrade --no-cache
+ && echo 'alpine-baselayout<3.7.2' >> /etc/apk/world \
+ && apk upgrade --no-cache \
+ && sed -i '/^alpine-baselayout<3.7.2$/d' /etc/apk/world
 ARG VERSION=0.1.0
 ARG REVISION=unknown
 ARG CREATED=unknown

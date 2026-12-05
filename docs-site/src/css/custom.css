@@ -1,0 +1,25 @@
+/* Strapi-like tokens: indigo accent, system font stack. */
+:root {
+  --ifm-color-primary: #4945ff;
+  --ifm-color-primary-dark: #271fe0;
+  --ifm-color-primary-darker: #2419d3;
+  --ifm-color-primary-darkest: #1e15ae;
+  --ifm-color-primary-light: #6b68ff;
+  --ifm-color-primary-lighter: #7b79ff;
+  --ifm-color-primary-lightest: #a3a1ff;
+  --ifm-font-family-base: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --ifm-heading-font-family: var(--ifm-font-family-base);
+  --ifm-code-font-size: 90%;
+  --docusaurus-highlighted-code-line-bg: rgba(73, 69, 255, 0.1);
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #7b79ff;
+  --ifm-color-primary-dark: #5a57ff;
+  --ifm-color-primary-darker: #4945ff;
+  --ifm-color-primary-darkest: #2419d3;
+  --ifm-color-primary-light: #9c9aff;
+  --ifm-color-primary-lighter: #adabff;
+  --ifm-color-primary-lightest: #d6d5ff;
+  --docusaurus-highlighted-code-line-bg: rgba(123, 121, 255, 0.2);
+}
