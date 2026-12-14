@@ -246,7 +246,7 @@ SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses a JOIN t.hasil_ekspor e
 UPDATE konfigurasi_platform SET nilai = '1'::jsonb WHERE kunci = 'ekspor_batas_baris';
 SET ROLE pr_admin_api;
 INSERT INTO t.hasil_ekspor SELECT 'b', * FROM fn_ekspor_log_auditor('00000000-0000-7000-8000-000000000003', 'd0000000-0000-7000-8000-000000000002', 'audit besar',
-  repeat('c', 64), '************1234', '2026-10-01Z', '2026-12-05Z', NULL, '10.0.0.2', 'sesi-au');
+  repeat('c', 64), '************1234', '2026-10-01Z', now() + interval '1 day', NULL, '10.0.0.2', 'sesi-au');
 RESET ROLE;
 UPDATE konfigurasi_platform SET nilai = '10000'::jsonb WHERE kunci = 'ekspor_batas_baris';
 SELECT t.ok((SELECT berkas IS NULL AND ekspor_checksum IS NULL AND hasil = 'ditolak' AND jumlah_record > 1 FROM t.hasil_ekspor WHERE nama = 'b'), 'E-03: over the limit returns no file');
