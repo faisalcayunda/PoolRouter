@@ -1,6 +1,6 @@
-//! Pre-session tokens for the two-step admin login (ADR-0006 §9, AC-9..AC-13).
+//! Pre-session tokens for the two-step admin login (ADR-0006 §9, AC-9..AC-11, ADR-0011).
 //!
-//! After a correct password an MFA-required user gets no session. They get a
+//! After a correct password a user with active TOTP gets no session. They get a
 //! short-lived opaque token in the `__Host-pr_mfa` cookie instead, and
 //! [`PraSesiStore`] is the only place it exists server-side.
 //!
@@ -28,6 +28,8 @@ use redis::aio::ConnectionManager;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::audit::MetodeLogin;
+
 /// How long a pre-session token lives. Matches the cookie `Max-Age` (AC-9).
 pub const UMUR_DETIK: u64 = 300;
 
@@ -38,9 +40,8 @@ pub const BATAS_GAGAL: i64 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JenisPraSesi {
     /// Password checked, TOTP already active: `POST /auth/mfa` verifies a code.
+    /// The only kind since ADR-0011: a user without TOTP gets a session at once.
     Mfa,
-    /// Password checked, no active MFA: `POST /auth/mfa/daftar` enrolls.
-    DaftarMfa,
 }
 
 impl JenisPraSesi {
@@ -48,14 +49,12 @@ impl JenisPraSesi {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Mfa => "mfa",
-            Self::DaftarMfa => "daftar_mfa",
         }
     }
 
     fn dari_str(teks: &str) -> Option<Self> {
         match teks {
             "mfa" => Some(Self::Mfa),
-            "daftar_mfa" => Some(Self::DaftarMfa),
             _ => None,
         }
     }
@@ -67,11 +66,13 @@ impl std::fmt::Display for JenisPraSesi {
     }
 }
 
-/// A resolved pre-session: `pengguna_id` plus what the token may still do.
+/// A resolved pre-session: `pengguna_id`, what the token may still do, and how the first factor
+/// was proven (the session and the `audit_login` row issued after the code step carry it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PraSesi {
     pub pengguna_id: Uuid,
     pub jenis: JenisPraSesi,
+    pub metode: MetodeLogin,
 }
 
 /// Failure modes that the handler must distinguish.
@@ -160,13 +161,19 @@ impl PraSesiStore {
         &self,
         pengguna_id: Uuid,
         jenis: JenisPraSesi,
+        metode: MetodeLogin,
         sekarang: DateTime<Utc>,
     ) -> Result<String, GalatPraSesi> {
         let mut raw = [0u8; 32];
         getrandom::fill(&mut raw).map_err(|_| GalatPraSesi::DataRusak)?;
         let token = base64url(&raw);
         let hash = hash_token(&token);
-        let nilai = format!("{pengguna_id}:{}:{}", jenis.as_str(), sekarang.timestamp());
+        let nilai = format!(
+            "{pengguna_id}:{}:{}:{}",
+            jenis.as_str(),
+            sekarang.timestamp(),
+            metode.as_str()
+        );
         let mut koneksi = self.koneksi().await?;
         let _: () = koneksi
             .set_ex(kunci(&hash), nilai, UMUR_DETIK)
@@ -177,9 +184,8 @@ impl PraSesiStore {
 
     /// Read the token without consuming it.
     ///
-    /// Enrollment takes two calls (`daftar` then `daftar/konfirmasi`) under one
-    /// pre-session, so the first call must not spend it. Only `konfirmasi` runs
-    /// on the token that actually creates a session, and that one consumes.
+    /// The code step peeks first and spends the token only when the code is
+    /// right, so a wrong code leaves it usable until the failure cap.
     pub async fn intip(&self, token: &str) -> Result<Option<PraSesi>, GalatPraSesi> {
         let hash = hash_token(token);
         let mut koneksi = self.koneksi().await?;
@@ -239,11 +245,22 @@ impl PraSesiStore {
     }
 }
 
+/// `<uuid>:<jenis>:<detik>[:<metode>]`. A token written before the method existed has no fourth
+/// field and was a password login; an unknown method is a corrupt value, not a default.
 fn urai_nilai(nilai: &str) -> Option<PraSesi> {
     let mut bagian = nilai.split(':');
     let pengguna_id = Uuid::parse_str(bagian.next()?).ok()?;
     let jenis = JenisPraSesi::dari_str(bagian.next()?)?;
-    Some(PraSesi { pengguna_id, jenis })
+    let _terbit = bagian.next()?;
+    let metode = match bagian.next() {
+        None => MetodeLogin::Password,
+        Some(teks) => MetodeLogin::dari_teks(teks)?,
+    };
+    Some(PraSesi {
+        pengguna_id,
+        jenis,
+        metode,
+    })
 }
 
 fn kunci(hash: &str) -> String {
@@ -294,23 +311,38 @@ mod tests {
 
     #[test]
     fn jenis_bolak_balik_lewat_string() {
-        for j in [JenisPraSesi::Mfa, JenisPraSesi::DaftarMfa] {
-            assert_eq!(JenisPraSesi::dari_str(j.as_str()), Some(j));
-        }
+        assert_eq!(
+            JenisPraSesi::dari_str(JenisPraSesi::Mfa.as_str()),
+            Some(JenisPraSesi::Mfa)
+        );
         assert_eq!(JenisPraSesi::dari_str("lain"), None);
+        // A token of the removed enrolment kind (ADR-0011) is not accepted.
+        assert_eq!(JenisPraSesi::dari_str("daftar_mfa"), None);
     }
 
     #[test]
     fn nilai_uraian_memuat_pengguna_dan_jenis() {
         let id = Uuid::now_v7();
-        let nilai = format!("{id}:daftar_mfa:1700000000");
+        let nilai = format!("{id}:mfa:1700000000");
+        // No fourth field: a token from before SSO existed, so a password login.
         assert_eq!(
             urai_nilai(&nilai),
             Some(PraSesi {
                 pengguna_id: id,
-                jenis: JenisPraSesi::DaftarMfa
+                jenis: JenisPraSesi::Mfa,
+                metode: MetodeLogin::Password
             })
         );
+        assert_eq!(
+            urai_nilai(&format!("{nilai}:sso")),
+            Some(PraSesi {
+                pengguna_id: id,
+                jenis: JenisPraSesi::Mfa,
+                metode: MetodeLogin::Sso
+            })
+        );
+        assert_eq!(urai_nilai(&format!("{nilai}:ldap")), None);
+        assert_eq!(urai_nilai(&format!("{id}:daftar_mfa:1700000000")), None);
         assert_eq!(urai_nilai("rusak"), None);
     }
 

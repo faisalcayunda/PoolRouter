@@ -1,20 +1,29 @@
 #!/bin/sh
-# Create or update the PoolRouter database roles (SHAA-193). Run as a PostgreSQL superuser.
+# Create or update the one PoolRouter database login and hand the database to it (dev only). Run as a PostgreSQL superuser.
 #
-#   POOLROUTER_SECRETS_DIR=/path/to/secrets PGHOST=... PGUSER=... PGPASSWORD=... \
-#     sh backend/db/bootstrap.sh poolrouter
+#   POOLROUTER_DB_USER=poolrouter POOLROUTER_DB_PASSWORD=... \
+#     PGHOST=... PGUSER=... PGPASSWORD=... sh backend/db/bootstrap.sh poolrouter
 #
-# The secrets directory holds one file per role (poolrouter_owner, pr_api, pr_admin_api,
-# pr_controller, pr_worker, pr_webhook, and since F1 pr_job_balikan, pr_job_arsip, pr_restore, and since F3 pr_blend). Values are never printed or put on a command line.
+# Both variables are required. A value starting with GANTI- is the public template placeholder and is refused. Values are
+# never printed or put on a command line: bootstrap.sql reads them with \getenv.
+# Staging and prod do not use this script: BGN Infra creates the login and the database by hand (docs/runbook/deploy.md).
 set -eu
 
 dbname="${1:?usage: bootstrap.sh <database>}"
-: "${POOLROUTER_SECRETS_DIR:?set POOLROUTER_SECRETS_DIR}"
 
-for f in poolrouter_owner pr_api pr_admin_api pr_controller pr_worker pr_webhook pr_job_balikan pr_job_arsip pr_restore pr_blend; do
-  [ -s "$POOLROUTER_SECRETS_DIR/$f" ] || { echo "missing or empty secret file: $f" >&2; exit 2; }
+for var in POOLROUTER_DB_USER POOLROUTER_DB_PASSWORD; do
+  eval "val=\${$var:-}"
+  if [ -z "$val" ]; then
+    echo "missing $var" >&2
+    exit 2
+  fi
+  case $val in
+    GANTI-*)
+      echo "$var holds a template placeholder (GANTI-...): generate a real value (scripts/dev-env.sh gen)" >&2
+      exit 2 ;;
+  esac
 done
+unset val
 
 here=$(cd "$(dirname "$0")" && pwd)
-export POOLROUTER_SECRETS_DIR
 exec psql --no-psqlrc --quiet -v ON_ERROR_STOP=1 -v dbname="$dbname" -d postgres -f "$here/bootstrap.sql"

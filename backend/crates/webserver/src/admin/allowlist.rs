@@ -1,9 +1,9 @@
 //! Webhook domain allowlist: `listWebhookAllowlist`,
 //! `putWebhookAllowlistEntry`, `deleteWebhookAllowlistEntry` (AC-24; US-06).
 //!
-//! PA only. The list is global: `putWebhookConfig` checks it on every save, and
-//! the webhook sender checks it again on every delivery. Delete is idempotent
-//! (204 even when the row is already gone), and every write leaves one
+//! PA only. The list is global: `putWebhookConfig` checks it on every save that
+//! sets `aktif: true`, and the webhook sender checks it again on every delivery.
+//! Delete is idempotent (204 even when the row is already gone), and every write leaves one
 //! `audit_konfigurasi` row.
 
 use std::net::SocketAddr;
@@ -30,8 +30,7 @@ pub(super) async fn list_allowlist(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(&s, &method, &headers, peer, &PERAN, "listWebhookAllowlist").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    masuk(&s, &method, &headers, peer, &PERAN, "listWebhookAllowlist").await?;
 
     let rows: Vec<(String, bool)> =
         sqlx::query_as("SELECT domain, aktif FROM webhook_domain_allowlist ORDER BY domain")
@@ -56,7 +55,7 @@ pub(super) async fn put_allowlist_entry(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(domain): Path<String>,
-    axum::Json(body): axum::Json<PutAllowlistBody>,
+    body: super::gerbang::JsonGerbang<PutAllowlistBody>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(
         &s,
@@ -67,7 +66,8 @@ pub(super) async fn put_allowlist_entry(
         "putWebhookAllowlistEntry",
     )
     .await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
+    let body = body.ambil()?;
     let domain = periksa_domain(&domain)?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
@@ -120,7 +120,7 @@ pub(super) async fn delete_allowlist_entry(
         "deleteWebhookAllowlistEntry",
     )
     .await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     let domain = periksa_domain(&domain)?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
@@ -145,7 +145,10 @@ pub(super) async fn delete_allowlist_entry(
 fn periksa_domain(domain: &str) -> Result<String, Galat> {
     let domain = domain.trim().to_lowercase();
     let panjang = domain.chars().count();
+    // An IP literal can never be delivered to: the sender resolves the host and
+    // refuses private and loopback addresses, and the allowlist is by name.
     let sah = !domain.is_empty()
+        && domain.parse::<std::net::Ipv4Addr>().is_err()
         && panjang <= DOMAIN_MAX
         && domain
             .chars()

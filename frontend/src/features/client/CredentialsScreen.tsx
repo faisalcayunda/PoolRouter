@@ -24,12 +24,14 @@ import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { Forbidden } from '../provider/Forbidden';
 import { canViewClients, MAKS_KREDENSIAL_AKTIF } from './access';
+import { Identifier } from '../common/Identifier';
 import { ClientSubnav } from './ClientSubnav';
 import { K20Dialog } from './K20Dialog';
 import { OnceSecretDialog } from './OnceSecretDialog';
+import { useMfaSegar } from '../auth/useMfaSegar';
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 /** Pilihan umur kredensial; 365 hari adalah bawaan dan batas atas di server. */
 const UMUR_HARI = [365, 180, 90, 30] as const;
@@ -86,6 +88,7 @@ function BuatDialog({
       }}
       title={t('credentials.create.title')}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={
         <>
           <Button variant="text" onPress={onClose}>
@@ -147,8 +150,12 @@ export interface CredentialsScreenProps {
  * dialog K-20. Platform admin dan client_owner clientnya sendiri boleh keduanya; server menolak
  * client lain dengan 403.
  */
-export function CredentialsScreen({ clientId, client = api }: CredentialsScreenProps): ReactNode {
+export function CredentialsScreen({
+  clientId,
+  client: clientProp = api,
+}: CredentialsScreenProps): ReactNode {
   const { t } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const fmt = useFormatter();
   const role = useRole();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
@@ -187,6 +194,7 @@ export function CredentialsScreen({ clientId, client = api }: CredentialsScreenP
 
   return (
     <section className="flex flex-col gap-6">
+      {dialogMfa}
       <PageHeader
         title={t('credentials.page.title', { nama_client: nama })}
         subtitle={t('credentials.page.subtitle')}
@@ -216,7 +224,7 @@ export function CredentialsScreen({ clientId, client = api }: CredentialsScreenP
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('credentials.table')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('credentials.col.id')}
                     </th>
@@ -238,7 +246,7 @@ export function CredentialsScreen({ clientId, client = api }: CredentialsScreenP
                   {data.items.map((row) => (
                     <tr key={row.credential_id} className="border-b border-outline-variant">
                       <td data-label={t('credentials.col.id')} className={TD}>
-                        <span className="break-all font-code">{row.credential_id}</span>
+                        <Identifier>{row.credential_id}</Identifier>
                       </td>
                       <td data-label={t('client.col.type')} className={TD}>
                         {row.jenis === 'api_key'

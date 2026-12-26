@@ -1,0 +1,158 @@
+# Aturan alert statis PoolRouter (ADR-0006 bagian 7 butir 3 dan 4, docs/runbook/dlq.md, BE-2).
+#
+# Ambang tidak ditulis di sini. Admin mengubahnya lewat admin API (`PUT /admin/v1/alert/ambang/{nama}`),
+# controller mengekspornya sebagai gauge `poolrouter_ambang_alert{nama}`, dan setiap aturan membandingkan
+# metriknya dengan gauge itu. Perubahan sampai ke aturan lewat siklus controller leader berikutnya (10
+# detik) lalu evaluasi aturan berikutnya, tanpa menyentuh berkas ini; bukan pada saat PUT.
+#
+# Tiga kebiasaan yang disengaja:
+#   * Ambang dibaca dengan `scalar(max(...))`. Bila gauge-nya tidak ada (controller leader belum
+#     mengekspor), `scalar` memberi NaN, perbandingan salah, dan aturan diam. Diam itu tidak buta:
+#     PoolRouterAmbangTidakDiekspor menyala bila gauge hilang.
+#   * Gauge job (`poolrouter_dlq_pesan`, `poolrouter_antrean_*`, `poolrouter_kredensial_sisa_hari`,
+#     `poolrouter_admin_mfa_aktif`, `poolrouter_admin_auditor_aktif`, `poolrouter_admin_auditor_tanpa_batas`,
+#     `poolrouter_arsip_tertunda_hari`, `poolrouter_rute_akun_tersedia`, `poolrouter_akun_keadaan`,
+#     `poolrouter_ambang_alert`) hanya sah dari controller leader. Leader
+#     yang kehilangan lock berhenti memperbaruinya, jadi gauge itu dibaca memakai
+#     `* on(instance) group_left() (poolrouter_controller_leader == 1)`: hanya seri dari instance yang
+#     melaporkan leader 1 yang dihitung. Tanpa join itu max() dan min() memihak nilai basi, dan ke dua arah:
+#     ambang lama yang lebih tinggi membuat aturan "lebih besar dari" diam, jumlah admin ber-MFA lama yang
+#     lebih rendah mengunci alert kritis. Controller juga menimpa gauge job dengan NaN saat kehilangan lock
+#     (sabuk kedua; join-lah yang menjamin hasilnya). Join mengandalkan `instance` yang berbeda per replika
+#     controller; `prometheus.yml` memakai satu target statis, jadi pasang satu target per replika
+#     (atau service discovery) sebelum menjalankan lebih dari satu controller.
+#   * `absent()` juga membaca lewat join itu, dan hanya menghitung ambang yang berupa angka (`>= 0`; ambang
+#     tidak pernah negatif): seri basi dari leader lama, atau NaN dari leader baru yang siklus metriknya
+#     terus gagal, tidak boleh membuat "tidak ada leader yang mengekspor" tampak sehat.
+#
+# Durasi (`for`) dan tingkat keparahan adalah usulan; Platform dan SRE menetapkan angka akhirnya
+# (ADR-0006 bagian 7 butir 4). Dipakai: deploy/compose/monitoring/prometheus.yml. Diuji:
+# `promtool check rules` dan `promtool test rules` (aturan_uji.yml), dijalankan oleh `make compose-lint`.
+groups:
+  - name: poolrouter-dlq
+    rules:
+      - alert: PoolRouterDlqBerisi
+        expr: max(poolrouter_dlq_pesan * on(instance) group_left() (poolrouter_controller_leader == 1)) > max(poolrouter_ambang_alert{nama="dlq_pesan"} * on(instance) group_left() (poolrouter_controller_leader == 1))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "DLQ PoolRouter berisi {{ $value }} pesan"
+          runbook: "docs/runbook/dlq.md"
+
+  - name: poolrouter-kuota
+    rules:
+      # Rasio kuota terpakai terhadap kuota efektif per upstream pool. Gauge kuota diisi saat proses
+      # membaca kuota (intake webserver, worker); pool yang tidak sedang dibaca tidak punya seri baru.
+      - alert: PoolRouterKuotaPeringatan
+        expr: |
+          (
+            max by (upstream_pool_id) (poolrouter_kuota_terpakai)
+              / max by (upstream_pool_id) (poolrouter_kuota_efektif)
+            >= scalar(max(poolrouter_ambang_alert{nama="kuota_peringatan"} * on(instance) group_left() (poolrouter_controller_leader == 1)))
+          )
+          and
+          (
+            max by (upstream_pool_id) (poolrouter_kuota_terpakai)
+              / max by (upstream_pool_id) (poolrouter_kuota_efektif)
+            < scalar(max(poolrouter_ambang_alert{nama="kuota_kritis"} * on(instance) group_left() (poolrouter_controller_leader == 1)))
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kuota upstream pool {{ $labels.upstream_pool_id }} terpakai {{ $value | humanizePercentage }}"
+      - alert: PoolRouterKuotaKritis
+        expr: |
+          max by (upstream_pool_id) (poolrouter_kuota_terpakai)
+            / max by (upstream_pool_id) (poolrouter_kuota_efektif)
+          >= scalar(max(poolrouter_ambang_alert{nama="kuota_kritis"} * on(instance) group_left() (poolrouter_controller_leader == 1)))
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kuota upstream pool {{ $labels.upstream_pool_id }} terpakai {{ $value | humanizePercentage }}"
+
+  - name: poolrouter-keamanan
+    rules:
+      # NaN (client tanpa kredensial aktif berkedaluwarsa, atau client nonaktif) tidak lolos perbandingan.
+      - alert: PoolRouterKredensialHampirKedaluwarsa
+        expr: |
+          min by (client_id) (poolrouter_kredensial_sisa_hari * on(instance) group_left() (poolrouter_controller_leader == 1))
+            < scalar(max(poolrouter_ambang_alert{nama="kredensial_sisa_hari"} * on(instance) group_left() (poolrouter_controller_leader == 1)))
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kredensial client {{ $labels.client_id }} kedaluwarsa dalam {{ $value | humanize }} hari"
+      - alert: PoolRouterAdminMfaKurang
+        expr: min(poolrouter_admin_mfa_aktif * on(instance) group_left() (poolrouter_controller_leader == 1)) < scalar(max(poolrouter_ambang_alert{nama="admin_mfa_aktif_min"} * on(instance) group_left() (poolrouter_controller_leader == 1)))
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Platform admin ber-MFA tinggal {{ $value }}, di bawah minimum"
+      # Auditor membuka NIK utuh. Di lingkungan poc hibah auditor wajib punya berlaku_sampai (R-12, ditegakkan aplikasi);
+      # nilai bukan nol berarti satu hibah masuk lewat jalan lain. Di luar poc controller menerbitkan NaN, jadi aturan ini
+      # diam di sana. Tanpa ambang: ini invarian, bukan angka yang disetel.
+      - alert: PoolRouterAuditorTanpaBatas
+        expr: max(poolrouter_admin_auditor_tanpa_batas * on(instance) group_left() (poolrouter_controller_leader == 1)) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} hibah auditor aktif tanpa berlaku_sampai (wajib di lingkungan poc)"
+          runbook: "docs/runbook/arsip-log.md"
+
+  - name: poolrouter-arsip
+    rules:
+      # `poolrouter_arsip_tertunda_hari`: umur (hari) satuan arsip jatuh tempo tertua yang belum selesai, 0 bila tidak ada
+      # (controller leader, tiap 15 menit; satuan baru jatuh tempo bernilai 1 dan biasanya selesai dalam satu siklus).
+      # Lebih dari 2 hari berarti jalur arsip macet (bucket, KEK, atau worker mati), bukan antrean biasa. Seperti
+      # PoolRouterAuditorTanpaBatas ini angka tetap, bukan ambang yang disetel admin: ambang bisa diatur hanya setelah
+      # `ambang_alert.*` mendapat nama baru (migrasi, enum, API admin), pekerjaan terpisah. Durasi dan angkanya usulan.
+      # Gauge-nya belum ada sebelum siklus controller pertama dan basi di leader yang kalah; join leader membuat keduanya
+      # diam. Di lingkungan yang jalur arsipnya sengaja mati (POOLROUTER_ARSIP_* kosong) baris lebih tua dari retensi tidak pernah
+      # diarsipkan, jadi alert ini menyala terus di sana: bungkam di Alertmanager untuk lingkungan itu.
+      - alert: PoolRouterArsipTertunda
+        expr: max(poolrouter_arsip_tertunda_hari * on(instance) group_left() (poolrouter_controller_leader == 1)) > 2
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Arsip log tertinggal {{ $value }} hari: satuan jatuh tempo tertua belum selesai"
+          runbook: "docs/runbook/arsip-log.md"
+
+  - name: poolrouter-rute
+    rules:
+      # `poolrouter_rute_akun_tersedia{downstream_pool_id}` (ADR-0014 D10): berapa rute aktif downstream pool yang akunnya
+      # bisa menerima request sekarang, dibaca controller leader dari kunci `pr:sehat:*` tiap siklus dengan aturan yang sama
+      # dengan gerbang token (istirahat dan terbuka yang sudah lewat `sampai` dihitung tersedia). 0 berarti setiap akun sedang
+      # istirahat (429, kuota provider) atau breaker-nya terbuka (401/403, 5xx beruntun): request sync menjawab 503
+      # `service_unavailable` dan request async menunggu probe atau TTL. Gauge ini hanya ada untuk downstream pool dengan dua
+      # rute aktif atau lebih: downstream pool satu rute memakai skrip F0 yang tidak membaca kesehatan, jadi breaker terbuka di
+      # sana tidak memblokir apa pun. Untuk pool lain, atau bila Redis tidak terbaca pada siklus itu, nilainya NaN; NaN tidak
+      # lolos `== 0`, jadi aturan diam di sana. Angka tetap, bukan ambang yang disetel admin (seperti PoolRouterArsipTertunda).
+      # Durasi dan tingkat keparahan usulan.
+      # Penundaan nyala: gauge sudah menghitung akun tersedia begitu masa istirahat atau jeda buka lewat, jadi `for: 5m`
+      # menuntut semua akun tetap di luar rotasi 5 menit tanpa putus. Jeda buka karena 5xx dan timeout tumbuh berlipat (30
+      # detik, 60, 120, 240, ...), sehingga alert biasanya menyala sekitar 10 sampai 15 menit sesudah gangguan mulai; untuk
+      # 401/403 (jeda dasar 300 detik) lebih singkat.
+      - alert: PoolRouterSemuaAkunTerbuka
+        expr: min by (downstream_pool_id) (poolrouter_rute_akun_tersedia * on(instance) group_left() (poolrouter_controller_leader == 1)) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Semua akun downstream pool {{ $labels.downstream_pool_id }} sedang istirahat atau breaker-nya terbuka"
+          runbook: "docs/runbook/pemantauan.md#poolroutersemuaakunterbuka"
+
+  - name: poolrouter-meta
+    rules:
+      - alert: PoolRouterAmbangTidakDiekspor
+        expr: absent((poolrouter_ambang_alert >= 0) * on(instance) group_left() (poolrouter_controller_leader == 1))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tidak ada controller leader yang mengekspor poolrouter_ambang_alert: aturan ambang tidak bisa menyala"

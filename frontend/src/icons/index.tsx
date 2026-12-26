@@ -19,15 +19,21 @@ import Api from '@material-symbols/svg-400/outlined/api.svg?react';
 import Apps from '@material-symbols/svg-400/outlined/apps.svg?react';
 import CloudDownload from '@material-symbols/svg-400/outlined/cloud_download.svg?react';
 import CloudUpload from '@material-symbols/svg-400/outlined/cloud_upload.svg?react';
+import Dashboard from '@material-symbols/svg-400/outlined/dashboard.svg?react';
+import Notifications from '@material-symbols/svg-400/outlined/notifications.svg?react';
 import DataUsage from '@material-symbols/svg-400/outlined/data_usage.svg?react';
+import DomainVerification from '@material-symbols/svg-400/outlined/domain_verification.svg?react';
 import Dns from '@material-symbols/svg-400/outlined/dns.svg?react';
 import FactCheck from '@material-symbols/svg-400/outlined/fact_check.svg?react';
 import Key from '@material-symbols/svg-400/outlined/key.svg?react';
+import Inventory2 from '@material-symbols/svg-400/outlined/inventory_2.svg?react';
 import PersonSearch from '@material-symbols/svg-400/outlined/person_search.svg?react';
 import ReceiptLong from '@material-symbols/svg-400/outlined/receipt_long.svg?react';
 import Settings from '@material-symbols/svg-400/outlined/settings.svg?react';
 import Search from '@material-symbols/svg-400/outlined/search.svg?react';
+import ContentCopy from '@material-symbols/svg-400/outlined/content_copy.svg?react';
 import Lock from '@material-symbols/svg-400/outlined/lock.svg?react';
+import ManageAccounts from '@material-symbols/svg-400/outlined/manage_accounts.svg?react';
 import LeftPanelClose from '@material-symbols/svg-400/outlined/left_panel_close.svg?react';
 import LeftPanelOpen from '@material-symbols/svg-400/outlined/left_panel_open.svg?react';
 
@@ -56,14 +62,20 @@ export const icons = {
   cloudDownload: CloudDownload,
   cloudUpload: CloudUpload,
   dataUsage: DataUsage,
+  dashboard: Dashboard,
+  notifications: Notifications,
   dns: Dns,
+  domainVerification: DomainVerification,
   factCheck: FactCheck,
   key: Key,
+  inventory2: Inventory2,
   personSearch: PersonSearch,
   receiptLong: ReceiptLong,
   settings: Settings,
   search: Search,
+  contentCopy: ContentCopy,
   lock: Lock,
+  manageAccounts: ManageAccounts,
   leftPanelClose: LeftPanelClose,
   leftPanelOpen: LeftPanelOpen,
 } satisfies Record<string, IconComponent>;

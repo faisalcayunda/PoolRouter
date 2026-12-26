@@ -7,6 +7,7 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use poolrouter_adapter_provider::GagalPanggilProvider;
 use poolrouter_adapter_provider::client::{
@@ -32,6 +33,11 @@ struct Sertifikat {
 }
 
 fn sertifikat(nama: &str) -> Sertifikat {
+    sertifikat_san(nama, &["127.0.0.1", "localhost"])
+}
+
+/// Seperti [`sertifikat`], tetapi dengan SAN pilihan (mis. tanpa IP).
+fn sertifikat_san(nama: &str, san: &[&str]) -> Sertifikat {
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -42,7 +48,7 @@ fn sertifikat(nama: &str) -> Sertifikat {
     let ca_pem = ca_cert.pem();
 
     let mut params =
-        CertificateParams::new(vec!["127.0.0.1".to_owned(), "localhost".to_owned()]).unwrap();
+        CertificateParams::new(san.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).unwrap();
     params
         .distinguished_name
         .push(DnType::CommonName, format!("uji-server-{nama}"));
@@ -186,6 +192,10 @@ fn tls_trust_dari_str() {
         Some(TlsTrust::PinSpki { pins: vec![] })
     );
     // Nama tak dikenal ditolak, bukan jatuh ke `system` (fail-open).
+    assert_eq!(
+        TlsTrust::dari_str("tanpa_verifikasi"),
+        Some(TlsTrust::TanpaVerifikasi)
+    );
     assert_eq!(TlsTrust::dari_str("unknown"), None);
     assert_eq!(TlsTrust::dari_str(""), None);
 }
@@ -465,21 +475,44 @@ fn allowlist_host_port() {
     let port_lain = reqwest::Url::parse("https://dukcapil.example.go.id:8443/v1/cek").unwrap();
     assert!(!allow.izinkan(&port_lain));
 
+    // Base URL https tidak membuka http ke host yang sama.
     let http = reqwest::Url::parse("http://dukcapil.example.go.id/v1/cek").unwrap();
     assert!(!allow.izinkan(&http));
+    assert!(!allow.menerima_http());
 }
 
 #[test]
-fn allowlist_menolak_base_url_bukan_https() {
-    let err = Allowlist::dari_base_url("http://dukcapil.example.go.id/api");
-    assert!(
-        matches!(err, Err(GalatKlien::BaseUrlTidakValid(_))),
-        "{err:?}"
-    );
+fn allowlist_menolak_skema_selain_http_dan_https() {
+    for url in ["ftp://dukcapil.example.go.id/api", "file:///etc/passwd"] {
+        let err = Allowlist::dari_base_url(url);
+        assert!(
+            matches!(err, Err(GalatKlien::BaseUrlTidakValid(_))),
+            "{url}: {err:?}"
+        );
+    }
 
     let err = Allowlist::dari_base_url("https://dukcapil.example.go.id:8443/api").unwrap();
     assert!(err.izinkan(&reqwest::Url::parse("https://dukcapil.example.go.id:8443/x").unwrap()));
     assert!(!err.izinkan(&reqwest::Url::parse("https://dukcapil.example.go.id/x").unwrap()));
+}
+
+/// Base URL `http://` mengunci skema, host, dan port persis: https ke host yang
+/// sama, host lain, dan port lain ditolak.
+#[test]
+fn allowlist_http_mengunci_skema_host_dan_port() {
+    let allow = Allowlist::dari_base_url("http://10.16.1.145:8000/api").unwrap();
+    assert!(allow.menerima_http());
+    let url = |u: &str| reqwest::Url::parse(u).unwrap();
+    assert!(allow.izinkan(&url("http://10.16.1.145:8000/api/cek")));
+    assert!(!allow.izinkan(&url("https://10.16.1.145:8000/api/cek")));
+    assert!(!allow.izinkan(&url("http://10.16.1.146:8000/api/cek")));
+    assert!(!allow.izinkan(&url("http://10.16.1.145:8001/api/cek")));
+    assert!(!allow.izinkan(&url("http://10.16.1.145/api/cek")));
+
+    // Port bawaan mengikuti skema masing-masing.
+    let bawaan = Allowlist::dari_base_url("http://dukcapil.example.go.id/api").unwrap();
+    assert!(bawaan.izinkan(&url("http://dukcapil.example.go.id:80/x")));
+    assert!(!bawaan.izinkan(&url("https://dukcapil.example.go.id/x")));
 }
 
 #[test]
@@ -514,6 +547,7 @@ async fn timeout_dengan_config_total_pendek() {
     let cfg = ProviderClientConfig {
         connect_timeout: std::time::Duration::from_millis(100),
         total_timeout: std::time::Duration::from_millis(200),
+        ..ProviderClientConfig::default()
     };
     let klien = build_provider_client_with_config(
         TlsTrust::CaKustom {
@@ -661,6 +695,212 @@ async fn kirim_body_melebihi_batas_ditolak() {
         assert!(
             matches!(hasil, Err(GagalPanggilProvider::ResponsTidakValid(_))),
             "panjang={dengan_panjang}: {hasil:?}"
+        );
+    }
+}
+
+/// Mock http polos (tanpa TLS): menjawab `OK` dan menghitung koneksi.
+async fn mock_http() -> Mock {
+    mock_http_respons(OK.to_vec()).await
+}
+
+/// Mock http polos yang menjawab setiap koneksi dengan byte `respons`.
+async fn mock_http_respons(respons: Vec<u8>) -> Mock {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let alamat = listener.local_addr().unwrap();
+    let keadaan = Arc::new(Keadaan {
+        data: Mutex::new(Vec::new()),
+        koneksi: Mutex::new(0),
+    });
+    let state = Arc::clone(&keadaan);
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            *state.koneksi.lock().unwrap() += 1;
+            let state = Arc::clone(&state);
+            let respons = respons.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                if let Ok(n) = tcp.read(&mut buf).await {
+                    state.data.lock().unwrap().extend_from_slice(&buf[..n]);
+                }
+                let _ = tcp.write_all(&respons).await;
+                let _ = tcp.shutdown().await;
+            });
+        }
+    });
+    Mock { alamat, keadaan }
+}
+
+/// `tanpa_verifikasi`: sertifikat dari CA yang tidak dikenal diterima, sedangkan
+/// `system` menolaknya (root store kosong juga penolakan).
+#[tokio::test]
+async fn tanpa_verifikasi_menerima_sertifikat_yang_ditolak_system() {
+    let s = sertifikat("a");
+    let server = mock(&s, OK.to_vec()).await;
+
+    match build_provider_client(TlsTrust::System) {
+        Ok(k) => {
+            let res = k.get(server.url("/uji")).send().await;
+            assert!(res.is_err(), "system harus menolak: {res:?}");
+            assert!(server.data().is_empty());
+        }
+        Err(e) => assert!(matches!(e, GalatKlien::RootSistem(_)), "{e:?}"),
+    }
+
+    let klien = build_provider_client(TlsTrust::TanpaVerifikasi).unwrap();
+    let res = klien.get(server.url("/uji")).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(res.text().await.unwrap(), "ok");
+    assert!(!server.data().is_empty());
+}
+
+/// Sertifikat tanpa SAN IP (nama tidak cocok dengan host yang dituju) tetap
+/// diterima oleh `tanpa_verifikasi`, sedangkan `ca_kustom` dengan CA yang benar
+/// menolaknya karena nama (rantai valid, nama salah).
+#[tokio::test]
+async fn tanpa_verifikasi_menerima_sertifikat_tanpa_san_ip() {
+    let s = sertifikat_san("tanpa-ip", &["dukcapil.example.test"]);
+    let server = mock(&s, OK.to_vec()).await;
+
+    let ketat = build_provider_client(TlsTrust::CaKustom {
+        ca_pem: s.ca_pem.clone().into_bytes(),
+    })
+    .unwrap();
+    assert!(ketat.get(server.url("/uji")).send().await.is_err());
+
+    let klien = build_provider_client(TlsTrust::TanpaVerifikasi).unwrap();
+    let res = klien.get(server.url("/uji")).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+}
+
+/// `tanpa_verifikasi` hanya melonggarkan sertifikat; redirect tetap tidak diikuti.
+#[tokio::test]
+async fn tanpa_verifikasi_redirect_tetap_tidak_diikuti() {
+    let a = sertifikat("a");
+    let b = sertifikat("b");
+    let target = mock(&b, OK.to_vec()).await;
+    let respons = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
+        target.url("/curang")
+    );
+    let server = mock(&a, respons.into_bytes()).await;
+    let klien = build_provider_client(TlsTrust::TanpaVerifikasi).unwrap();
+
+    let res = klien.get(server.url("/uji")).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::FOUND);
+    assert_eq!(target.koneksi(), 0, "redirect tidak boleh diikuti");
+}
+
+/// Klien bawaan tetap `https_only`: http ditolak sebelum ada koneksi. Hanya
+/// `izinkan_http` (diset dari skema base URL) yang membukanya.
+#[tokio::test]
+async fn http_hanya_lewat_izinkan_http() {
+    let server = mock_http().await;
+    let url = format!("http://127.0.0.1:{}/uji", server.alamat.port());
+
+    // Root store sistem bisa kosong di kontainer uji; `TanpaVerifikasi` tidak
+    // butuh root store, dan `https_only` dikendalikan config yang sama.
+    let tertutup = build_provider_client(TlsTrust::TanpaVerifikasi).unwrap();
+    assert!(tertutup.get(&url).send().await.is_err());
+    assert_eq!(server.koneksi(), 0);
+
+    let cfg = ProviderClientConfig {
+        izinkan_http: true,
+        ..ProviderClientConfig::default()
+    };
+    let terbuka = build_provider_client_with_config(TlsTrust::TanpaVerifikasi, cfg).unwrap();
+    let res = terbuka.get(&url).send().await.unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+    assert_eq!(server.koneksi(), 1);
+
+    // Redirect tetap tidak diikuti dan allowlist tidak mengizinkan https ke
+    // host:port yang sama.
+    let allow =
+        Allowlist::dari_base_url(&format!("http://127.0.0.1:{}/", server.alamat.port())).unwrap();
+    assert!(allow.izinkan(&reqwest::Url::parse(&url).unwrap()));
+    assert!(!allow.izinkan(&reqwest::Url::parse(&url.replace("http://", "https://")).unwrap()));
+}
+
+/// `kirim` ke base URL http berjalan dari ujung ke ujung dengan klien yang
+/// dirakit untuk http.
+#[tokio::test]
+async fn kirim_ke_http_polos_ok() {
+    let server = mock_http().await;
+    let url = format!("http://127.0.0.1:{}/uji", server.alamat.port());
+    let cfg = ProviderClientConfig {
+        izinkan_http: true,
+        ..ProviderClientConfig::default()
+    };
+    let klien = build_provider_client_with_config(TlsTrust::TanpaVerifikasi, cfg).unwrap();
+    let res = kirim(&klien, "GET", &url, None, BATAS_TOTAL).await.unwrap();
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body, b"ok");
+}
+
+/// `Retry-After` yang dibawa `kirim` untuk respons berstatus `status`.
+async fn retry_after_dari(status_dan_header: &str) -> Option<Duration> {
+    let respons =
+        format!("HTTP/1.1 {status_dan_header}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let server = mock_http_respons(respons.into_bytes()).await;
+    let url = format!("http://127.0.0.1:{}/uji", server.alamat.port());
+    let cfg = ProviderClientConfig {
+        izinkan_http: true,
+        ..ProviderClientConfig::default()
+    };
+    let klien = build_provider_client_with_config(TlsTrust::TanpaVerifikasi, cfg).unwrap();
+    kirim(&klien, "GET", &url, None, BATAS_TOTAL)
+        .await
+        .unwrap()
+        .retry_after
+}
+
+#[tokio::test]
+async fn kirim_membaca_retry_after_detik_pada_429() {
+    assert_eq!(
+        retry_after_dari("429 Too Many Requests\r\nRetry-After: 12").await,
+        Some(Duration::from_secs(12))
+    );
+}
+
+#[tokio::test]
+async fn kirim_membaca_retry_after_http_date_pada_429() {
+    let tanggal = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(30));
+    let dibaca = retry_after_dari(&format!("429 Too Many Requests\r\nRetry-After: {tanggal}"))
+        .await
+        .expect("tanggal masa depan harus terbaca");
+    assert!(
+        (Duration::from_secs(29)..=Duration::from_secs(31)).contains(&dibaca),
+        "{dibaca:?}"
+    );
+}
+
+#[tokio::test]
+async fn kirim_membaca_retry_after_pada_503() {
+    assert_eq!(
+        retry_after_dari("503 Service Unavailable\r\nRetry-After: 4").await,
+        Some(Duration::from_secs(4))
+    );
+}
+
+#[tokio::test]
+async fn kirim_mengabaikan_retry_after_sampah_dan_negatif() {
+    for nilai in ["abc", "-3"] {
+        assert_eq!(
+            retry_after_dari(&format!("429 Too Many Requests\r\nRetry-After: {nilai}")).await,
+            None,
+            "{nilai}"
+        );
+    }
+    assert_eq!(retry_after_dari("429 Too Many Requests").await, None);
+}
+
+#[tokio::test]
+async fn kirim_hanya_membaca_retry_after_untuk_429_dan_503() {
+    for status in ["200 OK", "500 Internal Server Error", "401 Unauthorized"] {
+        assert_eq!(
+            retry_after_dari(&format!("{status}\r\nRetry-After: 12")).await,
+            None,
+            "{status}"
         );
     }
 }

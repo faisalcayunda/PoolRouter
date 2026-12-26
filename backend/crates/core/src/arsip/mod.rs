@@ -41,6 +41,7 @@ mod baca;
 mod baris;
 mod galat;
 mod kunci;
+pub mod metrik;
 mod port;
 mod tulis;
 mod verifikasi;
@@ -48,8 +49,11 @@ mod verifikasi;
 pub use baca::{BacaArsip, SaringanNik};
 pub use baris::{BarisArsip, KolomArsip, RentangKodeTransaksi, VersiKunciHmac};
 pub use galat::{GalatArsip, GalatVerifikasi};
-pub use kunci::{Dek, DekTerbungkus, KunciObjek, PembungkusDek, PembungkusKekAwal};
-pub use port::{Memori, PenyimpanArsip, RingkasanObjek, S3};
+pub use kunci::{
+    Dek, DekTerbungkus, GalatSidikKek, KunciObjek, PembungkusDek, PembungkusKekAwal,
+    pastikan_sidik_kek,
+};
+pub use port::{Memori, PembacaArsip, PenyimpanArsip, RingkasanObjek, S3};
 pub use tulis::{ParameterTulis, TulisArsip};
 pub use verifikasi::Verifikasi;
 

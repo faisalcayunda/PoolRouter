@@ -40,11 +40,12 @@ use redis::{Script, Value};
 use super::metrik::{self, Komponen};
 use super::pemulihan::{
     JendelaRate, KUNCI_SIAP, baca_run_id, kunci_anggaran, kunci_antre, kunci_antre_dp,
-    kunci_attempts, kunci_ember, kunci_retry, kunci_rl, kunci_slot, kunci_slot_sumber, kunci_tolak,
-    member_slot, nomor_ember_absolut, periksa_pool,
+    kunci_attempts, kunci_ember, kunci_retry, kunci_rl, kunci_sehat, kunci_slot, kunci_slot_sumber,
+    kunci_tolak, member_slot, nomor_ember_absolut, periksa_pool,
 };
 use super::periode::{DETIK_EMBER, JUMLAH_EMBER_HARIAN};
 use super::rencana::{Sumber, SumberDana};
+use crate::rute::sehat::{HasilSehat, KeadaanAkun, KonfigurasiSehat, StatusSehat, TransisiSehat};
 
 const SKRIP_INTAKE: &str = include_str!("lua/rakitan/kuota_intake.lua");
 const SKRIP_INTAKE_ALOKASI: &str = include_str!("lua/rakitan/kuota_intake_alokasi.lua");
@@ -56,6 +57,9 @@ const SKRIP_TAMBAH: &str = include_str!("lua/rakitan/attempts_tambah.lua");
 const SKRIP_BACA: &str = include_str!("lua/rakitan/kuota_baca.lua");
 const SKRIP_TOLAK: &str = include_str!("lua/rakitan/penolakan_ambil.lua");
 const SKRIP_ANTRE: &str = include_str!("lua/rakitan/antre_ubah.lua");
+const SKRIP_SEHAT: &str = include_str!("lua/rakitan/sehat_catat.lua");
+const SKRIP_INTAKE_RUTE: &str = include_str!("lua/rakitan/kuota_intake_rute.lua");
+const SKRIP_TOKEN_RUTE: &str = include_str!("lua/rakitan/kuota_ambil_token_rute.lua");
 
 /// Why a store call produced no decision. Every variant means "do not let the
 /// request through on the strength of Redis".
@@ -145,6 +149,12 @@ pub enum HasilIntake {
         terpakai: i64,
         antre: i64,
     },
+    /// The account's breaker is open until `now + tunggu_mikro` (ADR-0014 D4 butir 4). Only
+    /// [`KuotaStore::intake_rute`] answers this, so a single-route pool never sees it. Nothing was counted: `antre` is
+    /// untouched. Sync treats it as a health refusal; async only as a hint about where to book (D7 butir 1).
+    AkunTerbuka {
+        tunggu_mikro: i64,
+    },
 }
 
 /// Intake input for a route that has an allocation (ADR-0006 rev 1 section 10,
@@ -189,6 +199,10 @@ pub enum HasilToken {
     /// Every source of `urutan_sumber` is out of room (AC-6). `tunggu_mikro`
     /// is the budget's own recovery time.
     AnggaranHabis(StatusToken),
+    /// The account rests, its breaker is open, or its half-open probe is running (ADR-0014 D4 butir 2).
+    /// `tunggu_mikro` is the time until the account can be tried again. Only [`KuotaStore::ambil_token_rute`] answers
+    /// this, so a single-route pool never sees it; no TAT, slot or counter was touched.
+    AkunIstirahat(StatusToken),
 }
 
 impl HasilToken {
@@ -201,12 +215,22 @@ impl HasilToken {
     /// section 5a.7). `None` for refusals whose recovery time is not known.
     pub fn retry_after_detik(&self) -> Option<u64> {
         match self {
-            Self::RateLimit(s) | Self::PorsiSyncHabis(s) | Self::AnggaranHabis(s) => {
-                Some(detik_naik(s.tunggu_mikro))
-            }
+            Self::RateLimit(s)
+            | Self::PorsiSyncHabis(s)
+            | Self::AnggaranHabis(s)
+            | Self::AkunIstirahat(s) => Some(detik_naik(s.tunggu_mikro)),
             _ => None,
         }
     }
+}
+
+/// The reply of the `_rute` token script: the usual decision plus whether this grant is the account's half-open probe
+/// (ADR-0014 D4 butir 3). `probe` is only ever true together with [`HasilToken::Diberikan`]; its outcome must reach
+/// `catat_sehat` with the same member, or the probe slot is all that frees the account again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HasilTokenRute {
+    pub hasil: HasilToken,
+    pub probe: bool,
 }
 
 /// `slot_klaim.lua` outcome (async worker, before the CAS to `in_flight`).
@@ -322,6 +346,15 @@ pub trait KuotaStore: Send + Sync {
         client_id: &str,
     ) -> impl Future<Output = Result<HasilIntake, GalatStore>> + Send;
 
+    /// [`Self::intake`] for an account in a downstream pool with two or more active routes (ADR-0014 D4 butir 4): an open
+    /// breaker is refused first with [`HasilIntake::AkunTerbuka`] and no `antre` is raised; a rest does not refuse the intake.
+    fn intake_rute(
+        &self,
+        ctx: &KonteksKuota,
+        sync: bool,
+        client_id: &str,
+    ) -> impl Future<Output = Result<HasilIntake, GalatStore>> + Send;
+
     /// Intake of a route that has an allocation: the F0 gate first, then
     /// `antre_d >= ruang_intake` (AC-8). An accepted async request raises both
     /// `pr:antre:{<pool>}` and `pr:antre:dp:{<pool>}:<d>` in one EVAL.
@@ -338,6 +371,15 @@ pub trait KuotaStore: Send + Sync {
         ctx: &KonteksKuota,
         permintaan: &PermintaanToken,
     ) -> impl Future<Output = Result<HasilToken, GalatStore>> + Send;
+
+    /// The M-02 gate of an account in a downstream pool with two or more active routes (ADR-0014 D4): the same gates as
+    /// [`Self::ambil_token`], preceded by the account's health, and the half-open probe is recorded in the same EVAL as the
+    /// grant. Without a health key it answers exactly what [`Self::ambil_token`] does. No budget stage (D12).
+    fn ambil_token_rute(
+        &self,
+        ctx: &KonteksKuota,
+        permintaan: &PermintaanToken,
+    ) -> impl Future<Output = Result<HasilTokenRute, GalatStore>> + Send;
 
     /// Token of a route that has an allocation: the F0 gates exactly as
     /// [`Self::ambil_token`], then the budget stage (AC-6). `urutan` is
@@ -403,6 +445,28 @@ pub trait KuotaStore: Send + Sync {
         isi_ulang_mikro: i64,
         burst: i64,
     ) -> impl Future<Output = Result<HasilPenolakan, GalatStore>> + Send;
+
+    /// Records what one returned call means for the account's health (ADR-0014 D3, `sehat_catat.lua`). `member` is the
+    /// call's slot member `<request_id>:<nomor>`: it tells the script whether the call was the half-open probe.
+    /// `jitter_permil` is 800..=1200, drawn from the CSPRNG by the caller. `Some` is the transition the call caused.
+    fn catat_sehat(
+        &self,
+        pool_id: &str,
+        member: &str,
+        hasil: &HasilSehat,
+        konf: &KonfigurasiSehat,
+        jitter_permil: u32,
+    ) -> impl Future<Output = Result<Option<TransisiSehat>, GalatStore>> + Send;
+
+    /// The stored health of the account. A missing key is a closed account. It does not check `pr:siap`: health is advice
+    /// that can only refuse, and a flushed Redis already reads as closed.
+    fn baca_sehat(
+        &self,
+        pool_id: &str,
+    ) -> impl Future<Output = Result<StatusSehat, GalatStore>> + Send;
+
+    /// Forgets the account's health, so its breaker starts afresh (a new secret override, ADR-0014 D2 butir 9).
+    fn hapus_sehat(&self, pool_id: &str) -> impl Future<Output = Result<(), GalatStore>> + Send;
 }
 
 struct KumpulanSkrip {
@@ -410,12 +474,15 @@ struct KumpulanSkrip {
     intake_alokasi: Script,
     token: Script,
     token_alokasi: Script,
+    token_rute: Script,
+    intake_rute: Script,
     klaim: Script,
     lepas: Script,
     tambah: Script,
     baca: Script,
     tolak: Script,
     antre: Script,
+    sehat: Script,
 }
 
 impl KumpulanSkrip {
@@ -425,12 +492,15 @@ impl KumpulanSkrip {
             intake_alokasi: Script::new(SKRIP_INTAKE_ALOKASI),
             token: Script::new(SKRIP_TOKEN),
             token_alokasi: Script::new(SKRIP_TOKEN_ALOKASI),
+            token_rute: Script::new(SKRIP_TOKEN_RUTE),
+            intake_rute: Script::new(SKRIP_INTAKE_RUTE),
             klaim: Script::new(SKRIP_KLAIM),
             lepas: Script::new(SKRIP_LEPAS),
             tambah: Script::new(SKRIP_TAMBAH),
             baca: Script::new(SKRIP_BACA),
             tolak: Script::new(SKRIP_TOLAK),
             antre: Script::new(SKRIP_ANTRE),
+            sehat: Script::new(SKRIP_SEHAT),
         }
     }
 }
@@ -596,6 +666,34 @@ where
     }
 }
 
+/// `sebab` of a transition, as a static string; a word the script does not write is an unexpected answer.
+fn sebab_sehat(s: &str) -> Result<&'static str, GalatStore> {
+    [
+        "rate_limit",
+        "kuota_provider",
+        "auth",
+        "gagal_beruntun",
+        "probe_gagal",
+        "probe_berhasil",
+    ]
+    .into_iter()
+    .find(|t| *t == s)
+    .ok_or_else(|| GalatStore::JawabanTakTerduga(format!("sebab transisi tak dikenal: {s}")))
+}
+
+/// `a` (last reason) of the health hash, as a static string.
+fn alasan_sehat(s: &str) -> Result<&'static str, GalatStore> {
+    ["rate_limit", "kuota_provider", "auth", "gagal_sementara"]
+        .into_iter()
+        .find(|t| *t == s)
+        .ok_or_else(|| GalatStore::JawabanTakTerduga(format!("alasan sehat tak dikenal: {s}")))
+}
+
+fn keadaan_sehat(s: &str) -> Result<KeadaanAkun, GalatStore> {
+    KeadaanAkun::dari_kolom(s)
+        .ok_or_else(|| GalatStore::JawabanTakTerduga(format!("keadaan sehat tak dikenal: {s}")))
+}
+
 fn galat_pemulihan(g: super::pemulihan::GalatPemulihan) -> GalatStore {
     match g {
         super::pemulihan::GalatPemulihan::Redis(e) => GalatStore::Redis(e),
@@ -712,8 +810,25 @@ fn hasil_token(
         "rate_limit" => Ok(HasilToken::RateLimit(status()?)),
         "slot_ganda" => Ok(HasilToken::SlotGanda(status()?)),
         "anggaran_habis" => Ok(HasilToken::AnggaranHabis(status()?)),
+        "akun_istirahat" => Ok(HasilToken::AkunIstirahat(status()?)),
         lain => Err(galat_skrip(lain)),
     }
+}
+
+/// Reply of the `_rute` token script: the shape of [`hasil_token`] plus an optional eighth element, `1` when the grant is
+/// the probe. The eighth element is cut off before `hasil_token`, which reads it as a budget source.
+fn hasil_token_rute(j: &[Value], pool_id: &str) -> Result<HasilTokenRute, GalatStore> {
+    let probe = match j.get(7) {
+        None => false,
+        Some(v) => angka(Some(v))? == 1,
+    };
+    let hasil = hasil_token(&j[..j.len().min(7)], pool_id, 0)?;
+    if probe && !hasil.diberikan() {
+        return Err(GalatStore::JawabanTakTerduga(
+            "penanda probe pada jawaban yang bukan pemberian token".into(),
+        ));
+    }
+    Ok(HasilTokenRute { hasil, probe })
 }
 
 /// Text form of a budget source, the same one `transaction_log.sumber_anggaran`
@@ -776,6 +891,31 @@ fn no_ember(ctx: &KonteksKuota) -> i64 {
     nomor_ember_absolut(ctx.requested_at)
 }
 
+/// KEYS and ARGV of the F0 intake shape, shared by `intake` and `intake_rute` (which appends the health key).
+fn bentuk_intake(
+    ctx: &KonteksKuota,
+    sync: bool,
+    client_id: &str,
+) -> Result<(Vec<String>, Vec<String>), GalatStore> {
+    periksa_ctx(ctx)?;
+    periksa_id("client_id", client_id)?;
+    let kunci = vec![
+        KUNCI_SIAP.to_owned(),
+        kunci_attempts(&ctx.pool_id, ctx.periode_mulai),
+        kunci_ember(&ctx.pool_id),
+        kunci_antre(&ctx.pool_id),
+    ];
+    let arg = vec![
+        ctx.mode.sebagai_arg().to_owned(),
+        if sync { "1" } else { "0" }.to_owned(),
+        client_id.to_owned(),
+        ctx.kuota_efektif.to_string(),
+        JUMLAH_EMBER_HARIAN.to_string(),
+        no_ember(ctx).to_string(),
+    ];
+    Ok((kunci, arg))
+}
+
 /// The shared reply shape of both intake scripts (F0 and allocated).
 fn hasil_intake(j: &[Value]) -> Result<HasilIntake, GalatStore> {
     let kode = teks(&j[0])?;
@@ -794,6 +934,10 @@ fn hasil_intake(j: &[Value]) -> Result<HasilIntake, GalatStore> {
             terpakai: terpakai?,
             antre: antre?,
         }),
+        // `akun_terbuka` carries its wait in the slot that `terpakai` has in the other replies.
+        "akun_terbuka" => Ok(HasilIntake::AkunTerbuka {
+            tunggu_mikro: terpakai?,
+        }),
         lain => Err(galat_skrip(lain)),
     }
 }
@@ -808,23 +952,20 @@ where
         sync: bool,
         client_id: &str,
     ) -> Result<HasilIntake, GalatStore> {
-        periksa_ctx(ctx)?;
-        periksa_id("client_id", client_id)?;
-        let kunci = vec![
-            KUNCI_SIAP.to_owned(),
-            kunci_attempts(&ctx.pool_id, ctx.periode_mulai),
-            kunci_ember(&ctx.pool_id),
-            kunci_antre(&ctx.pool_id),
-        ];
-        let arg = vec![
-            ctx.mode.sebagai_arg().to_owned(),
-            if sync { "1" } else { "0" }.to_owned(),
-            client_id.to_owned(),
-            ctx.kuota_efektif.to_string(),
-            JUMLAH_EMBER_HARIAN.to_string(),
-            no_ember(ctx).to_string(),
-        ];
+        let (kunci, arg) = bentuk_intake(ctx, sync, client_id)?;
         let j = self.jalankan(&self.skrip.intake, kunci, arg).await?;
+        hasil_intake(&j)
+    }
+
+    async fn intake_rute(
+        &self,
+        ctx: &KonteksKuota,
+        sync: bool,
+        client_id: &str,
+    ) -> Result<HasilIntake, GalatStore> {
+        let (mut kunci, arg) = bentuk_intake(ctx, sync, client_id)?;
+        kunci.push(kunci_sehat(&ctx.pool_id));
+        let j = self.jalankan(&self.skrip.intake_rute, kunci, arg).await?;
         hasil_intake(&j)
     }
 
@@ -872,6 +1013,18 @@ where
         let (kunci, arg) = bentuk_token(ctx, p)?;
         let j = self.jalankan(&self.skrip.token, kunci, arg).await?;
         hasil_token(&j, &ctx.pool_id, 0)
+    }
+
+    async fn ambil_token_rute(
+        &self,
+        ctx: &KonteksKuota,
+        p: &PermintaanToken,
+    ) -> Result<HasilTokenRute, GalatStore> {
+        let (mut kunci, arg) = bentuk_token(ctx, p)?;
+        // The health key follows the window keys, so the F0 KEYS and ARGV shape does not shift.
+        kunci.push(kunci_sehat(&ctx.pool_id));
+        let j = self.jalankan(&self.skrip.token_rute, kunci, arg).await?;
+        hasil_token_rute(&j, &ctx.pool_id)
     }
 
     async fn ambil_token_alokasi(
@@ -1047,6 +1200,119 @@ where
             lain => Err(galat_skrip(lain)),
         }
     }
+
+    async fn catat_sehat(
+        &self,
+        pool_id: &str,
+        member: &str,
+        hasil: &HasilSehat,
+        konf: &KonfigurasiSehat,
+        jitter_permil: u32,
+    ) -> Result<Option<TransisiSehat>, GalatStore> {
+        periksa_id("pool_id", pool_id)?;
+        if member.is_empty() {
+            return Err(GalatStore::ArgumenTidakSah("member kosong".into()));
+        }
+        if !(800..=1200).contains(&jitter_permil) {
+            return Err(GalatStore::ArgumenTidakSah(format!(
+                "jitter {jitter_permil} di luar 800..=1200"
+            )));
+        }
+        if !konf.sah() {
+            return Err(GalatStore::ArgumenTidakSah(
+                "setiap nilai konfigurasi sehat harus >= 1".into(),
+            ));
+        }
+        let kunci = vec![KUNCI_SIAP.to_owned(), kunci_sehat(pool_id)];
+        let mut arg = vec![
+            member.to_owned(),
+            hasil.kode_skrip().to_owned(),
+            hasil.retry_after_detik().to_string(),
+        ];
+        arg.extend(konf.sebagai_arg().iter().map(u32::to_string));
+        arg.push(jitter_permil.to_string());
+        let j = self.jalankan(&self.skrip.sehat, kunci, arg).await?;
+        match teks(&j[0])?.as_str() {
+            "ok" => match (j.get(1), j.get(2)) {
+                (None, _) => Ok(None),
+                (Some(ke), Some(sebab)) => Ok(Some(TransisiSehat {
+                    ke: keadaan_sehat(&teks(ke)?)?,
+                    sebab: sebab_sehat(&teks(sebab)?)?,
+                })),
+                (Some(_), None) => {
+                    Err(GalatStore::JawabanTakTerduga("transisi tanpa sebab".into()))
+                }
+            },
+            lain => Err(galat_skrip(lain)),
+        }
+    }
+
+    async fn baca_sehat(&self, pool_id: &str) -> Result<StatusSehat, GalatStore> {
+        periksa_id("pool_id", pool_id)?;
+        let mut c = self.koneksi.clone();
+        let medan: Vec<Option<String>> = redis::cmd("HMGET")
+            .arg(kunci_sehat(pool_id))
+            .arg(&["k", "s", "g", "a"])
+            .query_async(&mut c)
+            .await
+            .map_err(|e| {
+                metrik::redis_failclosed(self.komponen);
+                GalatStore::from(e)
+            })?;
+        let medan = |i: usize| medan.get(i).and_then(|v| v.as_deref());
+        let angka_medan = |nama: &str, v: Option<&str>| -> Result<Option<i64>, GalatStore> {
+            v.map(|t| {
+                t.parse::<i64>()
+                    .map_err(|_| GalatStore::JawabanTakTerduga(format!("medan {nama} bukan angka")))
+            })
+            .transpose()
+        };
+        // The Lua gate treats an unknown state as closed, so a read that only reports must not turn the same hash into an
+        // error: it says closed and warns (a hash written by a newer or damaged writer, never by this code).
+        let keadaan_dikenal = medan(0).map(keadaan_sehat).transpose();
+        let (keadaan, dikenal) = match keadaan_dikenal {
+            Ok(k) => (k.unwrap_or(KeadaanAkun::Tertutup), true),
+            Err(_) => {
+                tracing::warn!(
+                    pool_id,
+                    "kuota: keadaan sehat tak dikenal dibaca sebagai tertutup"
+                );
+                (KeadaanAkun::Tertutup, false)
+            }
+        };
+        let sampai = angka_medan("s", medan(1))?
+            .filter(|s| *s > 0 && dikenal)
+            .and_then(DateTime::from_timestamp_micros);
+        let gagal_beruntun = angka_medan("g", medan(2))?
+            .map(|g| u32::try_from(g.max(0)).unwrap_or(u32::MAX))
+            .unwrap_or(0);
+        let alasan = match medan(3).map(alasan_sehat).transpose() {
+            Ok(a) => a.filter(|_| dikenal),
+            Err(_) => {
+                tracing::warn!(pool_id, "kuota: alasan sehat tak dikenal diabaikan");
+                None
+            }
+        };
+        Ok(StatusSehat {
+            keadaan,
+            sampai,
+            alasan,
+            gagal_beruntun,
+        })
+    }
+
+    async fn hapus_sehat(&self, pool_id: &str) -> Result<(), GalatStore> {
+        periksa_id("pool_id", pool_id)?;
+        let mut c = self.koneksi.clone();
+        redis::cmd("DEL")
+            .arg(kunci_sehat(pool_id))
+            .query_async::<()>(&mut c)
+            .await
+            .map_err(|e| {
+                metrik::redis_failclosed(self.komponen);
+                GalatStore::from(e)
+            })
+    }
 }
 
 #[cfg(test)]
@@ -1086,6 +1352,76 @@ mod tests {
         ] {
             assert!(!h.diberikan(), "{h:?}");
         }
+    }
+
+    #[test]
+    fn akun_istirahat_tidak_boleh_memulai_percobaan() {
+        assert!(!HasilToken::AkunIstirahat(status(0)).diberikan());
+    }
+
+    #[test]
+    fn akun_istirahat_membawa_waktu_pulihnya_sebagai_retry_after() {
+        assert_eq!(
+            HasilToken::AkunIstirahat(status(30_000_000)).retry_after_detik(),
+            Some(30)
+        );
+        assert_eq!(
+            HasilToken::AkunIstirahat(status(2_500_000)).retry_after_detik(),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn jawaban_rute_membuang_penanda_probe_sebelum_membaca_sumber_anggaran() {
+        let ok = |ekor: Vec<Value>| {
+            let mut j: Vec<Value> = vec![Value::SimpleString("ok".into())];
+            j.extend([0, 1, 0, 0, 5, 0].map(Value::Int));
+            j.extend(ekor);
+            j
+        };
+        let biasa = hasil_token_rute(&ok(vec![]), "p1").unwrap();
+        assert!(biasa.hasil.diberikan() && !biasa.probe);
+        let probe = hasil_token_rute(&ok(vec![Value::Int(1)]), "p1").unwrap();
+        assert!(probe.hasil.diberikan() && probe.probe);
+        let istirahat = [
+            Value::SimpleString("akun_istirahat".into()),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(7_000_000),
+            Value::Int(0),
+            Value::Int(0),
+        ];
+        let h = hasil_token_rute(&istirahat, "p1").unwrap();
+        assert_eq!(
+            h.hasil,
+            HasilToken::AkunIstirahat(StatusToken {
+                tunggu_mikro: 7_000_000,
+                ..status(0)
+            })
+        );
+        assert!(!h.probe);
+        // a probe marker on a refusal is a script bug, not a decision
+        let mut buruk = istirahat.to_vec();
+        buruk.push(Value::Int(1));
+        assert!(matches!(
+            hasil_token_rute(&buruk, "p1"),
+            Err(GalatStore::JawabanTakTerduga(_))
+        ));
+    }
+
+    #[test]
+    fn jawaban_intake_akun_terbuka_membawa_tunggu() {
+        let j = [
+            Value::SimpleString("akun_terbuka".into()),
+            Value::Int(45_000_000),
+        ];
+        assert_eq!(
+            hasil_intake(&j).unwrap(),
+            HasilIntake::AkunTerbuka {
+                tunggu_mikro: 45_000_000
+            }
+        );
     }
 
     #[test]

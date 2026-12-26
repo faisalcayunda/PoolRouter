@@ -40,13 +40,14 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::gerbang::{Peminta, masuk, periksa_guard_mfa};
+use super::gerbang::{Peminta, masuk};
 use super::k20;
 use super::sesi::{AdminState, Galat};
 use crate::api::admin::{
-    DownstreamPool, DownstreamPoolConfig, KuotaTracker, UpstreamPool, UpstreamPoolConfig,
+    DownstreamPool, DownstreamPoolConfig, KuotaTracker, Rute, RuteConfig, UpstreamPool,
+    UpstreamPoolConfig,
 };
-use crate::api::enums::{AlokasiJenis, JendelaKuota, SifatAlokasi};
+use crate::api::enums::{AlokasiJenis, JendelaKuota, SifatAlokasi, StrategiRute};
 use crate::api::problem::ValidasiErrorAdmin;
 
 /// Konfigurasi pool hanya platform admin (DESIGN.md §3).
@@ -106,9 +107,16 @@ fn bawaan_upstream() -> Vec<(&'static str, Value)> {
     ]
 }
 
-const DOWNSTREAM_WAJIB: [&str; 2] = ["nama", "upstream_pool_ids"];
-const DOWNSTREAM_OPSIONAL: [&str; 6] = [
+/// `upstream_pool_ids` (legacy) and `rute` are each optional on their own; exactly one of them must be present, which
+/// `periksa_downstream` enforces.
+const DOWNSTREAM_WAJIB: [&str; 1] = ["nama"];
+/// At most this many routes per downstream pool (ADR-0014 D1 butir 5, an assumption the owner confirmed).
+const RUTE_MAKS: usize = 10;
+const DOWNSTREAM_OPSIONAL: [&str; 9] = [
     "ttl_antrean_detik",
+    "upstream_pool_ids",
+    "rute",
+    "strategi_rute",
     "alokasi_jenis",
     "alokasi_nilai",
     "sifat",
@@ -126,7 +134,7 @@ const DOWNSTREAM_OPSIONAL: [&str; 6] = [
 macro_rules! select_upstream {
     ($ekor:literal) => {
         concat!(
-            "SELECT upstream_pool_id, provider_id, aktif, kuota_harian::bigint AS kuota_harian, \
+            "SELECT upstream_pool_id, nama, provider_id, aktif, kuota_harian::bigint AS kuota_harian, \
              porsi_sync_maks::float8 AS porsi_sync, margin_kuota::float8 AS margin_kuota, \
              batas_percobaan::bigint AS batas_percobaan, \
              retry_backoff_base_detik::bigint AS retry_backoff_base_detik, \
@@ -145,6 +153,7 @@ macro_rules! select_upstream {
 #[derive(sqlx::FromRow)]
 struct BarisUpstream {
     upstream_pool_id: Uuid,
+    nama: String,
     provider_id: Uuid,
     aktif: bool,
     kuota_harian: i64,
@@ -166,6 +175,7 @@ impl BarisUpstream {
         let admin = KonfigurasiAdmin::dari_parameter(&self.parameter_dispatch.0);
         UpstreamPool {
             upstream_pool_id: self.upstream_pool_id,
+            nama: self.nama.clone(),
             provider_id: self.provider_id,
             kuota_harian: self.kuota_harian,
             rate_limit_per_jam: admin.rate_limit_per_jam,
@@ -324,7 +334,7 @@ pub(super) async fn list_upstream_pools(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(
+    masuk(
         &s,
         &Method::GET,
         &headers,
@@ -333,7 +343,6 @@ pub(super) async fn list_upstream_pools(
         "listUpstreamPools",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let baris: Vec<BarisUpstream> =
         sqlx::query_as(select_upstream!(" ORDER BY dibuat_at, upstream_pool_id"))
             .fetch_all(&s.pool)
@@ -350,7 +359,7 @@ pub(super) async fn get_upstream_pool(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(
+    masuk(
         &s,
         &Method::GET,
         &headers,
@@ -359,7 +368,6 @@ pub(super) async fn get_upstream_pool(
         "getUpstreamPool",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let entitas = baca_upstream(&s.pool, id)
         .await?
         .ok_or_else(Galat::tidak_ditemukan)?;
@@ -402,11 +410,10 @@ pub(super) async fn create_upstream_pool(
         "createUpstreamPool",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let opsional: Vec<&str> = UPSTREAM_BERBAWAAN
         .iter()
         .copied()
-        .chain(["alasan"])
+        .chain(["alasan", "nama"])
         .collect();
     let body: UpstreamPoolConfig =
         urai_body(body, &UPSTREAM_WAJIB_SELALU, &opsional, &bawaan_upstream())?;
@@ -431,8 +438,13 @@ pub(super) async fn create_upstream_pool(
     )
     .bind(id)
     .bind(body.provider_id)
-    // Kontrak tidak punya `nama` untuk upstream pool, kolomnya NOT NULL UNIQUE.
-    .bind(format!("upstream-{id}"))
+    // Kolom `nama` NOT NULL UNIQUE; tanpa nama dari admin, pool tetap bernama `upstream-<id>` seperti sebelum F2.
+    .bind(
+        body.nama
+            .as_deref()
+            .map(str::trim)
+            .map_or_else(|| format!("upstream-{id}"), str::to_owned),
+    )
     .bind(body.kuota_harian as i32)
     .bind(body.porsi_sync)
     .bind(sqlx::types::Json(&parameter))
@@ -489,13 +501,12 @@ pub(super) async fn update_upstream_pool(
         "updateUpstreamPool",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let wajib: Vec<&str> = UPSTREAM_WAJIB_SELALU
         .iter()
         .chain(UPSTREAM_BERBAWAAN.iter())
         .copied()
         .collect();
-    let body: UpstreamPoolConfig = urai_body(body, &wajib, &["alasan"], &[])?;
+    let body: UpstreamPoolConfig = urai_body(body, &wajib, &["alasan", "nama"], &[])?;
 
     let mut galat = periksa_upstream(&body, true);
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
@@ -534,7 +545,8 @@ pub(super) async fn update_upstream_pool(
         "UPDATE upstream_pool SET provider_id = $2, kuota_harian = $3, porsi_sync_maks = $4, \
          parameter_dispatch = $5, margin_kuota = $6, batas_percobaan = $7, \
          retry_backoff_base_detik = $8, retry_backoff_cap_detik = $9, retry_rasio = $10, \
-         retry_min_per_jam = $11, jendela_kuota = $12, diubah_at = now() \
+         retry_min_per_jam = $11, jendela_kuota = $12, nama = coalesce($13, nama), \
+         diubah_at = now() \
          WHERE upstream_pool_id = $1",
     )
     .bind(id)
@@ -549,6 +561,8 @@ pub(super) async fn update_upstream_pool(
     .bind(body.retry_rasio)
     .bind(body.retry_min_per_jam as i32)
     .bind(jendela_ke_kolom(body.jendela_kuota))
+    // Tanpa `nama` di body, nama yang tersimpan dipertahankan.
+    .bind(body.nama.as_deref().map(str::trim))
     .execute(&mut *tx)
     .await
     .map_err(|e| galat_tulis(&e, "provider_id"))?;
@@ -670,7 +684,7 @@ fn periksa_upstream(body: &UpstreamPoolConfig, update: bool) -> Vec<ValidasiErro
             .map(|f| galat_field(f.field, f.kode, f.batas))
             .collect(),
     };
-    let sudah = |g: &[ValidasiErrorAdmin], f: &str| g.iter().any(|e| e.field == f);
+    let sudah = |g: &[ValidasiErrorAdmin], f: &str| g.iter().any(|e| e.jalur() == f);
     // Kolom `integer`: angka di atas i32 tidak boleh menjadi 500.
     for (field, nilai) in [
         ("kuota_harian", body.kuota_harian),
@@ -683,6 +697,13 @@ fn periksa_upstream(body: &UpstreamPoolConfig, update: bool) -> Vec<ValidasiErro
     }
     if !ZONA_DIKENAL.contains(&body.reset_kuota_zona.as_str()) {
         galat.push(galat_field("reset_kuota_zona", "format", None));
+    }
+    if let Some(nama) = body.nama.as_deref().map(str::trim) {
+        if nama.is_empty() {
+            galat.push(galat_field("nama", "wajib", None));
+        } else if nama.chars().count() > NAMA_MAX {
+            galat.push(galat_field("nama", "rentang", Some(NAMA_MAX as f64)));
+        }
     }
     let alasan_wajib = update || body.jendela_kuota == JendelaKuota::Kalender;
     if let Some(e) = periksa_alasan(body.alasan.as_deref(), alasan_wajib) {
@@ -715,7 +736,9 @@ macro_rules! select_downstream {
     ($ekor:literal) => {
         concat!(
             "SELECT d.downstream_pool_id, d.nama, d.ttl_antrean_detik::bigint AS ttl_antrean_detik, \
-             d.prioritas::bigint AS prioritas, d.aktif, r.upstream_pool_id, r.alokasi_jenis, \
+             d.prioritas::bigint AS prioritas, d.aktif, d.strategi_rute, r.upstream_pool_id, \
+             r.prioritas_rute::bigint AS prioritas_rute, r.bobot::bigint AS bobot, \
+             r.aktif AS rute_aktif, r.alokasi_jenis, \
              r.alokasi_nilai::float8 AS alokasi_nilai, r.sifat, r.boleh_pinjam \
              FROM downstream_pool d \
              LEFT JOIN downstream_pool_rute r ON r.downstream_pool_id = d.downstream_pool_id",
@@ -731,15 +754,21 @@ struct BarisDownstream {
     ttl_antrean_detik: i64,
     prioritas: i64,
     aktif: bool,
+    strategi_rute: String,
     upstream_pool_id: Option<Uuid>,
+    prioritas_rute: Option<i64>,
+    bobot: Option<i64>,
+    rute_aktif: Option<bool>,
     alokasi_jenis: Option<String>,
     alokasi_nilai: Option<f64>,
     sifat: Option<String>,
     boleh_pinjam: Option<bool>,
 }
 
-/// Satukan baris join per downstream pool, urutan pertama dipertahankan. F0/F1
-/// memakai satu rute per downstream pool; alokasi dibaca dari rute pertama.
+/// Satukan baris join per downstream pool, urutan pertama dipertahankan. Rute
+/// diurutkan oleh kueri `(prioritas_rute, upstream_pool_id)`. Field alokasi datar
+/// hanya terisi bila tepat satu rute; dua rute atau lebih tidak punya alokasi
+/// (ADR-0014 D11 butir 3), jadi datarnya null dan `boleh_pinjam` true.
 fn kelompokkan(baris: Vec<BarisDownstream>) -> Vec<DownstreamPool> {
     let mut urutan: Vec<Uuid> = Vec::new();
     let mut per_id: BTreeMap<Uuid, DownstreamPool> = BTreeMap::new();
@@ -751,21 +780,43 @@ fn kelompokkan(baris: Vec<BarisDownstream>) -> Vec<DownstreamPool> {
                 nama: b.nama.clone(),
                 ttl_antrean_detik: b.ttl_antrean_detik,
                 upstream_pool_ids: Vec::new(),
-                alokasi_jenis: b.alokasi_jenis.as_deref().and_then(alokasi_dari_kolom),
-                alokasi_nilai: b.alokasi_nilai,
-                sifat: b.sifat.as_deref().and_then(sifat_dari_kolom),
-                boleh_pinjam: b.boleh_pinjam.unwrap_or(true),
+                strategi_rute: StrategiRute::dari_kolom(&b.strategi_rute)
+                    .unwrap_or(StrategiRute::Urutan),
+                rute: Vec::new(),
+                alokasi_jenis: None,
+                alokasi_nilai: None,
+                sifat: None,
+                boleh_pinjam: true,
                 prioritas: b.prioritas,
                 aktif: b.aktif,
             }
         });
         if let Some(u) = b.upstream_pool_id {
             entri.upstream_pool_ids.push(u);
+            entri.rute.push(Rute {
+                upstream_pool_id: u,
+                prioritas_rute: b.prioritas_rute.unwrap_or(1),
+                bobot: b.bobot.unwrap_or(1),
+                aktif: b.rute_aktif.unwrap_or(true),
+                alokasi_jenis: b.alokasi_jenis.as_deref().and_then(alokasi_dari_kolom),
+                alokasi_nilai: b.alokasi_nilai,
+                sifat: b.sifat.as_deref().and_then(sifat_dari_kolom),
+                boleh_pinjam: b.boleh_pinjam.unwrap_or(true),
+            });
         }
     }
     urutan
         .into_iter()
         .filter_map(|id| per_id.remove(&id))
+        .map(|mut d| {
+            if let [satu] = d.rute.as_slice() {
+                d.alokasi_jenis = satu.alokasi_jenis;
+                d.alokasi_nilai = satu.alokasi_nilai;
+                d.sifat = satu.sifat;
+                d.boleh_pinjam = satu.boleh_pinjam;
+            }
+            d
+        })
         .collect()
 }
 
@@ -791,7 +842,7 @@ pub(super) async fn list_downstream_pools(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(
+    masuk(
         &s,
         &Method::GET,
         &headers,
@@ -800,12 +851,12 @@ pub(super) async fn list_downstream_pools(
         "listDownstreamPools",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
-    let baris: Vec<BarisDownstream> =
-        sqlx::query_as(select_downstream!(" ORDER BY d.nama, r.upstream_pool_id"))
-            .fetch_all(&s.pool)
-            .await
-            .map_err(|e| galat_db(&e))?;
+    let baris: Vec<BarisDownstream> = sqlx::query_as(select_downstream!(
+        " ORDER BY d.nama, d.downstream_pool_id, r.prioritas_rute, r.upstream_pool_id"
+    ))
+    .fetch_all(&s.pool)
+    .await
+    .map_err(|e| galat_db(&e))?;
     Ok((StatusCode::OK, Json(kelompokkan(baris))).into_response())
 }
 
@@ -816,7 +867,7 @@ pub(super) async fn get_downstream_pool(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(
+    masuk(
         &s,
         &Method::GET,
         &headers,
@@ -825,7 +876,6 @@ pub(super) async fn get_downstream_pool(
         "getDownstreamPool",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let entitas = baca_downstream(&s.pool, id)
         .await?
         .ok_or_else(Galat::tidak_ditemukan)?;
@@ -840,7 +890,7 @@ where
     E: sqlx::PgExecutor<'e>,
 {
     let baris: Vec<BarisDownstream> = sqlx::query_as(select_downstream!(
-        " WHERE d.downstream_pool_id = $1 ORDER BY r.upstream_pool_id"
+        " WHERE d.downstream_pool_id = $1 ORDER BY r.prioritas_rute, r.upstream_pool_id"
     ))
     .bind(id)
     .fetch_all(eksekutor)
@@ -858,13 +908,172 @@ struct AlokasiRute {
     boleh_pinjam: bool,
 }
 
-/// Pemeriksaan tanpa I/O body downstream pool (AC-7, AC-17), termasuk CHECK
-/// `chk_alokasi_*` supaya pelanggarannya menjadi 422, bukan 500.
+/// Satu rute yang sudah diperiksa. `lokasi` adalah jalur `upstream_pool_id` di body (`upstream_pool_ids/0` untuk bentuk
+/// lama, `rute/<i>/upstream_pool_id` untuk bentuk baru) untuk `tidak_ada` dan `provider_berbeda`; `lokasi_alokasi` adalah
+/// jalur `alokasi_nilai` untuk `alokasi_kelebihan`.
+#[derive(Debug, Clone, PartialEq)]
+struct RuteMasuk {
+    upstream_pool_id: Uuid,
+    prioritas_rute: i16,
+    bobot: i16,
+    aktif: bool,
+    alokasi: AlokasiRute,
+    lokasi: String,
+    lokasi_alokasi: String,
+}
+
+/// CHECK `chk_alokasi_*` untuk satu rute, dengan jalur field berawalan `awalan` (kosong untuk bentuk lama, `rute/<i>/`
+/// untuk bentuk baru), supaya pelanggarannya menjadi 422, bukan 500.
+fn periksa_alokasi(
+    awalan: &str,
+    jenis: Option<AlokasiJenis>,
+    nilai: Option<f64>,
+    sifat: Option<SifatAlokasi>,
+    boleh_pinjam: Option<bool>,
+) -> (Vec<ValidasiErrorAdmin>, AlokasiRute) {
+    let mut galat = Vec::new();
+    let jalur = |f: &str| format!("{awalan}{f}");
+    let ada = [jenis.is_some(), nilai.is_some(), sifat.is_some()];
+    let beralokasi = ada.iter().any(|a| *a);
+    if beralokasi {
+        // `chk_alokasi_lengkap`: ketiganya terisi atau ketiganya kosong.
+        for (field, terisi) in ["alokasi_jenis", "alokasi_nilai", "sifat"].iter().zip(ada) {
+            if !terisi {
+                galat.push(galat_field(jalur(field), "wajib", None));
+            }
+        }
+    } else if boleh_pinjam == Some(false) {
+        // `chk_alokasi_tanpa_alokasi_boleh_pinjam`.
+        galat.push(galat_field(jalur("boleh_pinjam"), "tidak_diizinkan", None));
+    }
+    // `chk_alokasi_nilai`.
+    if let (Some(jenis), Some(nilai)) = (jenis, nilai) {
+        match jenis {
+            AlokasiJenis::Exact => {
+                if !nilai.is_finite() || nilai < 1.0 {
+                    galat.push(galat_field(jalur("alokasi_nilai"), "rentang", Some(1.0)));
+                } else if nilai > ALOKASI_NILAI_MAX {
+                    galat.push(galat_field(
+                        jalur("alokasi_nilai"),
+                        "rentang",
+                        Some(ALOKASI_NILAI_MAX),
+                    ));
+                } else if nilai.fract() != 0.0 {
+                    galat.push(galat_field(jalur("alokasi_nilai"), "format", None));
+                }
+            }
+            AlokasiJenis::Persen => {
+                if !nilai.is_finite() || nilai < 0.01 {
+                    galat.push(galat_field(jalur("alokasi_nilai"), "rentang", Some(0.01)));
+                } else if nilai > 100.0 {
+                    galat.push(galat_field(jalur("alokasi_nilai"), "rentang", Some(100.0)));
+                }
+            }
+        }
+    }
+    let alokasi = AlokasiRute {
+        jenis,
+        nilai,
+        sifat,
+        // Rute beralokasi tanpa `boleh_pinjam` eksplisit tidak meminjam.
+        boleh_pinjam: boleh_pinjam.unwrap_or(!beralokasi),
+    };
+    (galat, alokasi)
+}
+
+/// `prioritas_rute` atau `bobot`: nilai yang tidak dikirim memakai `bawaan`; nilai di luar `min..=max` menjadi `rentang`
+/// dengan batas yang dilanggar.
+fn periksa_rentang_rute(
+    galat: &mut Vec<ValidasiErrorAdmin>,
+    field: String,
+    nilai: Option<i64>,
+    bawaan: i16,
+    min: i64,
+    max: i64,
+) -> i16 {
+    match nilai {
+        None => bawaan,
+        Some(n) if (min..=max).contains(&n) => i16::try_from(n).unwrap_or(bawaan),
+        Some(n) => {
+            let batas = if n < min { min } else { max };
+            galat.push(galat_field(field, "rentang", Some(batas as f64)));
+            bawaan
+        }
+    }
+}
+
+/// Bentuk baru: `rute[]`. Jumlah 1..=10, id unik, rentang, minimal satu rute `aktif`, dan alokasi hanya untuk satu rute
+/// (ADR-0014 D12: alokasi pada dua rute atau lebih ditolak).
+fn periksa_rute(rs: &[RuteConfig], galat: &mut Vec<ValidasiErrorAdmin>, rute: &mut Vec<RuteMasuk>) {
+    if rs.is_empty() || rs.len() > RUTE_MAKS {
+        let batas = if rs.is_empty() { 1.0 } else { RUTE_MAKS as f64 };
+        galat.push(galat_field("rute", "jumlah", Some(batas)));
+        return;
+    }
+    let banyak = rs.len();
+    let mut dilihat: Vec<Uuid> = Vec::with_capacity(banyak);
+    for (i, r) in rs.iter().enumerate() {
+        let awalan = format!("rute/{i}/");
+        if dilihat.contains(&r.upstream_pool_id) {
+            galat.push(galat_field(
+                format!("{awalan}upstream_pool_id"),
+                "ganda",
+                None,
+            ));
+        }
+        dilihat.push(r.upstream_pool_id);
+        let prioritas_rute = periksa_rentang_rute(
+            galat,
+            format!("{awalan}prioritas_rute"),
+            r.prioritas_rute,
+            1,
+            1,
+            100,
+        );
+        let bobot = periksa_rentang_rute(galat, format!("{awalan}bobot"), r.bobot, 1, 1, 1000);
+        let (jenis, nilai, sifat) = if banyak >= 2 {
+            for (field, ada) in [
+                ("alokasi_jenis", r.alokasi_jenis.is_some()),
+                ("alokasi_nilai", r.alokasi_nilai.is_some()),
+                ("sifat", r.sifat.is_some()),
+            ] {
+                if ada {
+                    galat.push(galat_field(
+                        format!("{awalan}{field}"),
+                        "alokasi_multi_rute_belum_didukung",
+                        None,
+                    ));
+                }
+            }
+            (None, None, None)
+        } else {
+            (r.alokasi_jenis, r.alokasi_nilai, r.sifat)
+        };
+        let (g, alokasi) = periksa_alokasi(&awalan, jenis, nilai, sifat, r.boleh_pinjam);
+        galat.extend(g);
+        rute.push(RuteMasuk {
+            upstream_pool_id: r.upstream_pool_id,
+            prioritas_rute,
+            bobot,
+            aktif: r.aktif.unwrap_or(true),
+            alokasi,
+            lokasi: format!("{awalan}upstream_pool_id"),
+            lokasi_alokasi: format!("{awalan}alokasi_nilai"),
+        });
+    }
+    if !rute.iter().any(|r| r.aktif) {
+        galat.push(galat_field("rute", "minimal_satu_aktif", None));
+    }
+}
+
+/// Pemeriksaan tanpa I/O body downstream pool (AC-7, AC-17). Bentuk lama (`upstream_pool_ids` tepat satu id dan alokasi
+/// datar) dan bentuk baru (`rute[]`) menghasilkan daftar `RuteMasuk` yang sama; mengirim keduanya 422 `tidak_diizinkan`.
 fn periksa_downstream(
     body: &DownstreamPoolConfig,
     update: bool,
-) -> (Vec<ValidasiErrorAdmin>, AlokasiRute) {
+) -> (Vec<ValidasiErrorAdmin>, Vec<RuteMasuk>) {
     let mut galat = Vec::new();
+    let mut rute = Vec::new();
     let nama = body.nama.trim();
     if nama.is_empty() {
         galat.push(galat_field("nama", "wajib", None));
@@ -877,101 +1086,161 @@ fn periksa_downstream(
         let batas = if ttl < 1 { 1.0 } else { f64::from(i32::MAX) };
         galat.push(galat_field("ttl_antrean_detik", "rentang", Some(batas)));
     }
-    if body.upstream_pool_ids.len() != 1 {
-        galat.push(galat_field("upstream_pool_ids", "jumlah", Some(1.0)));
-    }
-
-    let ada = [
-        body.alokasi_jenis.is_some(),
-        body.alokasi_nilai.is_some(),
-        body.sifat.is_some(),
-    ];
-    let beralokasi = ada.iter().any(|a| *a);
-    if beralokasi {
-        // `chk_alokasi_lengkap`: ketiganya terisi atau ketiganya kosong.
-        for (field, terisi) in ["alokasi_jenis", "alokasi_nilai", "sifat"].iter().zip(ada) {
-            if !terisi {
-                galat.push(galat_field(*field, "wajib", None));
+    match (&body.rute, &body.upstream_pool_ids) {
+        (Some(rs), ids) => {
+            if ids.is_some() {
+                galat.push(galat_field("upstream_pool_ids", "tidak_diizinkan", None));
             }
-        }
-    } else if body.boleh_pinjam == Some(false) {
-        // `chk_alokasi_tanpa_alokasi_boleh_pinjam`.
-        galat.push(galat_field("boleh_pinjam", "tidak_diizinkan", None));
-    }
-    // `chk_alokasi_nilai`.
-    if let (Some(jenis), Some(nilai)) = (body.alokasi_jenis, body.alokasi_nilai) {
-        match jenis {
-            AlokasiJenis::Exact => {
-                if !nilai.is_finite() || nilai < 1.0 {
-                    galat.push(galat_field("alokasi_nilai", "rentang", Some(1.0)));
-                } else if nilai > ALOKASI_NILAI_MAX {
-                    galat.push(galat_field(
-                        "alokasi_nilai",
-                        "rentang",
-                        Some(ALOKASI_NILAI_MAX),
-                    ));
-                } else if nilai.fract() != 0.0 {
-                    galat.push(galat_field("alokasi_nilai", "format", None));
+            // Alokasi datar milik bentuk lama; di bentuk baru ia ada per rute.
+            for (field, ada) in [
+                ("alokasi_jenis", body.alokasi_jenis.is_some()),
+                ("alokasi_nilai", body.alokasi_nilai.is_some()),
+                ("sifat", body.sifat.is_some()),
+                ("boleh_pinjam", body.boleh_pinjam.is_some()),
+            ] {
+                if ada {
+                    galat.push(galat_field(field, "tidak_diizinkan", None));
                 }
             }
-            AlokasiJenis::Persen => {
-                if !nilai.is_finite() || nilai < 0.01 {
-                    galat.push(galat_field("alokasi_nilai", "rentang", Some(0.01)));
-                } else if nilai > 100.0 {
-                    galat.push(galat_field("alokasi_nilai", "rentang", Some(100.0)));
-                }
+            periksa_rute(rs, &mut galat, &mut rute);
+        }
+        (None, Some(ids)) => {
+            if ids.len() != 1 {
+                galat.push(galat_field("upstream_pool_ids", "jumlah", Some(1.0)));
+            }
+            let (g, alokasi) = periksa_alokasi(
+                "",
+                body.alokasi_jenis,
+                body.alokasi_nilai,
+                body.sifat,
+                body.boleh_pinjam,
+            );
+            galat.extend(g);
+            if let Some(id) = ids.first() {
+                rute.push(RuteMasuk {
+                    upstream_pool_id: *id,
+                    prioritas_rute: 1,
+                    bobot: 1,
+                    aktif: true,
+                    alokasi,
+                    lokasi: "upstream_pool_ids/0".to_owned(),
+                    lokasi_alokasi: "alokasi_nilai".to_owned(),
+                });
             }
         }
+        (None, None) => galat.push(galat_field("rute", "wajib", None)),
     }
     if let Some(e) = periksa_alasan(body.alasan.as_deref(), update) {
         galat.push(e);
     }
-    let alokasi = AlokasiRute {
-        jenis: body.alokasi_jenis,
-        nilai: body.alokasi_nilai,
-        sifat: body.sifat,
-        // Rute beralokasi tanpa `boleh_pinjam` eksplisit tidak meminjam.
-        boleh_pinjam: body.boleh_pinjam.unwrap_or(!beralokasi),
-    };
-    (galat, alokasi)
+    (galat, rute)
 }
 
-async fn upstream_ada(
+/// Pemeriksaan yang butuh basis data, di transaksi tulis: setiap upstream pool ada (`tidak_ada`), dan downstream pool
+/// dengan dua rute atau lebih memakai satu provider untuk semua rute dan endpoint-nya (`provider_berbeda`, ADR-0014 D1
+/// butir 6). Pemeriksaan yang sama dijaga trigger `tg_rute_satu_provider` saat commit; ini hanya memberi 422 dengan jalur
+/// field yang tepat sebelum menulis apa pun. Satu rute tidak diperiksa providernya (R-1).
+async fn periksa_rute_db(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
-    id: Uuid,
-) -> Result<bool, Galat> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM upstream_pool WHERE upstream_pool_id = $1)")
+    downstream_pool_id: Option<Uuid>,
+    rute: &[RuteMasuk],
+    galat: &mut Vec<ValidasiErrorAdmin>,
+) -> Result<(), Galat> {
+    let ids: Vec<Uuid> = rute.iter().map(|r| r.upstream_pool_id).collect();
+    let baris: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT upstream_pool_id, provider_id FROM upstream_pool WHERE upstream_pool_id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| galat_db(&e))?;
+    let provider: BTreeMap<Uuid, Uuid> = baris.into_iter().collect();
+    for r in rute {
+        if !provider.contains_key(&r.upstream_pool_id) {
+            galat.push(galat_field(r.lokasi.clone(), "tidak_ada", None));
+        }
+    }
+    if rute.len() < 2 {
+        return Ok(());
+    }
+    let endpoint: Vec<Uuid> = match downstream_pool_id {
+        Some(id) => sqlx::query_scalar(
+            "SELECT DISTINCT provider_id FROM downstream_endpoint WHERE downstream_pool_id = $1",
+        )
         .bind(id)
-        .fetch_one(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
-        .map_err(|e| galat_db(&e))
+        .map_err(|e| galat_db(&e))?,
+        None => Vec::new(),
+    };
+    let mut semua: Vec<Uuid> = rute
+        .iter()
+        .filter_map(|r| provider.get(&r.upstream_pool_id).copied())
+        .chain(endpoint.iter().copied())
+        .collect();
+    semua.sort();
+    semua.dedup();
+    if semua.len() < 2 {
+        return Ok(());
+    }
+    // Acuan: provider endpoint bila endpoint-nya satu provider, selain itu provider rute pertama.
+    let acuan = match endpoint.as_slice() {
+        [satu] => Some(*satu),
+        _ => rute
+            .first()
+            .and_then(|r| provider.get(&r.upstream_pool_id).copied()),
+    };
+    let beda: Vec<&RuteMasuk> = rute
+        .iter()
+        .filter(|r| {
+            provider
+                .get(&r.upstream_pool_id)
+                .is_some_and(|p| Some(*p) != acuan)
+        })
+        .collect();
+    if beda.is_empty() {
+        galat.push(galat_field("rute", "provider_berbeda", None));
+    }
+    for r in beda {
+        galat.push(galat_field(r.lokasi.clone(), "provider_berbeda", None));
+    }
+    Ok(())
 }
 
+/// Ganti semua rute downstream pool dengan `rute`. Pemeriksaan alokasi AL-01 jalan sesudah semua baris tertulis.
 async fn tulis_rute(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     downstream_pool_id: Uuid,
-    upstream_pool_id: Uuid,
-    alokasi: AlokasiRute,
+    rute: &[RuteMasuk],
 ) -> Result<(), Galat> {
     sqlx::query("DELETE FROM downstream_pool_rute WHERE downstream_pool_id = $1")
         .bind(downstream_pool_id)
         .execute(&mut **tx)
         .await
         .map_err(|e| galat_db(&e))?;
-    sqlx::query(
-        "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id, alokasi_jenis, \
-         alokasi_nilai, sifat, boleh_pinjam) VALUES ($1, $2, $3, $4::numeric, $5, $6)",
-    )
-    .bind(downstream_pool_id)
-    .bind(upstream_pool_id)
-    .bind(alokasi.jenis.map(AlokasiJenis::as_str))
-    .bind(alokasi.nilai)
-    .bind(alokasi.sifat.map(SifatAlokasi::as_str))
-    .bind(alokasi.boleh_pinjam)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| galat_tulis(&e, "upstream_pool_ids/0"))?;
-    periksa_kelebihan(tx, upstream_pool_id, "alokasi_nilai").await
+    for r in rute {
+        sqlx::query(
+            "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id, alokasi_jenis, \
+             alokasi_nilai, sifat, boleh_pinjam, prioritas_rute, bobot, aktif) \
+             VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9)",
+        )
+        .bind(downstream_pool_id)
+        .bind(r.upstream_pool_id)
+        .bind(r.alokasi.jenis.map(AlokasiJenis::as_str))
+        .bind(r.alokasi.nilai)
+        .bind(r.alokasi.sifat.map(SifatAlokasi::as_str))
+        .bind(r.alokasi.boleh_pinjam)
+        .bind(r.prioritas_rute)
+        .bind(r.bobot)
+        .bind(r.aktif)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| galat_tulis(&e, &r.lokasi))?;
+    }
+    for r in rute {
+        periksa_kelebihan(tx, r.upstream_pool_id, &r.lokasi_alokasi).await?;
+    }
+    Ok(())
 }
 
 /// AL-01 sebelum commit: kelebihan alokasi atas kuota efektif upstream pool
@@ -996,7 +1265,26 @@ async fn periksa_kelebihan(
     Ok(())
 }
 
-/// `createDownstreamPool` (PA): pool, satu rute, audit, satu transaksi.
+/// Galat commit downstream pool: trigger `tg_rute_satu_provider` yang lolos pemeriksaan awal (perubahan bersamaan)
+/// menjadi 422 `provider_berbeda` pada `rute`; selain itu seperti `galat_tulis`, dengan `field_alokasi` sebagai jalur galat
+/// alokasi (`alokasi_nilai` untuk bentuk lama, `rute/<i>/alokasi_nilai` untuk `rute[]`).
+fn galat_komit_downstream(e: &sqlx::Error, field_alokasi: &str) -> Galat {
+    if let sqlx::Error::Database(db) = e
+        && db.constraint() == Some(KENDALA_SATU_PROVIDER)
+    {
+        return Galat::validasi(vec![galat_field("rute", "provider_berbeda", None)]);
+    }
+    galat_tulis(e, field_alokasi)
+}
+
+/// Jalur `alokasi_nilai` dari rute pertama. Alokasi hanya sah untuk satu rute, jadi galat alokasi saat commit selalu milik
+/// rute itu.
+fn lokasi_alokasi_pertama(rute: &[RuteMasuk]) -> &str {
+    rute.first()
+        .map_or("alokasi_nilai", |r| r.lokasi_alokasi.as_str())
+}
+
+/// `createDownstreamPool` (PA): pool, rute, audit, satu transaksi.
 pub(super) async fn create_downstream_pool(
     State(s): State<AdminState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1012,34 +1300,28 @@ pub(super) async fn create_downstream_pool(
         "createDownstreamPool",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let body: DownstreamPoolConfig = urai_body(body, &DOWNSTREAM_WAJIB, &DOWNSTREAM_OPSIONAL, &[])?;
-    let (mut galat, alokasi) = periksa_downstream(&body, false);
+    let (mut galat, rute) = periksa_downstream(&body, false);
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
-    let upstream = body.upstream_pool_ids.first().copied();
-    if let Some(u) = upstream
-        && !upstream_ada(&mut tx, u).await?
-    {
-        galat.push(galat_field("upstream_pool_ids/0", "tidak_ada", None));
-    }
+    periksa_rute_db(&mut tx, None, &rute, &mut galat).await?;
     if !galat.is_empty() {
         return Err(Galat::validasi(galat));
     }
-    let upstream = upstream.ok_or_else(Galat::layanan)?;
 
     let id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO downstream_pool (downstream_pool_id, nama, aktif, prioritas, ttl_antrean_detik) \
-         VALUES ($1, $2, true, 1, $3)",
+        "INSERT INTO downstream_pool (downstream_pool_id, nama, aktif, prioritas, ttl_antrean_detik, \
+         strategi_rute) VALUES ($1, $2, true, 1, $3, $4)",
     )
     .bind(id)
     .bind(body.nama.trim())
     .bind(body.ttl_antrean_detik.unwrap_or(86_400) as i32)
+    .bind(body.strategi_rute.unwrap_or(StrategiRute::Urutan).as_str())
     .execute(&mut *tx)
     .await
     .map_err(|e| galat_tulis(&e, "nama"))?;
-    tulis_rute(&mut tx, id, upstream, alokasi).await?;
+    tulis_rute(&mut tx, id, &rute).await?;
 
     let entitas = baca_downstream(&mut *tx, id)
         .await?
@@ -1059,12 +1341,13 @@ pub(super) async fn create_downstream_pool(
     .await?;
     tx.commit()
         .await
-        .map_err(|e| galat_tulis(&e, "alokasi_nilai"))?;
+        .map_err(|e| galat_komit_downstream(&e, lokasi_alokasi_pertama(&rute)))?;
     Ok((StatusCode::CREATED, Json(entitas)).into_response())
 }
 
-/// `updateDownstreamPool` (PA). Penggantian penuh termasuk rute dan alokasinya;
-/// `prioritas` tetap 1 dan tidak bisa ditulis.
+/// `updateDownstreamPool` (PA). Penggantian penuh termasuk rute, strategi, dan alokasinya;
+/// `prioritas` tetap 1 dan tidak bisa ditulis. Strategi yang tidak dikirim kembali ke `urutan`, seperti TTL kembali ke
+/// 24 jam.
 pub(super) async fn update_downstream_pool(
     State(s): State<AdminState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1081,9 +1364,8 @@ pub(super) async fn update_downstream_pool(
         "updateDownstreamPool",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let body: DownstreamPoolConfig = urai_body(body, &DOWNSTREAM_WAJIB, &DOWNSTREAM_OPSIONAL, &[])?;
-    let (mut galat, alokasi) = periksa_downstream(&body, true);
+    let (mut galat, rute) = periksa_downstream(&body, true);
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
     let terkunci: Option<(Uuid,)> = sqlx::query_as(
@@ -1096,33 +1378,37 @@ pub(super) async fn update_downstream_pool(
     if terkunci.is_none() {
         return Err(Galat::tidak_ditemukan());
     }
-    let upstream = body.upstream_pool_ids.first().copied();
-    if let Some(u) = upstream
-        && !upstream_ada(&mut tx, u).await?
-    {
-        galat.push(galat_field("upstream_pool_ids/0", "tidak_ada", None));
+    periksa_rute_db(&mut tx, Some(id), &rute, &mut galat).await?;
+    let lama = baca_downstream(&mut *tx, id)
+        .await?
+        .ok_or_else(Galat::layanan)?;
+    // The old shape means exactly one route and no strategy: on a pool that has two or more routes it would flatten the pool
+    // (and reset its strategy) without anyone asking. A caller that wants that sends `rute[]` with one entry.
+    if body.upstream_pool_ids.is_some() && body.rute.is_none() && lama.rute.len() >= 2 {
+        let mut e = galat_field("upstream_pool_ids", "bentuk_lama_pada_multi_rute", None);
+        e.msg = "this downstream pool has two or more routes; upstream_pool_ids would reduce it to one, so send rute[] and \
+                 strategi_rute instead"
+            .to_owned();
+        galat.push(e);
     }
     if !galat.is_empty() {
         return Err(Galat::validasi(galat));
     }
-    let upstream = upstream.ok_or_else(Galat::layanan)?;
-    let lama = baca_downstream(&mut *tx, id)
-        .await?
-        .ok_or_else(Galat::layanan)?;
 
     // TTL yang tidak dikirim tetap 24 jam (default kontrak), bukan nilai lama:
     // PUT adalah penggantian penuh.
     sqlx::query(
-        "UPDATE downstream_pool SET nama = $2, ttl_antrean_detik = $3, diubah_at = now() \
-         WHERE downstream_pool_id = $1",
+        "UPDATE downstream_pool SET nama = $2, ttl_antrean_detik = $3, strategi_rute = $4, \
+         diubah_at = now() WHERE downstream_pool_id = $1",
     )
     .bind(id)
     .bind(body.nama.trim())
     .bind(body.ttl_antrean_detik.unwrap_or(86_400) as i32)
+    .bind(body.strategi_rute.unwrap_or(StrategiRute::Urutan).as_str())
     .execute(&mut *tx)
     .await
     .map_err(|e| galat_tulis(&e, "nama"))?;
-    tulis_rute(&mut tx, id, upstream, alokasi).await?;
+    tulis_rute(&mut tx, id, &rute).await?;
 
     let entitas = baca_downstream(&mut *tx, id)
         .await?
@@ -1140,7 +1426,7 @@ pub(super) async fn update_downstream_pool(
     .await?;
     tx.commit()
         .await
-        .map_err(|e| galat_tulis(&e, "alokasi_nilai"))?;
+        .map_err(|e| galat_komit_downstream(&e, lokasi_alokasi_pertama(&rute)))?;
     Ok((StatusCode::OK, Json(entitas)).into_response())
 }
 
@@ -1162,7 +1448,7 @@ pub(super) async fn get_quota_tracker(
     headers: HeaderMap,
     query: Result<Query<KuotaQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(
+    masuk(
         &s,
         &Method::GET,
         &headers,
@@ -1171,7 +1457,6 @@ pub(super) async fn get_quota_tracker(
         "getQuotaTracker",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
     let Ok(Query(query)) = query else {
         return Err(Galat::validasi(vec![galat_field(
             "upstream_pool_id",
@@ -1299,13 +1584,7 @@ pub(super) fn galat_field(
     kode: &str,
     batas: Option<f64>,
 ) -> ValidasiErrorAdmin {
-    ValidasiErrorAdmin {
-        field: field.into(),
-        kode: kode.to_owned(),
-        batas,
-        posisi: None,
-        nama: None,
-    }
+    ValidasiErrorAdmin::dari_kode(&field.into(), kode, batas)
 }
 
 /// Urai body JSON menjadi `T` dengan semua pelanggaran bentuk sekaligus (AC-7):
@@ -1319,8 +1598,9 @@ pub(super) fn urai_body<T: serde::de::DeserializeOwned>(
     bawaan: &[(&str, Value)],
 ) -> Result<T, Galat> {
     let format = || Galat::validasi(vec![galat_field("body", "format", None)]);
-    let Ok(Json(mut nilai)) = body else {
-        return Err(format());
+    let mut nilai = match body {
+        Ok(Json(v)) => v,
+        Err(e) => return Err(Galat::dari_json(&e)),
     };
     let Some(objek) = nilai.as_object_mut() else {
         return Err(format());
@@ -1408,7 +1688,11 @@ pub(super) async fn catat(
     Ok(())
 }
 
-/// Galat tulis: nama ganda menjadi 422 `sudah_dipakai` pada `nama`; pelanggaran
+/// Name the one-provider trigger gives its violations (`USING CONSTRAINT`, migration 20261127000001).
+const KENDALA_SATU_PROVIDER: &str = "tg_rute_satu_provider";
+
+/// Galat tulis: nama ganda menjadi 422 `sudah_dipakai` pada `nama`; provider berbeda pada pool multi rute 422
+/// `provider_berbeda` pada `provider_id`; pelanggaran
 /// FK atau CHECK (termasuk trigger alokasi saat commit) menjadi 422 pada
 /// `field_fk`; selain itu 503.
 pub(super) fn galat_tulis(e: &sqlx::Error, field_fk: &str) -> Galat {
@@ -1420,6 +1704,14 @@ pub(super) fn galat_tulis(e: &sqlx::Error, field_fk: &str) -> Galat {
         if db.is_foreign_key_violation() {
             tracing::debug!(field = field_fk, "admin: rujukan tidak ada");
             return Galat::validasi(vec![galat_field(field_fk, "tidak_ada", None)]);
+        }
+        // `tg_rute_satu_provider` (ADR-0014 D1 butir 6): a downstream pool with two or more routes must keep one provider.
+        // It raises integrity_constraint_violation at commit and names itself as the constraint; the class code alone
+        // would also match any other trigger that raises 23000, so the name decides. A provider change that breaks it
+        // is 422, not 503.
+        if db.constraint() == Some(KENDALA_SATU_PROVIDER) {
+            tracing::debug!("admin: provider berbeda pada downstream pool multi rute");
+            return Galat::validasi(vec![galat_field("provider_id", "provider_berbeda", None)]);
         }
         if db.is_check_violation() {
             tracing::debug!(field = field_fk, "admin: CHECK ditolak");
@@ -1437,6 +1729,115 @@ pub(super) fn galat_db(e: &sqlx::Error) -> Galat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A database error with a chosen SQLSTATE and constraint name, as the server would send it.
+    #[derive(Debug)]
+    struct DbPalsu(&'static str, Option<&'static str>);
+
+    impl std::fmt::Display for DbPalsu {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("db palsu")
+        }
+    }
+
+    impl std::error::Error for DbPalsu {}
+
+    impl sqlx::error::DatabaseError for DbPalsu {
+        fn message(&self) -> &str {
+            "db palsu"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn constraint(&self) -> Option<&str> {
+            self.1
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            match self.0 {
+                "23514" => sqlx::error::ErrorKind::CheckViolation,
+                _ => sqlx::error::ErrorKind::Other,
+            }
+        }
+    }
+
+    fn galat_dari(kode: &'static str, kendala: Option<&'static str>) -> Galat {
+        galat_tulis(
+            &sqlx::Error::Database(Box::new(DbPalsu(kode, kendala))),
+            "provider_id",
+        )
+    }
+
+    #[test]
+    fn provider_berbeda_hanya_untuk_kendala_trigger_satu_provider() {
+        let g = galat_dari("23000", Some("tg_rute_satu_provider"));
+        assert_eq!(g.problem().status, 422);
+        let e = g.problem().errors.as_ref().expect("errors");
+        assert_eq!(
+            (e[0].jalur().as_str(), e[0].tipe()),
+            ("provider_id", "provider_mismatch")
+        );
+        // The class code alone, or another constraint name, is not this rule: 503, not a wrong 422.
+        for (kode, kendala) in [
+            ("23000", None),
+            ("23000", Some("trigger_lain")),
+            ("XX000", None),
+        ] {
+            let g = galat_dari(kode, kendala);
+            assert_eq!(g.problem().status, 503, "{kode} {kendala:?}");
+            assert!(g.problem().errors.is_none(), "{kode} {kendala:?}");
+        }
+    }
+
+    /// A failure at commit lands on the field of the shape the request used: `alokasi_nilai` for the old shape,
+    /// `rute/<i>/alokasi_nilai` for `rute[]`; the provider trigger stays `provider_mismatch` on `rute`.
+    #[test]
+    fn galat_komit_memakai_jalur_alokasi_bentuk_yang_dikirim() {
+        let cek = |g: Galat, jalur: &str, tipe: &str| {
+            assert_eq!(g.problem().status, 422);
+            let e = g.problem().errors.as_ref().expect("errors");
+            assert_eq!((e[0].jalur().as_str(), e[0].tipe()), (jalur, tipe));
+        };
+        let alokasi = || sqlx::Error::Database(Box::new(DbPalsu("23514", None)));
+        cek(
+            galat_komit_downstream(&alokasi(), "rute/0/alokasi_nilai"),
+            "rute/0/alokasi_nilai",
+            "out_of_range",
+        );
+        cek(
+            galat_komit_downstream(&alokasi(), "alokasi_nilai"),
+            "alokasi_nilai",
+            "out_of_range",
+        );
+        let satu_provider =
+            sqlx::Error::Database(Box::new(DbPalsu("23000", Some("tg_rute_satu_provider"))));
+        cek(
+            galat_komit_downstream(&satu_provider, "rute/0/alokasi_nilai"),
+            "rute",
+            "provider_mismatch",
+        );
+    }
+
+    #[test]
+    fn lokasi_alokasi_pertama_mengikuti_bentuk() {
+        let (_, lama) = periksa_downstream(
+            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()] })),
+            false,
+        );
+        assert_eq!(lokasi_alokasi_pertama(&lama), "alokasi_nilai");
+        let (_, baru) =
+            periksa_downstream(&dp(json!({ "nama": "BGN", "rute": [rute_id(1)] })), false);
+        assert_eq!(lokasi_alokasi_pertama(&baru), "rute/0/alokasi_nilai");
+        assert_eq!(lokasi_alokasi_pertama(&[]), "alokasi_nilai");
+    }
 
     fn pool_valid() -> UpstreamPoolConfig {
         serde_json::from_value(json!({
@@ -1460,9 +1861,10 @@ mod tests {
         .unwrap()
     }
 
+    /// `(jalur, type)` of every item; the path is leaked, which is fine in a test.
     fn field(g: &[ValidasiErrorAdmin]) -> Vec<(&str, &str)> {
         g.iter()
-            .map(|e| (e.field.as_str(), e.kode.as_str()))
+            .map(|e| (&*Box::leak(e.jalur().into_boxed_str()), e.tipe()))
             .collect()
     }
 
@@ -1487,6 +1889,46 @@ mod tests {
         );
         let a = KonfigurasiAdmin::dari_parameter(&p);
         assert_eq!(a, KonfigurasiAdmin::dari_body(&pool_valid()));
+    }
+
+    /// Item 4: pool seed Dukcapil memakai nilai yang lolos validasi upsert admin, dan
+    /// `parameter_dispatch`-nya identik dengan yang ditulis upsert itu (jendela `rate` ada, jadi skrip
+    /// token tidak menolak argumen dan pool tidak dilewati dispatcher).
+    #[test]
+    fn parameter_dispatch_seed_sama_dengan_upsert_admin_dan_lolos_validasi() {
+        use poolrouter_core::admin::seed_dukcapil as seed;
+        let cfg: UpstreamPoolConfig = serde_json::from_value(json!({
+            "provider_id": Uuid::nil(),
+            "kuota_harian": 1000,
+            "rate_limit_per_jam": seed::RATE_LIMIT_PER_JAM_SEED,
+            "porsi_sync": seed::PORSI_SYNC_SEED,
+            "margin_kuota": 0.01,
+            "batas_percobaan": 3,
+            "retry_backoff_base_detik": 5,
+            "retry_backoff_cap_detik": 300,
+            "retry_rasio": 0.1,
+            "retry_min_per_jam": 20,
+            "jendela_kuota": "bergulir_24j",
+            "reset_kuota_jam": 0,
+            "reset_kuota_zona": "Asia/Jakarta",
+            "jeda_min": seed::JEDA_MIN_MS_SEED,
+            "jeda_maks": seed::JEDA_MAKS_MS_SEED,
+            "ambang_berdampingan": seed::AMBANG_BERDAMPINGAN_SEED
+        }))
+        .unwrap();
+        assert!(
+            periksa_upstream(&cfg, false).is_empty(),
+            "nilai seed harus lolos validasi admin"
+        );
+        let dari_admin = KonfigurasiAdmin::dari_body(&cfg).gabung_ke(&json!({}));
+        assert_eq!(seed::parameter_dispatch_seed(), dari_admin);
+        let d =
+            poolrouter_core::kuota::sumber_pg::ParameterDispatch::dari_json(&dari_admin).unwrap();
+        assert_eq!(d.jendela_rate.len(), 1, "ada jendela rate");
+        assert_eq!(
+            porsi_sync_per_jam(seed::RATE_LIMIT_PER_JAM_SEED, seed::PORSI_SYNC_SEED),
+            720
+        );
     }
 
     /// ARC-233 A1: `jeda_min` ms sampai ke dispatcher sebagai batas bawah jeda.
@@ -1552,9 +1994,9 @@ mod tests {
         b.kuota_harian = i64::from(i32::MAX) + 1;
         let g = periksa_upstream(&b, false);
         let f = field(&g);
-        assert!(f.contains(&("reset_kuota_zona", "format")));
-        assert!(f.contains(&("alasan", "wajib")));
-        assert!(f.contains(&("kuota_harian", "rentang")));
+        assert!(f.contains(&("reset_kuota_zona", "string_pattern_mismatch")));
+        assert!(f.contains(&("alasan", "missing")));
+        assert!(f.contains(&("kuota_harian", "out_of_range")));
     }
 
     #[test]
@@ -1562,7 +2004,7 @@ mod tests {
         assert!(periksa_upstream(&pool_valid(), false).is_empty());
         assert_eq!(
             field(&periksa_upstream(&pool_valid(), true)),
-            vec![("alasan", "wajib")]
+            vec![("alasan", "missing")]
         );
     }
 
@@ -1577,7 +2019,7 @@ mod tests {
             false,
         );
         assert!(g.is_empty());
-        assert!(a.boleh_pinjam && a.jenis.is_none());
+        assert!(a[0].alokasi.boleh_pinjam && a[0].alokasi.jenis.is_none());
 
         let (g, _) = periksa_downstream(
             &dp(
@@ -1587,7 +2029,7 @@ mod tests {
         );
         assert_eq!(
             field(&g),
-            vec![("alokasi_nilai", "wajib"), ("sifat", "wajib")]
+            vec![("alokasi_nilai", "missing"), ("sifat", "missing")]
         );
 
         let (g, _) = periksa_downstream(
@@ -1596,22 +2038,28 @@ mod tests {
             ),
             false,
         );
-        assert_eq!(field(&g), vec![("boleh_pinjam", "tidak_diizinkan")]);
+        assert_eq!(field(&g), vec![("boleh_pinjam", "not_allowed")]);
 
         let (g, a) = periksa_downstream(
             &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()],
                         "alokasi_jenis": "exact", "alokasi_nilai": 2.5, "sifat": "reserved" })),
             false,
         );
-        assert_eq!(field(&g), vec![("alokasi_nilai", "format")]);
-        assert!(!a.boleh_pinjam, "rute beralokasi tidak meminjam tanpa izin");
+        assert_eq!(
+            field(&g),
+            vec![("alokasi_nilai", "string_pattern_mismatch")]
+        );
+        assert!(
+            !a[0].alokasi.boleh_pinjam,
+            "rute beralokasi tidak meminjam tanpa izin"
+        );
 
         let (g, _) = periksa_downstream(
             &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()],
                         "alokasi_jenis": "persen", "alokasi_nilai": 100.5, "sifat": "shareable" })),
             false,
         );
-        assert_eq!(field(&g), vec![("alokasi_nilai", "rentang")]);
+        assert_eq!(field(&g), vec![("alokasi_nilai", "out_of_range")]);
     }
 
     #[test]
@@ -1623,15 +2071,17 @@ mod tests {
         assert_eq!(
             field(&g),
             vec![
-                ("nama", "wajib"),
-                ("upstream_pool_ids", "jumlah"),
-                ("alasan", "wajib")
+                ("nama", "missing"),
+                ("upstream_pool_ids", "invalid_count"),
+                ("alasan", "missing")
             ]
         );
     }
 
+    /// `upstream_pool_ids` is no longer a required member: a body with `rute` and no legacy id passes the shape check,
+    /// and a body with neither fails in `periksa_downstream`, not in `urai_body`.
     #[test]
-    fn urai_body_melaporkan_semua_field_hilang_dan_asing() {
+    fn urai_body_melaporkan_field_hilang_dan_asing_tanpa_mewajibkan_bentuk_lama() {
         let body: Result<Json<Value>, JsonRejection> = Ok(Json(json!({ "nama": "x", "asing": 1 })));
         let Err(g) =
             urai_body::<DownstreamPoolConfig>(body, &DOWNSTREAM_WAJIB, &DOWNSTREAM_OPSIONAL, &[])
@@ -1639,8 +2089,162 @@ mod tests {
             panic!("harus 422");
         };
         let teks = format!("{:?}", g.problem());
-        assert!(teks.contains("upstream_pool_ids"), "{teks}");
+        assert!(!teks.contains("upstream_pool_ids"), "{teks}");
         assert!(teks.contains("asing"), "{teks}");
+
+        let baru: Result<Json<Value>, JsonRejection> = Ok(Json(
+            json!({ "nama": "x", "rute": [{ "upstream_pool_id": Uuid::nil() }] }),
+        ));
+        let Ok(cfg) =
+            urai_body::<DownstreamPoolConfig>(baru, &DOWNSTREAM_WAJIB, &DOWNSTREAM_OPSIONAL, &[])
+        else {
+            panic!("bentuk baru tanpa upstream_pool_ids harus lolos");
+        };
+        assert!(cfg.upstream_pool_ids.is_none() && cfg.rute.is_some());
+    }
+
+    fn rute_id(n: u128) -> Value {
+        json!({ "upstream_pool_id": Uuid::from_u128(n) })
+    }
+
+    #[test]
+    fn downstream_bentuk_lama_dan_baru_menghasilkan_rute_yang_sama() {
+        let (g, lama) = periksa_downstream(
+            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::from_u128(1)] })),
+            false,
+        );
+        assert!(g.is_empty(), "{g:?}");
+        let (g, baru) =
+            periksa_downstream(&dp(json!({ "nama": "BGN", "rute": [rute_id(1)] })), false);
+        assert!(g.is_empty(), "{g:?}");
+        assert_eq!(lama.len(), 1);
+        assert_eq!(
+            (
+                lama[0].upstream_pool_id,
+                lama[0].prioritas_rute,
+                lama[0].bobot,
+                lama[0].aktif
+            ),
+            (
+                baru[0].upstream_pool_id,
+                baru[0].prioritas_rute,
+                baru[0].bobot,
+                baru[0].aktif
+            )
+        );
+        assert_eq!(lama[0].alokasi, baru[0].alokasi);
+    }
+
+    #[test]
+    fn downstream_kedua_bentuk_sekaligus_tidak_diizinkan() {
+        let (g, _) = periksa_downstream(
+            &dp(
+                json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()], "rute": [rute_id(1)],
+                        "alokasi_jenis": "exact", "alokasi_nilai": 5, "sifat": "reserved" }),
+            ),
+            false,
+        );
+        assert_eq!(
+            field(&g),
+            vec![
+                ("upstream_pool_ids", "not_allowed"),
+                ("alokasi_jenis", "not_allowed"),
+                ("alokasi_nilai", "not_allowed"),
+                ("sifat", "not_allowed"),
+            ]
+        );
+        let (g, _) = periksa_downstream(&dp(json!({ "nama": "BGN" })), false);
+        assert_eq!(field(&g), vec![("rute", "missing")]);
+    }
+
+    #[test]
+    fn downstream_rute_jumlah_ganda_rentang_dan_minimal_satu_aktif() {
+        let (g, _) = periksa_downstream(&dp(json!({ "nama": "BGN", "rute": [] })), false);
+        assert_eq!(field(&g), vec![("rute", "invalid_count")]);
+        let sebelas: Vec<Value> = (1..=11).map(rute_id).collect();
+        let (g, _) = periksa_downstream(&dp(json!({ "nama": "BGN", "rute": sebelas })), false);
+        assert_eq!(field(&g), vec![("rute", "invalid_count")]);
+        let sepuluh: Vec<Value> = (1..=10).map(rute_id).collect();
+        let (g, r) = periksa_downstream(&dp(json!({ "nama": "BGN", "rute": sepuluh })), false);
+        assert!(g.is_empty(), "{g:?}");
+        assert_eq!(r.len(), 10);
+
+        let (g, _) = periksa_downstream(
+            &dp(json!({ "nama": "BGN", "rute": [rute_id(1), rute_id(1)] })),
+            false,
+        );
+        assert_eq!(field(&g), vec![("rute/1/upstream_pool_id", "repeated")]);
+
+        let (g, _) = periksa_downstream(
+            &dp(json!({ "nama": "BGN", "rute": [
+                { "upstream_pool_id": Uuid::from_u128(1), "prioritas_rute": 0, "bobot": 1001 },
+                { "upstream_pool_id": Uuid::from_u128(2), "prioritas_rute": 101 }] })),
+            false,
+        );
+        assert_eq!(
+            field(&g),
+            vec![
+                ("rute/0/prioritas_rute", "out_of_range"),
+                ("rute/0/bobot", "out_of_range"),
+                ("rute/1/prioritas_rute", "out_of_range"),
+            ]
+        );
+
+        let (g, _) = periksa_downstream(
+            &dp(json!({ "nama": "BGN", "rute": [
+                { "upstream_pool_id": Uuid::from_u128(1), "aktif": false },
+                { "upstream_pool_id": Uuid::from_u128(2), "aktif": false }] })),
+            false,
+        );
+        assert_eq!(field(&g), vec![("rute", "at_least_one_active")]);
+    }
+
+    #[test]
+    fn downstream_alokasi_hanya_untuk_satu_rute() {
+        // One route: allocation stays valid, per route and with the route path in the error.
+        let (g, r) = periksa_downstream(
+            &dp(
+                json!({ "nama": "BGN", "rute": [{ "upstream_pool_id": Uuid::from_u128(1),
+                "alokasi_jenis": "exact", "alokasi_nilai": 5, "sifat": "reserved" }] }),
+            ),
+            false,
+        );
+        assert!(g.is_empty(), "{g:?}");
+        assert!(!r[0].alokasi.boleh_pinjam);
+        let (g, _) = periksa_downstream(
+            &dp(
+                json!({ "nama": "BGN", "rute": [{ "upstream_pool_id": Uuid::from_u128(1),
+                "alokasi_jenis": "exact" }] }),
+            ),
+            false,
+        );
+        assert_eq!(
+            field(&g),
+            vec![
+                ("rute/0/alokasi_nilai", "missing"),
+                ("rute/0/sifat", "missing")
+            ]
+        );
+
+        // Two routes: any allocation member is refused (ADR-0014 D12); a route without allocation may not opt out of
+        // borrowing, the same rule as a single route.
+        let (g, r) = periksa_downstream(
+            &dp(json!({ "nama": "BGN", "rute": [
+                { "upstream_pool_id": Uuid::from_u128(1), "alokasi_jenis": "persen",
+                  "alokasi_nilai": 10, "sifat": "shareable" },
+                { "upstream_pool_id": Uuid::from_u128(2), "boleh_pinjam": false }] })),
+            false,
+        );
+        assert_eq!(
+            field(&g),
+            vec![
+                ("rute/0/alokasi_jenis", "multi_route_allocation_unsupported"),
+                ("rute/0/alokasi_nilai", "multi_route_allocation_unsupported"),
+                ("rute/0/sifat", "multi_route_allocation_unsupported"),
+                ("rute/1/boleh_pinjam", "not_allowed"),
+            ]
+        );
+        assert!(r.iter().all(|x| x.alokasi.jenis.is_none()));
     }
 
     #[test]

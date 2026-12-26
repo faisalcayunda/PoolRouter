@@ -1,12 +1,192 @@
 openapi: 3.1.0
 info:
   title: PoolRouter Admin API
-  description: 'Kontrak admin PoolRouter F0 (SHAA-175): sesi cookie, konfigurasi, K-20, kuota, log/audit. Error memakai RFC 9457 problem+json dengan kode tertutup (Addendum A); rincian tiap kode ada di docs/masalah.md. Tulis hanya dari Origin yang sah; setiap tulis tercatat di audit konfigurasi.'
+  description: 'Kontrak admin PoolRouter F0 (SHAA-175): sesi cookie, konfigurasi, K-20, kuota, log/audit. Errors use RFC 9457 problem+json with a closed list of `code` values (Addendum A). There is no `type` member (absent means `about:blank`), `title` is the HTTP reason phrase of `status`, `detail` is an English sentence, and `errors[]` items have `loc`, `type`, `msg` and optional `ctx`; `code` identifies the problem, and the meaning of each `code` is in the API documentation. Tulis hanya dari Origin yang sah; setiap tulis tercatat di audit konfigurasi.'
   license:
     name: UNLICENSED
     identifier: UNLICENSED
   version: 0.1.0
+servers:
+- url: https://{host}
+  description: PoolRouter admin API; replace host with the deployed hostname
+  variables:
+    host:
+      default: host-poolrouter
+      description: Hostname of the PoolRouter deployment
 paths:
+  /admin/v1/alert/ambang:
+    get:
+      tags:
+      - admin
+      summary: |-
+        List the alert thresholds (ADR-0006 section 7 item 3), in a fixed order.
+        Available to `platform_admin` and `operator`. 503 `service_unavailable` when
+        the database cannot be read.
+      operationId: listAlertThresholds
+      responses:
+        '200':
+          description: Lima ambang alert dengan nilai, satuan, dan rentang sah
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AmbangAlert'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/alert/ambang/{nama}:
+    put:
+      tags:
+      - admin
+      summary: |-
+        Change one alert threshold (PA, MFA guard). The change and one
+        `audit_konfigurasi` row (old value to new value, reason) commit in the same
+        transaction (a failed audit write is 503 and leaves the old value). The value
+        reaches the Prometheus rules only through the controller leader: it exports the
+        thresholds on its next cycle (every 10 s), and the rules read them only from the
+        instance that reports `poolrouter_controller_leader` 1, so the rules see the new
+        value after that cycle and their next evaluation, not at the moment of the PUT.
+      operationId: updateAlertThreshold
+      parameters:
+      - name: nama
+        in: path
+        description: Nama ambang
+        required: true
+        schema:
+          $ref: '#/components/schemas/AmbangAlertNama'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AmbangAlertPut'
+        required: true
+      responses:
+        '200':
+          description: Ambang tersimpan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AmbangAlert'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auditor/arsip/restore:
+    get:
+      tags:
+      - admin
+      summary: |-
+        The restore requests of the caller, newest first (auditor only; no step-up, it only reads the caller's own requests and
+        shows a masked NIK). Other auditors' requests are never listed, and neither the NIK nor its HMAC is ever returned.
+      operationId: listArsipRestore
+      parameters:
+      - name: status
+        in: query
+        description: Hanya permintaan dengan status ini
+        required: false
+        schema:
+          $ref: '#/components/schemas/StatusRestore'
+      - name: kursor
+        in: query
+        description: Kursor halaman berikutnya (dari jawaban sebelumnya)
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Permintaan restore milik pemanggil
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArsipRestorePage'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+      security:
+      - sessionCookie: []
+    post:
+      tags:
+      - admin
+      summary: |-
+        Ask for archived rows to be restored for searching (auditor only, fresh MFA). One `minta_restore` audit row is
+        written in the same transaction as the request; the restore itself runs in the background and the caller follows
+        it with `listArsipRestore`. The NIK, if any, never leaves the request in clear text. An auditor may have at most 5
+        requests that are `antre`, `berjalan` or `siap` at once (409 `active_restore_limit_reached` beyond that).
+      operationId: createArsipRestore
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArsipRestoreRequest'
+        required: true
+      responses:
+        '202':
+          description: Permintaan diterima dan antre
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArsipRestoreDiterima'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
   /admin/v1/auditor/audit-akses/cari:
     post:
       tags:
@@ -33,10 +213,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditAksesPage'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -68,10 +252,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LogPage'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -83,7 +271,7 @@ paths:
       summary: |-
         Auditor CSV export (R-18): `Content-Disposition: attachment`,
         `Cache-Control: no-store`, `Repr-Digest: sha-256=...`,
-        `Accept-Ranges: none`. Above 10,000 rows: 422 `ekspor_terlalu_besar`,
+        `Accept-Ranges: none`. Above 10,000 rows: 422 `export_too_large`,
         no file, `ditolak` audit row.
       operationId: exportLogAuditor
       requestBody:
@@ -122,10 +310,14 @@ paths:
                   value: |
                     nik,requested_at,status_akses,kode_transaksi,queue_id,client_id
                     3175000000000001,2026-11-03T01:02:03Z,diizinkan,PRQ-20261103-000001,0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f,c1d2e3f4-0000-0000-0000-000000000001
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -157,14 +349,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PayloadView'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auditor/providers:
+    get:
+      tags:
+      - admin
+      summary: |-
+        Every provider's id and name, for the auditor's archive restore form (auditor only; no step-up: nothing here is
+        personal or secret). The auditor has no other way to learn a provider id, since the provider list of the console
+        belongs to the other roles.
+      operationId: listProvidersAuditor
+      responses:
+        '200':
+          description: Provider, urut nama; hanya id dan nama
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderAuditorPage'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
       security:
       - sessionCookie: []
   /admin/v1/auth/login:
@@ -172,8 +395,8 @@ paths:
       tags:
       - admin
       summary: |-
-        Login (ADR-0003 section 3.6). Success sets `__Host-pr_session` cookie (204); a role that
-        must pass MFA gets 200 `{langkah}` and the `__Host-pr_mfa` pre-session cookie instead.
+        Login (ADR-0003 section 3.6). Success sets `__Host-pr_session` cookie (204); an account with
+        active TOTP gets 200 `{langkah: "mfa"}` and the `__Host-pr_mfa` pre-session cookie instead.
       operationId: login
       requestBody:
         content:
@@ -183,7 +406,7 @@ paths:
         required: true
       responses:
         '200':
-          description: 'Kata sandi benar tapi peran wajib MFA: cookie pra-sesi `__Host-pr_mfa` (5 menit) dan langkah berikutnya; belum ada sesi'
+          description: 'Kata sandi benar dan akun punya TOTP aktif: cookie pra-sesi `__Host-pr_mfa` (5 menit) dan langkah berikutnya; belum ada sesi'
           headers:
             Cache-Control:
               schema:
@@ -208,8 +431,12 @@ paths:
               schema:
                 type: string
               description: __Host-pr_session=...; HttpOnly; Secure; SameSite=Strict; Path=/
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
         '429':
@@ -260,6 +487,269 @@ paths:
           $ref: '#/components/responses/Problem401Admin'
       security:
       - sessionCookie: []
+  /admin/v1/auth/me/mfa/daftar:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Start enrolling TOTP for the caller: the password is typed again; returns the `otpauth://` URI
+        once. A pending secret lives 10 minutes; starting again replaces it.
+      operationId: mulaiDaftarMfaMandiri
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaMulaiRequest'
+        required: true
+      responses:
+        '200':
+          description: URI otpauth dan secret base32; ditampilkan sekali
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MfaDaftar'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/me/mfa/daftar/konfirmasi:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Confirm the pending enrolment with one TOTP code. One transaction: MFA active, 10 new recovery
+        codes (returned once), every other session of the caller deleted, this session stamped.
+      operationId: konfirmasiDaftarMfaMandiri
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KonfirmasiMfaRequest'
+        required: true
+      responses:
+        '200':
+          description: MFA aktif; kode pemulihan ditampilkan sekali
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MfaKonfirmasi'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/me/mfa/kode-pemulihan:
+    post:
+      tags:
+      - admin
+      summary: 'Replace the caller''s recovery codes: password plus a TOTP code. The old codes are deleted.'
+      operationId: gantiKodePemulihan
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaKodePemulihanRequest'
+        required: true
+      responses:
+        '200':
+          description: Sepuluh kode baru, ditampilkan sekali; kode lama tidak berlaku
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MfaKonfirmasi'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/me/mfa/nonaktifkan:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Remove the caller's own TOTP: password plus a TOTP or recovery code. One transaction: MFA row
+        and recovery codes deleted, every other session deleted, this session's stamp cleared.
+      operationId: nonaktifkanMfaMandiri
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaNonaktifRequest'
+        required: true
+      responses:
+        '204':
+          description: MFA dilepas
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/me/mfa/verifikasi:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Step-up: prove a TOTP code (or a recovery code) so the session counts as freshly verified for
+        the next 15 minutes. Needed by the operations that answer 403 `mfa_required` for a user with
+        TOTP (28 operations): `searchLogByNik`, `openPayload`, `exportLogAuditor`, `createArsipRestore`,
+        `createCredential`, `aktifkanCredential`, `putSecret`, `deleteSecret`, `putUpstreamPoolSecret`,
+        `deleteUpstreamPoolSecret`, `rotateWebhookSecret`,
+        `putWebhookAllowlistEntry`, `deleteWebhookAllowlistEntry`, `createProvider`, `updateProvider`,
+        `createEndpoint`, `updateEndpoint`, `setClientEndpoints`, `putWebhookConfig`,
+        `tautkanSsoMandiri`, and the eight user-management writes `createUser`, `resetUserPassword`,
+        `grantUserRole`, `revokeUserRole`, `nonaktifkanUser`, `aktifkanUser`, `resetUserMfa` and
+        `unlinkUserSso`. The reads (`listArsipRestore`, `listUsers`, `getUser`) do not need it.
+      operationId: verifikasiMfaSesi
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KodeMfaRequest'
+        required: true
+      responses:
+        '204':
+          description: Kode diterima; sesi ini berstempel MFA baru
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/me/password:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Change the caller's own password. Every role may call it, and so may a user who holds no role. It
+        is the one operation a session with a temporary password may call besides the session operations.
+        The current password is typed again in the same request and counts against the per-username
+        limiter (a wrong one is 403 `reauthentication_failed`, never 401). On success every other session of
+        the account is ended and this one stays. 409 `user_state_conflict` (`detail`
+        `password_berubah`) when the account's password changed (an admin reset) between the check of the
+        current password and the write: nothing is written and the caller signs in again.
+      operationId: gantiPasswordMandiri
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GantiPasswordRequest'
+        required: true
+      responses:
+        '204':
+          description: Kata sandi diganti; sesi lain dihapus, sesi ini tetap
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
   /admin/v1/auth/me/preferensi:
     patch:
       tags:
@@ -285,14 +775,130 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PreferensiUpdate'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
       - sessionCookie: []
+  /admin/v1/auth/me/sso/lepas:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Remove the caller's SSO link: the password is typed again. 409 `sso_state_conflict` when the
+        account has no link, or when the password could not get the account back in (it is switched off
+        for this account by `POOLROUTER_ADMIN_LOGIN_PASSWORD`). Sessions already issued stay valid.
+      operationId: lepasSsoMandiri
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SsoMandiriRequest'
+        required: true
+      responses:
+        '204':
+          description: Tautan SSO dilepas
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/me/sso/tautkan:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Link the caller's account to an SSO identity: the password is typed again, then the answer is
+        the identity provider URL of a login in link mode, bound to the caller. After the identity
+        provider login the callback links the identity (refused when it is linked to someone else) and
+        returns to `/keamanan?sso=tertaut`. 409 `sso_state_conflict` when SSO is off or the account
+        already has a link.
+      operationId: tautkanSsoMandiri
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SsoMandiriRequest'
+        required: true
+      responses:
+        '200':
+          description: URL otorisasi IdP untuk mode tautkan; cookie pengikat dipasang
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+            Set-Cookie:
+              schema:
+                type: string
+              description: __Host-pr_oidc=...; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SsoTautkanUrl'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/auth/metode:
+    get:
+      tags:
+      - admin
+      summary: 'Which login methods the login screen may offer. Public: it says nothing about any account.'
+      operationId: getMetodeAuth
+      responses:
+        '200':
+          description: SSO tersedia atau tidak, dan siapa yang boleh memakai kata sandi
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetodeAuth'
+      security:
+      - {}
   /admin/v1/auth/mfa:
     post:
       tags:
@@ -320,78 +926,112 @@ paths:
               schema:
                 type: string
               description: __Host-pr_session=...; HttpOnly; Secure; SameSite=Strict; Path=/
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
         '429':
           $ref: '#/components/responses/Problem429Admin'
       security:
       - {}
-  /admin/v1/auth/mfa/daftar:
-    post:
+  /admin/v1/auth/oidc/callback:
+    get:
       tags:
       - admin
-      summary: 'Start MFA enrollment: returns the `otpauth://` URI once (AC-12).'
-      operationId: mfaDaftar
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/DaftarMfaRequest'
-        required: true
+      summary: |-
+        The identity provider returns here (`redirect_uri`). A GET, because a `Lax` cookie is not sent on
+        a cross-site POST. Every outcome is a redirect to the UI; nothing from the identity provider is
+        echoed. Success in login mode redirects to `kembali` with `__Host-pr_session`; an account with
+        TOTP that the ID token does not prove a second factor for gets `/login?langkah=mfa` and the
+        pre-session cookie `__Host-pr_mfa`. Failures go to `/login?sso=<alasan>` with `alasan` one of
+        `tidak_tersedia`, `ditolak_idp`, `akun_tidak_terdaftar`, `kedaluwarsa`, `gagal`; in link mode the
+        result is `/keamanan?sso=<alasan>` with `tertaut` or `sudah_tertaut` added.
+      operationId: callbackOidc
+      parameters:
+      - name: code
+        in: query
+        description: Authorization code dari IdP (sekali pakai; tidak pernah dicatat)
+        required: false
+        schema:
+          type: string
+      - name: state
+        in: query
+        description: State dari alur yang dimulai (sekali pakai)
+        required: false
+        schema:
+          type: string
+      - name: error
+        in: query
+        description: Galat dari IdP; dipetakan ke himpunan tertutup, teksnya dibuang
+        required: false
+        schema:
+          type: string
       responses:
-        '200':
-          description: URI otpauth dan secret base32; ditampilkan sekali
+        '302':
+          description: 'Alihkan ke UI: ke `kembali` dengan cookie sesi, ke `/login?langkah=mfa` dengan cookie pra-sesi, atau ke `/login?sso=<alasan>` (`/keamanan?sso=<alasan>` pada mode tautkan)'
           headers:
             Cache-Control:
               schema:
                 type: string
               description: Selalu no-store (R-16)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MfaDaftar'
-        '401':
-          $ref: '#/components/responses/Problem401Admin'
-        '403':
-          $ref: '#/components/responses/Problem403Admin'
-      security:
-      - {}
-  /admin/v1/auth/mfa/daftar/konfirmasi:
-    post:
-      tags:
-      - admin
-      summary: Confirm enrollment with one TOTP code; returns the 10 recovery codes (AC-13).
-      operationId: mfaKonfirmasi
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/KonfirmasiMfaRequest'
-        required: true
-      responses:
-        '200':
-          description: MFA aktif; kode pemulihan dan cookie sesi diterbitkan
-          headers:
-            Cache-Control:
+            Location:
               schema:
                 type: string
-              description: Selalu no-store (R-16)
+              description: Tujuan di UI
             Set-Cookie:
               schema:
                 type: string
-              description: __Host-pr_session=...; HttpOnly; Secure; SameSite=Strict; Path=/
-          content:
-            application/json:
+              description: __Host-pr_session=...; HttpOnly; Secure; SameSite=Strict; Path=/ (login berhasil), atau __Host-pr_mfa=...; Max-Age=300 (langkah kode)
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
+      security:
+      - {}
+  /admin/v1/auth/oidc/mulai:
+    get:
+      tags:
+      - admin
+      summary: |-
+        Start an SSO login (ADR-0011). A plain browser navigation (a form POST would be blocked by the
+        CSP `form-action 'self'`): the answer is a redirect to the identity provider, with the binding
+        cookie `__Host-pr_oidc`. When the identity provider cannot be reached, the redirect goes to
+        `/login?sso=tidak_tersedia` instead. `kembali` must be a same-origin path.
+      operationId: mulaiOidc
+      parameters:
+      - name: kembali
+        in: query
+        description: Path relatif satu origin untuk kembali setelah login (mulai dengan satu `/`; tanpa `//`, `\`, skema, atau karakter kontrol). Bawaan `/`.
+        required: false
+        schema:
+          type: string
+        example: /clients
+      responses:
+        '302':
+          description: Alihkan ke IdP (otorisasi code + PKCE) dengan cookie pengikat; atau ke `/login?sso=tidak_tersedia` bila IdP atau Redis tidak tersedia
+          headers:
+            Cache-Control:
               schema:
-                $ref: '#/components/schemas/MfaKonfirmasi'
-        '401':
-          $ref: '#/components/responses/Problem401Admin'
-        '403':
-          $ref: '#/components/responses/Problem403Admin'
+                type: string
+              description: Selalu no-store (R-16)
+            Location:
+              schema:
+                type: string
+              description: URL otorisasi IdP, atau /login?sso=tidak_tersedia
+            Set-Cookie:
+              schema:
+                type: string
+              description: __Host-pr_oidc=...; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600 (dipakai ulang antar tab)
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
+        '429':
+          $ref: '#/components/responses/Problem429Admin'
       security:
       - {}
   /admin/v1/auth/sesi:
@@ -505,10 +1145,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Client'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -539,6 +1183,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Client'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -579,12 +1225,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Client'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -618,6 +1268,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Client'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -654,6 +1306,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -694,17 +1348,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CredentialSecret'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '409':
           $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
       - sessionCookie: []
   /admin/v1/clients/{id}/endpoints:
+    get:
+      tags:
+      - admin
+      summary: Read the client-endpoint assignment (PA; U-7 shape). Ids sorted ascending.
+      operationId: getClientEndpoints
+      parameters:
+      - name: id
+        in: path
+        description: client_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Penugasan saat ini; kosong bila client tidak punya penugasan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientEndpoints'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+      security:
+      - sessionCookie: []
     put:
       tags:
       - admin
@@ -737,12 +1430,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Client'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -781,12 +1478,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HasilK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -820,6 +1521,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PratinjauK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -856,6 +1559,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookConfig'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -868,8 +1573,9 @@ paths:
       tags:
       - admin
       summary: |-
-        Save webhook configuration (US-06). URL must be https and its host in the
-        allowlist; checked on save and on send.
+        Save webhook configuration (US-06). URL must be http or https. Saving with `aktif: true`
+        also requires its host in the allowlist (checked on save and on send); saving
+        with `aktif: false` skips the allowlist so a webhook can always be turned off.
       operationId: putWebhookConfig
       parameters:
       - name: id
@@ -897,10 +1603,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookConfig'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -957,6 +1667,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/WebhookLog'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -969,7 +1681,9 @@ paths:
       - admin
       summary: |-
         Rotate the webhook secret (US-06; F-5). Old secret stays active only as
-        long as needed for in-flight deliveries; rotation history is stored.
+        long as needed for in-flight deliveries; rotation history is stored. Creates
+        the config row (no address, inactive) when none exists yet (rotate-first,
+        owner decision 2026-11-24).
       operationId: rotateWebhookSecret
       parameters:
       - name: id
@@ -991,6 +1705,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WebhookSecret'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1012,6 +1728,8 @@ paths:
           type: string
           format: uuid
       responses:
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1056,12 +1774,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1094,12 +1818,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PratinjauK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/dashboard:
+    get:
+      tags:
+      - admin
+      summary: |-
+        Dashboard lalu lintas dan isu (bergaya 9router). Membaca agregat transaksi,
+        antrean, webhook, dan data balikan dari PostgreSQL (`v_transaction_log_tersamar`
+        dan `v_request_tersamar`), serta status kesehatan akun langsung dari Redis.
+        Ketidaktersediaan Redis hanya membuat kolom kesehatan akun bernilai `null`
+        (`redis_tersedia = false`). Tersedia untuk `platform_admin` dan `operator`.
+      operationId: getDashboard
+      parameters:
+      - name: rentang
+        in: query
+        description: 'Jendela hitung: 15m, 1h (default), 6h, 24h, atau 7d'
+        required: false
+        schema:
+          $ref: '#/components/schemas/RentangDashboard'
+      - name: client_id
+        in: query
+        description: Filter opsional per client
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: upstream_pool_id
+        in: query
+        description: Filter opsional per upstream pool
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: endpoint_id
+        in: query
+        description: Filter opsional per endpoint
+        required: false
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Agregat lalu lintas PostgreSQL dan kesehatan akun Redis
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
       security:
       - sessionCookie: []
   /admin/v1/downstream-pools:
@@ -1151,10 +1938,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1185,6 +1976,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1225,12 +2018,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1264,6 +2061,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1304,12 +2103,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HasilK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1340,6 +2143,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PratinjauK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1399,10 +2204,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Endpoint'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1433,6 +2242,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Endpoint'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1473,12 +2284,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Endpoint'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1512,6 +2327,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Endpoint'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1552,12 +2369,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HasilK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1588,6 +2409,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PratinjauK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1640,7 +2463,7 @@ paths:
       - admin
       summary: |-
         Search the request log (US-14). Every parameter is checked for NIK or NIK
-        fragments (403 `pencarian_nik_dilarang`); the search itself is logged.
+        fragments (403 `nik_search_forbidden`); the search itself is logged.
       operationId: searchLog
       requestBody:
         description: Rentang waktu wajib; POST agar filter tidak masuk log akses
@@ -1661,12 +2484,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LogPage'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/log/ekspor:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Ekspor log transaksi operasional ke CSV UTF-8 ter-streaming (`operator` dan
+        `auditor`). NIK selalu tersamar (`************1234`), tanpa payload, batas
+        maksimal 31 hari dan 100.000 baris (`422 export_too_large`), serta menulis
+        satu baris `audit_akses` (`aksi = 'ekspor_log'`).
+      operationId: exportLog
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogCariRequest'
+        required: true
+      responses:
+        '200':
+          description: CSV UTF-8 (18 kolom diagnostik, NIK tersamar, timestamp WIB +07:00)
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+            Content-Disposition:
+              schema:
+                type: string
+              description: attachment; filename="transaction-log-*.csv"
+          content:
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
       security:
       - sessionCookie: []
   /admin/v1/log/{kode_transaksi}:
@@ -1694,6 +2567,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LogEntry'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1754,10 +2629,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Provider'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1788,6 +2667,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Provider'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1828,12 +2709,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Provider'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1867,6 +2752,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Provider'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -1907,12 +2794,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HasilK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -1943,6 +2834,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PratinjauK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -2004,10 +2897,14 @@ paths:
               schema:
                 type: string
               description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -2034,6 +2931,8 @@ paths:
               schema:
                 type: string
               description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -2095,10 +2994,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -2129,6 +3032,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -2171,12 +3076,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -2210,12 +3119,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UpstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/upstream-pools/{id}/kesehatan:
+    get:
+      tags:
+      - admin
+      summary: |-
+        Health of one upstream pool (PA, operator): resting, breaker open, half-open probe, or closed
+        (ADR-0014 D3). 503 while Redis is unavailable.
+      operationId: getUpstreamPoolKesehatan
+      parameters:
+      - name: id
+        in: path
+        description: upstream_pool_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Keadaan akun
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KesehatanUpstreamPool'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
       security:
       - sessionCookie: []
   /admin/v1/upstream-pools/{id}/nonaktifkan:
@@ -2257,12 +3208,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HasilK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -2296,12 +3251,634 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PratinjauK20'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
         '404':
           $ref: '#/components/responses/Problem404Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/upstream-pools/{id}/secrets:
+    get:
+      tags:
+      - admin
+      summary: List the secrets an upstream pool overrides (PA). Names and versions only (ADR-0014 D2).
+      operationId: listUpstreamPoolSecrets
+      parameters:
+      - name: id
+        in: path
+        description: upstream_pool_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Override akun dan nama secret yang dirujuk template providernya
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamPoolSecretDaftar'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/upstream-pools/{id}/secrets/{nama}:
+    put:
+      tags:
+      - admin
+      summary: |-
+        Override a global provider secret for one upstream pool (PA); write-only, never echoed (ADR-0014
+        D2). The global name must exist (422 `tidak_ada` on `nama`). Needs fresh MFA for a user with TOTP.
+        Resets the account's health state.
+      operationId: putUpstreamPoolSecret
+      parameters:
+      - name: id
+        in: path
+        description: upstream_pool_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: nama
+        in: path
+        description: Nama secret global yang ditimpa
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecretNilai'
+        required: true
+      responses:
+        '204':
+          description: Override tersimpan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+      security:
+      - sessionCookie: []
+    delete:
+      tags:
+      - admin
+      summary: |-
+        Remove an upstream pool's override (PA); the account falls back to the global value. Needs fresh
+        MFA for a user with TOTP. Resets the account's health state.
+      operationId: deleteUpstreamPoolSecret
+      parameters:
+      - name: id
+        in: path
+        description: upstream_pool_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: nama
+        in: path
+        description: Nama secret global
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Override dihapus
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users:
+    get:
+      tags:
+      - admin
+      summary: |-
+        List every admin account with its roles in force, MFA status and SSO link, ordered by username.
+        Platform admin only. No pagination: there are tens of users.
+      operationId: listUsers
+      responses:
+        '200':
+          description: Semua pengguna admin, urut username
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PenggunaAdmin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+    post:
+      tags:
+      - admin
+      summary: |-
+        Create an admin account, with the roles in `peran` when given. The server generates a temporary
+        password and returns it once; the user must replace it at the first login (`ganti_password_wajib`).
+        Without `peran` the account holds no role; roles can also be granted later with `grantUserRole`.
+        Account and roles are written in one transaction, and the audit trail is that of creating the user
+        and granting each role in turn. A refused role is 422 with `field` pointing at the item:
+        `peran/{i}/peran` (`butuh_client` for `client_owner` without `client_id`, `sudah_dipakai` for a role
+        listed twice, reported on the later item) or `peran/{i}/berlaku_sampai` (`wajib`, `lewat`,
+        `tidak_diizinkan`, as in `grantUserRole`); only the first refused item is reported and nothing is
+        created. Platform admin only; needs a fresh MFA step-up for a user who has TOTP.
+        When password login is switched off (`POOLROUTER_ADMIN_LOGIN_PASSWORD=mati`) the temporary
+        password would be unusable, so the creation is 409 `user_state_conflict` with `detail`
+        `kata_sandi_dimatikan`. In `platform_admin` mode it is refused too, whatever `peran` holds: without
+        `peran` the new user holds no role yet, so the password could never be used (intended).
+      operationId: createUser
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaBuatRequest'
+        required: true
+      responses:
+        '201':
+          description: Pengguna dibuat; kata sandi sementara hanya tampil di sini
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PenggunaBuatHasil'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}:
+    get:
+      tags:
+      - admin
+      summary: One admin account. Platform admin only.
+      operationId: getUser
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Pengguna admin
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PenggunaAdmin'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/aktifkan:
+    post:
+      tags:
+      - admin
+      summary: Reactivate a user. 409 `user_state_conflict` when the user is already active.
+      operationId: aktifkanUser
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaAlasan'
+        required: true
+      responses:
+        '200':
+          description: Pengguna sesudah perubahan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PenggunaAdmin'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/mfa/reset:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Remove the user's TOTP enrolment (active or pending), the recovery codes and every session. The
+        user logs in with the password alone and may enrol again from their account settings. An admin
+        cannot reset their own MFA (409 `self_action_forbidden`; use `nonaktifkanMfaMandiri`).
+      operationId: resetUserMfa
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaAlasan'
+        required: true
+      responses:
+        '204':
+          description: MFA, kode pemulihan dan sesi pengguna dihapus
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/nonaktifkan:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Deactivate a user: the account cannot log in and every session ends at once. An admin cannot
+        deactivate themselves (409 `self_action_forbidden`), and the last active `platform_admin`
+        cannot be deactivated (409 `last_admin`).
+      operationId: nonaktifkanUser
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaAlasan'
+        required: true
+      responses:
+        '200':
+          description: Pengguna sesudah perubahan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PenggunaAdmin'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/password/reset:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Replace the user's password with a new temporary one, shown once. The user must change it at the
+        next login and every session of the user is ended. An admin cannot reset their own password here
+        (409 `self_action_forbidden`; use `gantiPasswordMandiri`). Refused with 409
+        `user_state_conflict` (`detail` `kata_sandi_dimatikan`) when password login is off for the
+        target (`POOLROUTER_ADMIN_LOGIN_PASSWORD=mati`, or `platform_admin` and the target holds no such
+        role): the temporary password would be unusable.
+      operationId: resetUserPassword
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaAlasan'
+        required: true
+      responses:
+        '200':
+          description: Kata sandi sementara baru; hanya tampil di sini
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordSementara'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/peran:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Grant a role. One platform admin may grant any role to any user, themselves included (ADR-0012).
+        `client_owner` needs a user created with a `client_id`; `auditor` in the `poc` environment needs
+        `berlaku_sampai`. The target's other sessions are ended; the caller's own is kept when the target
+        is the caller. 409 `user_state_conflict` when the role is already held. `platform_admin`
+        takes no `berlaku_sampai` (422 `berlaku_sampai` `tidak_diizinkan`): the last-admin guard counts only
+        grants that do not expire.
+      operationId: grantUserRole
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaBeriPeranRequest'
+        required: true
+      responses:
+        '200':
+          description: Pengguna sesudah perubahan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PenggunaAdmin'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/peran/{peran}/cabut:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Revoke a role. An admin cannot revoke their own `platform_admin` here (409
+        `self_action_forbidden`), and the last active `platform_admin` cannot lose the role (409
+        `last_admin`). The target's other sessions are ended.
+      operationId: revokeUserRole
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: peran
+        in: path
+        description: Peran yang dicabut
+        required: true
+        schema:
+          $ref: '#/components/schemas/Peran'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaAlasan'
+        required: true
+      responses:
+        '200':
+          description: Pengguna sesudah perubahan
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PenggunaAdmin'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
+      security:
+      - sessionCookie: []
+  /admin/v1/users/{id}/sso/lepas:
+    post:
+      tags:
+      - admin
+      summary: |-
+        Remove the user's SSO link and end every session of the user (unlinking answers a compromised IdP
+        identity). Refused with 409 `user_state_conflict` (`detail` `kata_sandi_dimatikan`) when
+        password login is off for the user: the unlink would leave no way in. An admin cannot unlink their
+        own account here (409 `self_action_forbidden`; use `lepasSsoMandiri`). Linking another user's
+        SSO identity is not an operation yet.
+      operationId: unlinkUserSso
+      parameters:
+      - name: id
+        in: path
+        description: pengguna_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PenggunaAlasan'
+        required: true
+      responses:
+        '204':
+          description: Tautan SSO dilepas
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
+        '401':
+          $ref: '#/components/responses/Problem401Admin'
+        '403':
+          $ref: '#/components/responses/Problem403Admin'
+        '404':
+          $ref: '#/components/responses/Problem404Admin'
+        '409':
+          $ref: '#/components/responses/Problem409Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
+        '422':
+          $ref: '#/components/responses/Problem422Admin'
+        '503':
+          $ref: '#/components/responses/Problem503Admin'
       security:
       - sessionCookie: []
   /admin/v1/webhook-allowlist:
@@ -2361,10 +3938,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AllowlistEntry'
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
           $ref: '#/components/responses/Problem403Admin'
+        '415':
+          $ref: '#/components/responses/Problem415Admin'
         '422':
           $ref: '#/components/responses/Problem422Admin'
       security:
@@ -2389,6 +3970,8 @@ paths:
               schema:
                 type: string
               description: Selalu no-store (R-16)
+        '400':
+          $ref: '#/components/responses/Problem400Admin'
         '401':
           $ref: '#/components/responses/Problem401Admin'
         '403':
@@ -2438,6 +4021,194 @@ components:
       enum:
       - exact
       - persen
+    AmbangAlert:
+      type: object
+      description: |-
+        One alert threshold (ADR-0006 section 7 item 3). The controller exports `nilai`
+        as `poolrouter_ambang_alert{nama}`; the static Prometheus rules compare metrics
+        with it.
+      required:
+      - nama
+      - nilai
+      - satuan
+      - batas_min
+      - batas_maks
+      - diubah_at
+      properties:
+        batas_maks:
+          type: number
+          format: double
+          description: Highest value `updateAlertThreshold` accepts.
+        batas_min:
+          type: number
+          format: double
+          description: Lowest value `updateAlertThreshold` accepts.
+        diubah_at:
+          type: string
+          format: date-time
+        nama:
+          $ref: '#/components/schemas/AmbangAlertNama'
+        nilai:
+          type: number
+          format: double
+        satuan:
+          $ref: '#/components/schemas/SatuanAmbang'
+    AmbangAlertNama:
+      type: string
+      description: |-
+        Name of an alert threshold (`poolrouter_ambang_alert{nama}`); a closed set.
+        Mirrors `poolrouter_core::ambang::AmbangAlertNama`; a test pins the equality.
+      enum:
+      - kuota_peringatan
+      - kuota_kritis
+      - dlq_pesan
+      - kredensial_sisa_hari
+      - admin_mfa_aktif_min
+    AmbangAlertPut:
+      type: object
+      description: |-
+        `updateAlertThreshold` body. `nilai` must be a whole number for `dlq_pesan`,
+        `kredensial_sisa_hari` and `admin_mfa_aktif_min`, and a ratio with at most two
+        decimals for `kuota_peringatan` and `kuota_kritis` (`kuota_peringatan` stays
+        below `kuota_kritis`). `alasan` is 10 to 500 characters.
+      required:
+      - nilai
+      - alasan
+      properties:
+        alasan:
+          type: string
+          example: Menyesuaikan dengan kapasitas kuota baru
+          maxLength: 500
+          minLength: 10
+        nilai:
+          type: number
+          format: double
+      additionalProperties: false
+    ArsipRestoreDiterima:
+      type: object
+      description: '`createArsipRestore` answer: the request is queued (202), the restore runs in the background.'
+      required:
+      - restore_id
+      - status
+      properties:
+        restore_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/StatusRestore'
+          description: Always `antre` here.
+    ArsipRestoreItem:
+      type: object
+      description: One restore request of the caller. Never carries the NIK or its HMAC, only the masked form.
+      required:
+      - restore_id
+      - provider_id
+      - dari
+      - sampai
+      - status
+      - diminta_at
+      properties:
+        dari:
+          type: string
+          format: date
+        diminta_at:
+          type: string
+          format: date-time
+        error_terakhir:
+          type:
+          - string
+          - 'null'
+          description: Short code of the last failure (`gagal` only), for example `kek_tidak_membuka`; never row content.
+        jumlah_baris_pulih:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        kedaluwarsa_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the restored rows are removed (14 days after `siap_at` by default).
+        nik_tersamar:
+          type:
+          - string
+          - 'null'
+          description: '`************1234`; absent for a full restore, and after the request expired (the pseudonyms are emptied).'
+          example: '************1234'
+        provider_id:
+          type: string
+          format: uuid
+        restore_id:
+          type: string
+          format: uuid
+        sampai:
+          type: string
+          format: date
+        siap_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the rows became searchable (`siap` and later).
+        status:
+          $ref: '#/components/schemas/StatusRestore'
+    ArsipRestorePage:
+      type: object
+      description: The caller's own restore requests, newest first.
+      required:
+      - baris
+      properties:
+        baris:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArsipRestoreItem'
+        kursor:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Cursor for the next page (`<unix microseconds>_<restore id>` of the last row shown, so it names a time and a
+            request of the caller's own, nothing else); pass it back as `kursor`. Absent on the last page. A value that does not
+            parse is a 422 on `kursor`.
+    ArsipRestoreRequest:
+      type: object
+      description: |-
+        `createArsipRestore` body (auditor only): ask for archived `transaction_log` rows of one provider to be copied
+        into a temporary, auditor-only store (14 days) so `searchLogByNik` can find them. With a `nik` the range may be
+        up to 12 months and only that NIK's rows are restored; without one it is at most 7 days and every row is restored
+        (both limits are platform settings, `restore_rentang_*`). The NIK is hashed in the server and never stored or
+        queued in clear text: the request keeps its keyed HMAC and its last four digits.
+      required:
+      - provider_id
+      - dari
+      - sampai
+      - alasan
+      properties:
+        alasan:
+          type: string
+          example: Audit aduan W-2026-07.
+          maxLength: 500
+          minLength: 10
+        dari:
+          type: string
+          format: date
+          description: First WIB date of the range, inclusive.
+        nik:
+          type:
+          - string
+          - 'null'
+          description: 'Exact 16 digits. Optional: omitted means a full restore of the (short) range.'
+          example: '3175000000000001'
+          pattern: ^[0-9]{16}$
+        provider_id:
+          type: string
+          format: uuid
+        sampai:
+          type: string
+          format: date
+          description: Last WIB date of the range, inclusive; not before `dari`.
+      additionalProperties: false
     AuditAksesBaris:
       type: object
       description: One `audit_akses` row (no `nik_hmac`).
@@ -2450,6 +4221,10 @@ components:
       properties:
         aksi:
           type: string
+          description: |-
+            One of the `audit_akses.aksi` values listed on `AuditCariRequest.aksi`. `terbit_kode_daftar`
+            (a platform admin issued an MFA registration code) only appears on rows written before
+            ADR-0011; nothing writes it any more.
           example: lihat_payload
         alasan:
           type:
@@ -2494,7 +4269,12 @@ components:
           type:
           - string
           - 'null'
-          description: Action filter (`login`, `cari_log`, `lihat_payload`, ...).
+          description: |-
+            Action filter. Values of `audit_akses.aksi`: `lihat_log`, `cari_log`, `cari_nik`,
+            `lihat_payload`, `ekspor`, `lihat_audit`, `restore_arsip`, `ubah_peran`, `forbidden`,
+            `minta_restore`, `terbit_kode_daftar`, `daftar_mfa`, `bootstrap_mfa`, `pakai_kode_pemulihan`,
+            `reset_mfa`, `reset_mfa_darurat`, `nonaktifkan_mfa`, `ganti_kode_pemulihan`, `verifikasi_mfa`,
+            `tautkan_sso`, `lepas_sso`.
         dari:
           type: string
           format: date-time
@@ -2583,7 +4363,9 @@ components:
       additionalProperties: false
     ClientEndpoints:
       type: object
-      description: '`setClientEndpoints` body (U-7 shape).'
+      description: |-
+        `setClientEndpoints` body and `getClientEndpoints` response (U-7 shape), so
+        the GET result can be fed back to the PUT.
       required:
       - endpoint_ids
       properties:
@@ -2664,15 +4446,523 @@ components:
             `pr_<credential_id 32 hex>_<secret 256-bit base64url>` (ADR-0001 5a.5,
             SHAA-198 U-13). Never returned again (contract 3.1b).
           example: pr_0193b8a27c4e7d108a3f5e6b7c8d9e0f_2fJ8N0qk0e6h7h0F1D2J3k4L5m6N7o8P9Q0r1S2t3U4
-    DaftarMfaRequest:
+    Dashboard:
       type: object
-      description: 'Body of `POST /auth/mfa/daftar` (AC-12): the registration code.'
+      description: |-
+        `getDashboard` response (US-11). Every number is read from Prometheus with
+        fixed queries (ADR-0006 section 7 item 1). A series with no data is `null`,
+        never 0: the Web UI shows "data tidak tersedia" for it. Quota is not repeated
+        here; it lives at `/admin/v1/kuota` (`getQuotaTracker`).
       required:
-      - kode_pendaftaran
+      - rentang
+      - dihitung_pada
+      - redis_tersedia
+      - filter_opsi
+      - ringkasan
+      - deret_waktu
+      - upstream_pools
+      - rincian_masalah
+      - masalah_terbaru
+      - antrean
+      - webhook
+      - dlq_pesan
+      - data_balikan
       properties:
-        kode_pendaftaran:
+        antrean:
+          $ref: '#/components/schemas/DashboardAntrean'
+        data_balikan:
+          $ref: '#/components/schemas/DashboardDataBalikan'
+        deret_waktu:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardTitikWaktu'
+        dihitung_pada:
           type: string
-          description: The one-time code issued to this user; required, never reusable.
+          format: date-time
+        dlq_pesan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Messages in the dead-letter queues; `null` when unavailable.
+        filter_opsi:
+          $ref: '#/components/schemas/DashboardFilterOpsi'
+        masalah_terbaru:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardMasalahItem'
+        redis_tersedia:
+          type: boolean
+          description: |-
+            `true` bila status kesehatan akun dari Redis berhasil dibaca; `false`
+            saat Redis tidak tersedia (kolom kesehatan akun bernilai `null`,
+            metrik lalu lintas PostgreSQL tetap tersedia).
+        rentang:
+          $ref: '#/components/schemas/RentangDashboard'
+        rincian_masalah:
+          $ref: '#/components/schemas/DashboardRincianMasalah'
+        ringkasan:
+          $ref: '#/components/schemas/DashboardRingkasan'
+        upstream_pools:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardUpstreamPool'
+          description: Every upstream pool, by name.
+        webhook:
+          $ref: '#/components/schemas/DashboardWebhook'
+    DashboardAntrean:
+      type: object
+      description: Requests per internal status; each `null` when unavailable.
+      required:
+      - queued
+      - dispatched
+      - in_flight
+      properties:
+        dispatched:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        in_flight:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        queued:
+          type:
+          - integer
+          - 'null'
+          format: int64
+    DashboardDataBalikan:
+      type: object
+      description: Data balikan backlog and failures; each `null` without data.
+      required:
+      - tertunda
+      - gagal_permanen
+      properties:
+        gagal_permanen:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Batches that ended `gagal_permanen` in the window.
+        tertunda:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Requests waiting to be composed into a batch.
+    DashboardFilterOpsi:
+      type: object
+      required:
+      - clients
+      - upstream_pools
+      - endpoints
+      properties:
+        clients:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardOpsiItem'
+        endpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardOpsiItem'
+        upstream_pools:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardOpsiItem'
+    DashboardGalat:
+      type: object
+      required:
+      - error_class
+      - jumlah
+      properties:
+        error_class:
+          $ref: '#/components/schemas/KelasErrorUpstream'
+        jumlah:
+          type: integer
+          format: int64
+          description: Failed attempts of this class in the window (at least 1).
+    DashboardMasalahClient:
+      type: object
+      required:
+      - client_id
+      - client_nama
+      - total
+      - gagal_upstream
+      - ditolak_gerbang
+      - tingkat_galat_persen
+      properties:
+        client_id:
+          type: string
+          format: uuid
+        client_nama:
+          type: string
+        ditolak_gerbang:
+          type: integer
+          format: int64
+        gagal_upstream:
+          type: integer
+          format: int64
+        tingkat_galat_persen:
+          type: number
+          format: double
+        total:
+          type: integer
+          format: int64
+    DashboardMasalahHttp:
+      type: object
+      required:
+      - provider_http_status
+      - error_class
+      - jumlah
+      properties:
+        error_class:
+          type:
+          - string
+          - 'null'
+        jumlah:
+          type: integer
+          format: int64
+        provider_http_status:
+          type:
+          - integer
+          - 'null'
+          format: int32
+    DashboardMasalahItem:
+      type: object
+      required:
+      - waktu
+      - jenis
+      - kode_transaksi
+      - queue_id
+      - client_id
+      - client_nama
+      - endpoint_id
+      - upstream_pool_id
+      - upstream_pool_nama
+      - http_status
+      - ringkasan_galat
+      - duration_ms
+      - mode
+      properties:
+        client_id:
+          type: string
+          format: uuid
+        client_nama:
+          type: string
+        duration_ms:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        endpoint_id:
+          type: string
+          format: uuid
+        http_status:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        jenis:
+          $ref: '#/components/schemas/JenisMasalahDashboard'
+        kode_transaksi:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        mode:
+          type: string
+        queue_id:
+          type: string
+          format: uuid
+        ringkasan_galat:
+          type: string
+        upstream_pool_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        upstream_pool_nama:
+          type:
+          - string
+          - 'null'
+        waktu:
+          type: string
+          format: date-time
+    DashboardMasalahTolak:
+      type: object
+      required:
+      - reject_reason
+      - reject_http_status
+      - jumlah
+      properties:
+        jumlah:
+          type: integer
+          format: int64
+        reject_http_status:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        reject_reason:
+          type: string
+    DashboardOpsiItem:
+      type: object
+      required:
+      - id
+      - nama
+      properties:
+        id:
+          type: string
+          format: uuid
+        nama:
+          type: string
+    DashboardRincianMasalah:
+      type: object
+      required:
+      - per_client
+      - per_status_http
+      - per_alasan_tolak
+      properties:
+        per_alasan_tolak:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardMasalahTolak'
+        per_client:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardMasalahClient'
+        per_status_http:
+          type: array
+          items:
+            $ref: '#/components/schemas/DashboardMasalahHttp'
+    DashboardRingkasan:
+      type: object
+      required:
+      - total_permintaan
+      - total_percobaan
+      - berhasil
+      - gagal_upstream
+      - ditolak_gerbang
+      - tingkat_berhasil_persen
+      - latensi_p50_ms
+      - latensi_p95_ms
+      - antrean_aktif
+      - dlq_pesan
+      properties:
+        antrean_aktif:
+          type: integer
+          format: int64
+        berhasil:
+          type: integer
+          format: int64
+        ditolak_gerbang:
+          type: integer
+          format: int64
+        dlq_pesan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        gagal_upstream:
+          type: integer
+          format: int64
+        latensi_p50_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        latensi_p95_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        tingkat_berhasil_persen:
+          type:
+          - number
+          - 'null'
+          format: double
+        total_percobaan:
+          type: integer
+          format: int64
+        total_permintaan:
+          type: integer
+          format: int64
+    DashboardTitikWaktu:
+      type: object
+      required:
+      - bucket_at
+      - berhasil
+      - gagal_provider
+      - gagal_jaringan
+      - ditolak_gerbang
+      - latensi_p50_ms
+      - latensi_p95_ms
+      properties:
+        berhasil:
+          type: integer
+          format: int64
+        bucket_at:
+          type: string
+          format: date-time
+        ditolak_gerbang:
+          type: integer
+          format: int64
+        gagal_jaringan:
+          type: integer
+          format: int64
+        gagal_provider:
+          type: integer
+          format: int64
+        latensi_p50_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        latensi_p95_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+    DashboardUpstreamPool:
+      type: object
+      description: One upstream pool on the dashboard. Counts cover the `rentang` window.
+      required:
+      - upstream_pool_id
+      - nama
+      - percobaan
+      - berhasil
+      - http_2xx
+      - http_4xx
+      - http_5xx
+      - tanpa_http
+      - tingkat_berhasil_persen
+      - latensi_p95_ms
+      - galat
+      - antrean
+      - umur_tertua_detik
+      - keadaan
+      - pulih_pada
+      - gagal_beruntun
+      - galat_terakhir
+      - rute_dipilih
+      properties:
+        antrean:
+          $ref: '#/components/schemas/DashboardAntrean'
+        berhasil:
+          type: integer
+          format: int64
+        gagal_beruntun:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        galat:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/DashboardGalat'
+          description: Failed attempts by error class.
+        galat_terakhir:
+          type:
+          - string
+          - 'null'
+        http_2xx:
+          type: integer
+          format: int64
+        http_4xx:
+          type: integer
+          format: int64
+        http_5xx:
+          type: integer
+          format: int64
+        keadaan:
+          oneOf:
+          - $ref: '#/components/schemas/KeadaanAkunUpstream'
+            description: Health state of the account (ADR-0014 D3); `null` when Redis is unavailable.
+          - type: 'null'
+        latensi_p95_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        nama:
+          type: string
+        percobaan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Upstream attempts in the window.
+        pulih_pada:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        rute_dipilih:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Reserved for route-selection share; `null` when not tracked.
+        tanpa_http:
+          type: integer
+          format: int64
+        tingkat_berhasil_persen:
+          type:
+          - number
+          - 'null'
+          format: double
+        umur_tertua_detik:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: |-
+            Age in seconds of the oldest request still waiting (`queued` or
+            `dispatched`); `null` when queue is empty.
+        upstream_pool_id:
+          type: string
+          format: uuid
+    DashboardWebhook:
+      type: object
+      description: |-
+        Webhook deliveries in the window by outcome (`HasilWebhook`); each `null`
+        without data.
+      required:
+      - terkirim
+      - gagal_http
+      - gagal_jaringan
+      - ditolak_allowlist
+      - gagal_internal
+      properties:
+        ditolak_allowlist:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        gagal_http:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        gagal_internal:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        gagal_jaringan:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        terkirim:
+          type:
+          - integer
+          - 'null'
+          format: int64
     DownstreamPool:
       type: object
       description: |-
@@ -2683,6 +4973,8 @@ components:
       - nama
       - ttl_antrean_detik
       - upstream_pool_ids
+      - strategi_rute
+      - rute
       - boleh_pinjam
       - prioritas
       - aktif
@@ -2692,7 +4984,9 @@ components:
         alokasi_jenis:
           oneOf:
           - $ref: '#/components/schemas/AlokasiJenis'
-            description: Allocation of the route; `null` when the route has none.
+            description: |-
+              Flat allocation of the route when there is exactly one; `null` for a pool
+              with two or more routes (read it per route in `rute`).
           - type: 'null'
         alokasi_nilai:
           type:
@@ -2712,10 +5006,17 @@ components:
           description: Derived priority; read-only, always 1 in F0.
           example: 1
           readOnly: true
+        rute:
+          type: array
+          items:
+            $ref: '#/components/schemas/Rute'
+          description: The routes ordered by `(prioritas_rute, upstream_pool_id)`.
         sifat:
           oneOf:
           - $ref: '#/components/schemas/SifatAlokasi'
           - type: 'null'
+        strategi_rute:
+          $ref: '#/components/schemas/StrategiRute'
         ttl_antrean_detik:
           type: integer
           format: int64
@@ -2724,6 +5025,7 @@ components:
           items:
             type: string
             format: uuid
+          description: Every route's upstream pool, in the order of `rute`.
     DownstreamPoolConfig:
       type: object
       description: |-
@@ -2732,7 +5034,6 @@ components:
         by the allocation and never writable.
       required:
       - nama
-      - upstream_pool_ids
       properties:
         alasan:
           type:
@@ -2745,9 +5046,10 @@ components:
           oneOf:
           - $ref: '#/components/schemas/AlokasiJenis'
             description: |-
-              Allocation of the route (ADR-0006 D2); absent or `null` = no allocation,
-              the route then only uses the unallocated remainder. `alokasi_jenis`,
-              `alokasi_nilai` and `sifat` are all set or all absent.
+              Legacy shape only: allocation of the single route (ADR-0006 D2); absent or
+              `null` = no allocation, the route then only uses the unallocated
+              remainder. `alokasi_jenis`, `alokasi_nilai` and `sifat` are all set or all
+              absent. With `rute`, set these per route instead.
           - type: 'null'
         alokasi_nilai:
           type:
@@ -2773,9 +5075,28 @@ components:
           type: string
           description: Pool name; unique across downstream pools (schema `NOT NULL UNIQUE`).
           example: BGN MPM
+        rute:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/RuteConfig'
+          description: |-
+            The routes of this downstream pool, one per account (ADR-0014 D11): 1 to
+            10 entries, all upstream pools of one provider when there are two or more
+            (422 `provider_mismatch`). At least one route must be `aktif`.
+          maxItems: 10
+          minItems: 1
         sifat:
           oneOf:
           - $ref: '#/components/schemas/SifatAlokasi'
+          - type: 'null'
+        strategi_rute:
+          oneOf:
+          - $ref: '#/components/schemas/StrategiRute'
+            description: |-
+              How requests are spread over the routes; default `urutan`. A PUT is a full
+              replacement, so an absent value resets it to `urutan`.
           - type: 'null'
         ttl_antrean_detik:
           type:
@@ -2788,11 +5109,16 @@ components:
           example: 86400
           minimum: 1
         upstream_pool_ids:
-          type: array
+          type:
+          - array
+          - 'null'
           items:
             type: string
             format: uuid
-          description: The upstream pools serving this downstream pool. Exactly one in F0.
+          description: |-
+            Legacy shape: exactly one upstream pool, with the flat allocation fields
+            below. Still accepted; send either this or `rute`, never both (422
+            `not_allowed`).
           maxItems: 1
           minItems: 1
       additionalProperties: false
@@ -2800,7 +5126,7 @@ components:
       type: object
       description: |-
         `exportLogAuditor` body (R-18). Above 10,000 rows: 422
-        `ekspor_terlalu_besar` without a file and with a `ditolak` audit row.
+        `export_too_large` without a file and with a `ditolak` audit row.
       required:
       - nik
       - dari
@@ -2828,6 +5154,7 @@ components:
       description: Endpoint entity.
       required:
       - endpoint_id
+      - nama
       - provider_id
       - downstream_pool_id
       - parameter_literal
@@ -2866,6 +5193,12 @@ components:
           description: |-
             Metadata field definitions; Dukcapil endpoints must include
             `status_penerima_manfaat` (M-R1).
+        nama:
+          type: string
+          description: Read-only here; set through `nama` on create and update.
+          example: dukcapil-sync-utama
+          maxLength: 80
+          minLength: 1
         parameter_literal:
           type: object
           description: Literal parameters, including `TRESHOLD` (BGN mandate).
@@ -2916,6 +5249,18 @@ components:
           description: |-
             Metadata field definitions; Dukcapil endpoints must include
             `status_penerima_manfaat` (M-R1).
+        nama:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Human-readable name that tells two endpoints apart in the admin UI. Optional: when absent
+            on create the server uses `endpoint-<endpoint_id>`, and when absent on update the existing
+            name is kept. 1 to 80 characters after trimming, no control characters. Names are globally
+            unique; a name already in use is a 422.
+          example: dukcapil-sync-utama
+          maxLength: 80
+          minLength: 1
         parameter_literal:
           type: object
           description: Literal parameters, including `TRESHOLD` (BGN mandate).
@@ -2926,6 +5271,20 @@ components:
         provider_id:
           type: string
           format: uuid
+      additionalProperties: false
+    GantiPasswordRequest:
+      type: object
+      description: Body of `gantiPasswordMandiri`.
+      required:
+      - password_lama
+      - password_baru
+      properties:
+        password_baru:
+          type: string
+          description: At least 15 characters, not on the common list, and not the same as the old one.
+        password_lama:
+          type: string
+          description: The password in force now (the temporary one on a forced change).
       additionalProperties: false
     HasilK20:
       type: object
@@ -2941,6 +5300,14 @@ components:
         jumlah_cancelled:
           type: integer
           format: int64
+        jumlah_dipindah:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: |-
+            Upstream pool deactivations only: requests moved to another active account, not closed (ADR-0014 D14). The
+            same number goes to `audit_konfigurasi.jumlah_dipindah`.
         jumlah_failed:
           type: integer
           format: int64
@@ -2965,28 +5332,46 @@ components:
       enum:
       - oauth2
       - api_key
-    JenisObjek:
+    JenisMasalahDashboard:
+      type: string
+      description: Jenis entri pada feed masalah terbaru di dashboard lalu lintas.
+      enum:
+      - upstream
+      - gerbang
+    KeadaanAkunUpstream:
       type: string
       description: |-
-        Jenis objek yang bisa dinonaktifkan. Dikirim di `jenis_objek` pada 403/503
-        `objek_nonaktif`.
+        Keadaan kesehatan satu akun (upstream pool), ADR-0014 D3: tertutup = sehat, istirahat = sedang
+        beristirahat setelah 429 atau kuota provider habis, terbuka = pemutus sirkuit terbuka, setengah
+        terbuka = satu probe sedang menentukan.
       enum:
-      - endpoint
-      - downstream_pool
-      - upstream_pool
-      - provider
-    JumlahNamaTidakCocok:
-      type: integer
-      format: int32
+      - tertutup
+      - istirahat
+      - terbuka
+      - setengah_terbuka
+    KelasErrorUpstream:
+      type: string
       description: |-
-        Count of failing names that are withheld instead of echoed (D6). A count of
-        zero is never emitted: the field is absent when no name was withheld.
-      minimum: 1
+        `error_class` of an upstream attempt (schema CHECK on `transaction_log`, R-08).
+        The same closed set as the metric label `error_class` of
+        `poolrouter_upstream_attempts_total`.
+      enum:
+      - timeout
+      - koneksi
+      - tls
+      - respons_tidak_valid
+      - auth_ditolak
+      - kuota_provider_habis
+      - rate_limit_provider
+      - provider_sementara
+      - lainnya
     KelasErrorWebhook:
       type: string
       description: |-
         Failure class of a webhook delivery (contract section 3.3). `provider_sementara`
-        comes from rev 9 (contract v0.7.5 section 11 item 32c).
+        comes from rev 9 (contract v0.7.5 section 11 item 32c). The classes from
+        `domain_tidak_diizinkan` on are the ones the sender itself records when it
+        refuses or fails a delivery, so each value maps to exactly one cause.
       enum:
       - timeout
       - koneksi
@@ -2994,6 +5379,47 @@ components:
       - respons_tidak_valid
       - tls
       - provider_sementara
+      - domain_tidak_diizinkan
+      - ip_terlarang
+      - redirect_ditolak
+      - http_bukan_2xx
+      - gagal_jaringan
+      - klaim_kedaluwarsa
+      - gagal_internal
+      - dekripsi_gagal
+    KesehatanUpstreamPool:
+      type: object
+      description: |-
+        Health of one upstream pool as the router tracks it (ADR-0014 D3). A pool with no recorded state is
+        `tertutup`.
+      required:
+      - keadaan
+      - sampai
+      - alasan
+      - gagal_beruntun
+      properties:
+        alasan:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Why the state changed: `rate_limit`, `kuota_provider`, `auth` or `gagal_sementara`; `null` when none
+            is recorded.
+        gagal_beruntun:
+          type: integer
+          format: int64
+          description: Consecutive transient failures counted toward opening the breaker.
+          minimum: 0
+        keadaan:
+          $ref: '#/components/schemas/KeadaanAkunUpstream'
+        sampai:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: |-
+            End of the rest or of the open period; can lie in the past while the account waits for its probe.
+            `null` when the account is `tertutup` or has no recorded end.
     KlasifikasiMetadata:
       type: string
       description: |-
@@ -3020,13 +5446,14 @@ components:
           description: One of the 10 recovery codes issued at enrollment.
     KonfirmasiMfaRequest:
       type: object
-      description: Body of `POST /auth/mfa/daftar/konfirmasi` (AC-13).
+      description: Body of `POST /auth/me/mfa/daftar/konfirmasi`.
       required:
       - kode_totp
       properties:
         kode_totp:
           type: string
           example: '123456'
+      additionalProperties: false
     KuotaTracker:
       type: object
       description: 'One quota tracker row (US-12; KP-07: numbers from the DB, not Redis).'
@@ -3085,7 +5512,6 @@ components:
       description: Langkah yang harus ditempuh client setelah kata sandi benar (AC-9).
       enum:
       - mfa
-      - daftar_mfa
     LangkahLogin:
       type: object
       description: '`POST /auth/login` 200: kata sandi benar tapi sesi belum terbit (AC-9).'
@@ -3094,6 +5520,13 @@ components:
       properties:
         langkah:
           $ref: '#/components/schemas/Langkah'
+    LocSegment:
+      oneOf:
+      - type: string
+      - type: integer
+        format: int32
+        minimum: 0
+      description: 'One element of `loc`: a member name or an array index.'
     LogBaris:
       type: object
       description: |-
@@ -3107,7 +5540,14 @@ components:
       - queue_id
       - client_id
       - client_nama
+      - provider_id
+      - sumber
       properties:
+        attempt_no:
+          type:
+          - integer
+          - 'null'
+          format: int32
         client_id:
           type: string
           format: uuid
@@ -3115,12 +5555,30 @@ components:
           type: string
           description: Client name joined by the server (F-4); UI needs it for pagination.
           example: BGN MPM Production
+        duration_ms:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        error_class:
+          type:
+          - string
+          - 'null'
         kode_transaksi:
           type: string
         nik:
           type: string
           description: 'Masked for OP: `************1234`; full for auditor searches.'
           example: '************1234'
+        provider_http_status:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        provider_id:
+          type: string
+          format: uuid
+          description: The provider the attempt went to. The auditor console prefills the archive restore form with it.
         queue_id:
           type: string
           format: uuid
@@ -3129,13 +5587,26 @@ components:
           format: date-time
         status_akses:
           type: string
-          description: '`diizinkan` | `ditolak`.'
+        sumber:
+          $ref: '#/components/schemas/SumberLog'
+          description: |-
+            `online`: the live table. `arsip`: a row a restore of the caller's own made searchable (BE-4); only
+            `searchLogByNik` ever answers `arsip`.
+        upstream_pool_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        upstream_pool_nama:
+          type:
+          - string
+          - 'null'
     LogCariRequest:
       type: object
       description: |-
         `searchLog` body (POST so filters stay out of the access log). Time range
         required. NIK or NIK fragments in any parameter are 403
-        `pencarian_nik_dilarang` (US-16).
+        `nik_search_forbidden` (US-16).
       required:
       - dari
       - sampai
@@ -3148,6 +5619,10 @@ components:
         dari:
           type: string
           format: date-time
+        error_class:
+          type:
+          - string
+          - 'null'
         kode_transaksi:
           type:
           - string
@@ -3156,6 +5631,11 @@ components:
           type:
           - string
           - 'null'
+        provider_http_status:
+          type:
+          - integer
+          - 'null'
+          format: int32
         queue_id:
           type:
           - string
@@ -3168,7 +5648,12 @@ components:
           type:
           - string
           - 'null'
-          description: '`diizinkan` | `ditolak`.'
+          description: '`berhasil` | `gagal_provider` | `gagal_jaringan` | `tidak_diketahui`.'
+        upstream_pool_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
       additionalProperties: false
     LogEntry:
       type: object
@@ -3224,7 +5709,10 @@ components:
             $ref: '#/components/schemas/LogBaris'
         di_luar_retensi_online:
           type: boolean
-          description: 'true: older rows live in cold storage and are not in this page.'
+          description: |-
+            true: the searched range starts before the online window (`retensi_online_hari`, 90 days by default
+            [asumsi Q-02]), so older rows live in the archive. They appear in `searchLogByNik` only once a restore of the
+            caller's own (`createArsipRestore`) is `siap`.
         kursor:
           type:
           - string
@@ -3252,6 +5740,9 @@ components:
       - username
       - peran
       - mfa
+      - metode_login
+      - sso
+      - ganti_password_wajib
       properties:
         bahasa_ui:
           oneOf:
@@ -3263,6 +5754,15 @@ components:
           - 'null'
           format: uuid
           description: Set only for `client_owner` sessions.
+        ganti_password_wajib:
+          type: boolean
+          description: |-
+            The password is a temporary one (the account was created or reset by a platform admin) and
+            must be replaced with `gantiPasswordMandiri` before anything else works: every other
+            operation answers 403 `password_change_required` while this is `true`.
+        metode_login:
+          $ref: '#/components/schemas/MetodeLogin'
+          description: How this session's first factor was proven.
         mfa:
           $ref: '#/components/schemas/MeMfa'
           description: MFA state for this account (AC-14, MF3).
@@ -3273,33 +5773,46 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Peran'
-          description: Role granted to this user (contract section 8.1).
+          description: |-
+            Roles in force now, in contract priority order: `platform_admin`, `auditor`, `operator`,
+            `client_owner`. The first element is the role the shell shows. Empty for a user with no role.
+        sso:
+          $ref: '#/components/schemas/MeSso'
         username:
           type: string
           example: auditor_01
     MeMfa:
       type: object
       description: |-
-        `Me.mfa` (AC-14): whether the step is required, whether it is enrolled, and
-        how many recovery codes remain.
+        `Me.mfa` (AC-14): whether TOTP is enrolled, since when, and how many recovery codes remain.
+        MFA is optional for every role (ADR-0011), so there is no "required" flag.
       required:
-      - wajib
       - aktif
       - sisa_kode_pemulihan
       properties:
         aktif:
           type: boolean
           description: '`true` once a TOTP secret is confirmed (`pengguna_mfa.status = ''aktif''`).'
+        dikonfirmasi_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the secret was confirmed; absent while MFA is off.
         sisa_kode_pemulihan:
           type: integer
           format: int64
           description: 'Unused recovery codes: 10 right after enrollment, 9 after one login.'
-        wajib:
-          type: boolean
-          description: |-
-            `true` when `POOLROUTER_MFA_WAJIB` is on and the caller's role is one
-            the policy covers.
       additionalProperties: false
+    MeSso:
+      type: object
+      description: '`Me.sso`.'
+      required:
+      - tertaut
+      properties:
+        tertaut:
+          type: boolean
+          description: This account is linked to an SSO identity.
     MetadataFieldDef:
       type: object
       description: |-
@@ -3342,6 +5855,25 @@ components:
         wajib:
           type: boolean
       additionalProperties: false
+    MetodeAuth:
+      type: object
+      description: '`GET /auth/metode` (public): what the login screen may offer.'
+      required:
+      - sso
+      - password
+      properties:
+        password:
+          $ref: '#/components/schemas/ModePassword'
+          description: Who may use the password form.
+        sso:
+          type: boolean
+          description: An OIDC issuer is configured, so the SSO button works.
+    MetodeLogin:
+      type: string
+      description: How the session's first factor was proven.
+      enum:
+      - password
+      - sso
     MetodeProvider:
       type: string
       description: |-
@@ -3352,11 +5884,16 @@ components:
       - POST
     MfaDaftar:
       type: object
-      description: '`POST /auth/mfa/daftar` response: shown once, never logged (AC-12).'
+      description: '`POST /auth/me/mfa/daftar` response: shown once, never logged (AC-12).'
       required:
       - otpauth_uri
       - rahasia_base32
+      - kedaluwarsa_at
       properties:
+        kedaluwarsa_at:
+          type: string
+          format: date-time
+          description: The pending secret is refused at confirmation after this instant (10 minutes).
         otpauth_uri:
           type: string
           description: '`otpauth://totp/...` for the authenticator app (issuer `PoolRouter`).'
@@ -3364,9 +5901,23 @@ components:
         rahasia_base32:
           type: string
           description: The same secret in base32, for manual entry.
+    MfaKodePemulihanRequest:
+      type: object
+      description: Body of `POST /auth/me/mfa/kode-pemulihan`.
+      required:
+      - password
+      - kode
+      properties:
+        kode:
+          type: string
+          description: Six-digit TOTP code.
+          example: '123456'
+        password:
+          type: string
+      additionalProperties: false
     MfaKonfirmasi:
       type: object
-      description: '`POST /auth/mfa/daftar/konfirmasi` response: the recovery codes, once (AC-13).'
+      description: 'Recovery codes, shown once: the response of `konfirmasiDaftarMfaMandiri` and `gantiKodePemulihan`.'
       required:
       - kode_pemulihan
       properties:
@@ -3375,6 +5926,42 @@ components:
           items:
             type: string
           description: 10 codes; each works once.
+    MfaMulaiRequest:
+      type: object
+      description: 'Body of `POST /auth/me/mfa/daftar`: the password is typed again in the same request.'
+      required:
+      - password
+      properties:
+        password:
+          type: string
+      additionalProperties: false
+    MfaNonaktifRequest:
+      type: object
+      description: 'Body of `POST /auth/me/mfa/nonaktifkan`: the password plus exactly one of the two code kinds.'
+      required:
+      - password
+      properties:
+        kode:
+          type:
+          - string
+          - 'null'
+          description: Six-digit TOTP code.
+          example: '123456'
+        kode_pemulihan:
+          type:
+          - string
+          - 'null'
+          description: One of the unused recovery codes.
+        password:
+          type: string
+      additionalProperties: false
+    ModePassword:
+      type: string
+      description: Who may log in with a password (`POOLROUTER_ADMIN_LOGIN_PASSWORD`).
+      enum:
+      - semua
+      - platform_admin
+      - mati
     NikCariRequest:
       type: object
       description: |-
@@ -3407,11 +5994,23 @@ components:
           type: string
           format: date-time
       additionalProperties: false
+    ObjectKind:
+      type: string
+      description: |-
+        Jenis objek yang bisa dinonaktifkan. Dikirim di `jenis_objek` pada 403/503
+        `object_inactive`.
+      enum:
+      - endpoint
+      - downstream_pool
+      - upstream_pool
+      - provider
     ParameterRule:
       type: object
       description: |-
         One provider parameter with an optional validation rule (US-03). Also
-        serialized: the provider entity returns it for the edit form.
+        serialized: the provider entity returns it for the edit form. The rule is
+        applied only to a value the client actually sent (non-empty); an empty
+        optional element is accepted without consulting it.
       required:
       - nama
       properties:
@@ -3427,6 +6026,24 @@ components:
           oneOf:
           - $ref: '#/components/schemas/RuleValidasi'
           - type: 'null'
+        wajib:
+          type: boolean
+          description: |-
+            The client must send this element, non-empty, when the template uses
+            it as `{{input.NAME}}` (ADR-0002 D6, amended 2026-11-20). Defaults to
+            `false`, which is also how documents stored before this field existed
+            read: an optional element may be omitted or empty and renders as an
+            empty string. Mark `NIK` (or any element the provider cannot answer
+            without) explicitly; nothing marks it automatically.
+    PasswordSementara:
+      type: object
+      description: '`resetUserPassword` response: the new temporary password, shown once.'
+      required:
+      - password_sementara
+      properties:
+        password_sementara:
+          type: string
+          description: 20 characters, `A-Z` and `2-7`. Shown only here.
     PayloadOpenRequest:
       type: object
       description: |-
@@ -3474,35 +6091,212 @@ components:
           format: date-time
         status_akses:
           type: string
+    PenggunaAdmin:
+      type: object
+      description: |-
+        An admin account as `listUsers` and `getUser` show it. Never carries a hash, a password, or the
+        raw SSO subject.
+      required:
+      - pengguna_id
+      - username
+      - aktif
+      - client_id
+      - client_nama
+      - peran
+      - mfa
+      - sso
+      - ganti_password_wajib
+      - dibuat_at
+      properties:
+        aktif:
+          type: boolean
+        client_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The client a `client_owner` administers; `null` for everyone else.
+        client_nama:
+          type:
+          - string
+          - 'null'
+          description: Name of that client; `null` when `client_id` is.
+        dibuat_at:
+          type: string
+          format: date-time
+        ganti_password_wajib:
+          type: boolean
+          description: The password is a temporary one the holder has not replaced yet.
+        mfa:
+          $ref: '#/components/schemas/PenggunaMfa'
+        pengguna_id:
+          type: string
+          format: uuid
+        peran:
+          type: array
+          items:
+            $ref: '#/components/schemas/PenggunaPeran'
+          description: Roles in force now (not revoked, not expired), by role name.
+        sso:
+          $ref: '#/components/schemas/PenggunaSso'
+        username:
+          type: string
+          example: siti-operator
+      additionalProperties: false
+    PenggunaAlasan:
+      type: object
+      description: The reason of a user operation that needs nothing else.
+      required:
+      - alasan
+      properties:
+        alasan:
+          type: string
+          description: 'Why, for the audit trail: 10 to 500 characters.'
+          example: Perangkat hilang, tiket ARC-301.
+          maxLength: 500
+          minLength: 10
+      additionalProperties: false
+    PenggunaBeriPeranRequest:
+      type: object
+      description: Body of `grantUserRole`.
+      required:
+      - peran
+      - alasan
+      properties:
+        alasan:
+          type: string
+          description: 'Why, for the audit trail: 10 to 500 characters (an SPTJM reference for auditor and operator).'
+          example: SPTJM-001 penugasan auditor PoC.
+          maxLength: 500
+          minLength: 10
+        berlaku_sampai:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Expiry of the grant. Required for `auditor` in the `poc` environment; must be in the future.
+        peran:
+          $ref: '#/components/schemas/Peran'
+      additionalProperties: false
+    PenggunaBuatHasil:
+      type: object
+      description: '`createUser` response: the account and its temporary password, shown once.'
+      required:
+      - pengguna
+      - password_sementara
+      properties:
+        password_sementara:
+          type: string
+          description: |-
+            20 characters, `A-Z` and `2-7`. Shown only here: it is not stored in clear and cannot be
+            read again. The user must replace it at the first login (`ganti_password_wajib`).
+        pengguna:
+          $ref: '#/components/schemas/PenggunaAdmin'
+    PenggunaBuatPeran:
+      type: object
+      description: 'One role of `createUser.peran`: the role fields of `grantUserRole`, without its `alasan`.'
+      required:
+      - peran
+      properties:
+        berlaku_sampai:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Expiry of the grant. Required for `auditor` in the `poc` environment; must be in the future.
+        peran:
+          $ref: '#/components/schemas/Peran'
+      additionalProperties: false
+    PenggunaBuatRequest:
+      type: object
+      description: Body of `createUser`. The server generates the password; none is accepted here.
+      required:
+      - username
+      - alasan
+      properties:
+        alasan:
+          type: string
+          description: 'Why, for the audit trail: 10 to 500 characters.'
+          example: Penugasan operator baru, tiket ARC-300.
+          maxLength: 500
+          minLength: 10
+        client_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Required for a user who will hold `client_owner`; fixed at creation.
+        peran:
+          type: array
+          items:
+            $ref: '#/components/schemas/PenggunaBuatPeran'
+          description: |-
+            Roles granted together with the account, in one transaction: either the account and every
+            role exist afterwards or nothing does. Each item follows the rules of `grantUserRole`
+            (`client_owner` needs `client_id`; `auditor` in the `poc` environment needs `berlaku_sampai`;
+            `platform_admin` takes none). `alasan` above covers the whole operation, and the audit trail is
+            the one of creating the user and then granting each role in turn. Omitted or empty: no role.
+          maxItems: 4
+        username:
+          type: string
+          description: 3 to 100 characters from `a-z`, `0-9`, `.`, `_` and `-` (anything else is 422 `format`).
+          example: siti-operator
+      additionalProperties: false
+    PenggunaMfa:
+      type: object
+      description: '`PenggunaAdmin.mfa`.'
+      required:
+      - status
+      properties:
+        status:
+          $ref: '#/components/schemas/StatusMfaPengguna'
+      additionalProperties: false
+    PenggunaPeran:
+      type: object
+      description: One role in force for a user.
+      required:
+      - peran
+      - berlaku_sampai
+      - diberikan_at
+      properties:
+        berlaku_sampai:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: Expiry of the grant; `null` when it does not expire.
+        diberikan_at:
+          type: string
+          format: date-time
+        peran:
+          $ref: '#/components/schemas/Peran'
+      additionalProperties: false
+    PenggunaSso:
+      type: object
+      description: '`PenggunaAdmin.sso`: the link itself (issuer, subject) is never returned.'
+      required:
+      - tertaut
+      - ditautkan_at
+      properties:
+        ditautkan_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the link was made; `null` when the account has none.
+        tertaut:
+          type: boolean
+      additionalProperties: false
     Peran:
       type: string
       description: |-
-        Peran admin. Daftar nilai tertutup; tiap pengguna hanya punya satu peran, dan
-        `client_id` hanya diisi untuk `client_owner`.
+        Peran admin. Daftar nilai tertutup; satu pengguna boleh memegang beberapa peran sekaligus
+        (ADR-0012), dan `client_id` hanya diisi untuk pengguna yang terikat client (`client_owner`).
       enum:
       - auditor
       - operator
       - platform_admin
       - client_owner
-    Posisi:
-      type: object
-      description: |-
-        Position inside the provider body template. Admin API only, validation of
-        the template only — downstream bodies never carry it.
-      required:
-      - baris
-      - kolom
-      properties:
-        baris:
-          type: integer
-          format: int64
-          description: 1-based line in the body template.
-          minimum: 1
-        kolom:
-          type: integer
-          format: int64
-          description: 1-based column in the body template.
-          minimum: 1
     PratinjauK20:
       type: object
       description: |-
@@ -3516,6 +6310,14 @@ components:
         akan_cancelled:
           type: integer
           format: int64
+        akan_dipindah:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: |-
+            Upstream pool previews only: waiting requests that would move to another active account of their downstream
+            pool instead of being closed (ADR-0014 D14). They are not counted in the two numbers above.
         akan_failed:
           type: integer
           format: int64
@@ -3552,34 +6354,34 @@ components:
         RFC 9457 problem body for every admin 4xx/5xx. `detail` never contains
         input values, NIK or secrets (R-16).
       required:
-      - type
-      - title
       - status
-      - kode
+      - title
+      - code
+      - detail
       properties:
+        code:
+          $ref: '#/components/schemas/ProblemKodeAdmin'
+          description: Machine identifier from a closed list.
         detail:
-          type:
-          - string
-          - 'null'
+          type: string
+          description: English sentence summarising the problem; never an input value.
         errors:
           type:
           - array
           - 'null'
           items:
             $ref: '#/components/schemas/ValidasiErrorAdmin'
-          description: Failing fields; only on 422 `validasi_gagal` and `metadata_tidak_valid`.
+          description: Failing fields; on 422 `validation_error` and `required_metadata_missing`. A 409 state conflict (`sso_state_conflict`, `user_state_conflict`) carries one item with an empty `loc` whose `type` names the sub-case.
         jenis_objek:
           oneOf:
-          - $ref: '#/components/schemas/JenisObjek'
-            description: Kind of the inactive object; only on `objek_nonaktif`.
+          - $ref: '#/components/schemas/ObjectKind'
+            description: Kind of the inactive object; only on `object_inactive`.
           - type: 'null'
         jumlah_nama_tidak_cocok:
           oneOf:
-          - $ref: '#/components/schemas/JumlahNamaTidakCocok'
+          - $ref: '#/components/schemas/WithheldNameCount'
             description: Withheld-name count (D6); same rule as the downstream body.
           - type: 'null'
-        kode:
-          $ref: '#/components/schemas/ProblemKodeAdmin'
         request_id:
           type:
           - string
@@ -3594,31 +6396,41 @@ components:
           minimum: 400
         title:
           type: string
-        type:
-          type: string
-          description: Stable anchor `https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#<kode>`.
+          description: |-
+            HTTP reason phrase of `status`, for example `Not Found`. There is no
+            `type` member: its absence means `about:blank` (RFC 9457).
     ProblemKodeAdmin:
       type: string
       description: |-
         Admin (Web UI backend) codes. Not visible to external clients, so a new
         value here does not change the downstream contract.
       enum:
-      - tidak_terautentikasi
-      - kredensial_salah
-      - login_dibatasi
-      - origin_tidak_valid
-      - akses_ditolak
-      - pencarian_nik_dilarang
-      - secret_dipakai
-      - kredensial_dicabut
-      - batas_kredensial
-      - webhook_domain_tidak_diizinkan
-      - webhook_tidak_https
-      - metadata_wajib_hilang
-      - ekspor_terlalu_besar
-      - validasi_gagal
-      - tidak_ditemukan
-      - layanan_tidak_tersedia
+      - unauthenticated
+      - invalid_credentials
+      - login_rate_limited
+      - invalid_origin
+      - forbidden
+      - nik_search_forbidden
+      - secret_in_use
+      - credential_revoked
+      - credential_limit_reached
+      - webhook_domain_not_allowed
+      - webhook_not_https
+      - required_metadata_missing
+      - export_too_large
+      - validation_error
+      - not_found
+      - service_unavailable
+      - reauthentication_failed
+      - mfa_required
+      - mfa_state_conflict
+      - sso_state_conflict
+      - password_change_required
+      - user_state_conflict
+      - self_action_forbidden
+      - last_admin
+      - hmac_key_unavailable
+      - active_restore_limit_reached
     Provider:
       type: object
       description: |-
@@ -3634,7 +6446,6 @@ components:
       - base_url
       - body_template
       - parameters
-      - respons_skema
       - tls_trust
       - log_mode
       - config_schema_version
@@ -3645,7 +6456,9 @@ components:
           type: boolean
         base_url:
           type: string
-          description: Provider base URL (https).
+          description: |-
+            Provider base URL: `https://` or `http://` (plain http only with
+            `tls_trust = system`).
           example: https://provider.example.go.id/api
         body_template:
           type: string
@@ -3688,8 +6501,10 @@ components:
           type: string
           format: uuid
         respons_skema:
-          type: object
-          description: Response schema used to map elements (US-05).
+          type:
+          - object
+          - 'null'
+          description: Response schema (deprecated; ignored in passthrough mode).
         tls_ca_pem:
           type:
           - string
@@ -3707,6 +6522,29 @@ components:
         tls_trust:
           $ref: '#/components/schemas/TlsTrust'
           description: TLS trust setting for the provider call (ADR-0002 D5).
+    ProviderAuditor:
+      type: object
+      description: One provider as the auditor console lists it (id and name only).
+      required:
+      - provider_id
+      - nama
+      properties:
+        nama:
+          type: string
+          example: Dukcapil
+        provider_id:
+          type: string
+          format: uuid
+    ProviderAuditorPage:
+      type: object
+      description: Every provider, by name. An auditor reads it to choose the provider of an archive restore.
+      required:
+      - baris
+      properties:
+        baris:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderAuditor'
     ProviderConfig:
       type: object
       description: Provider configuration body (`createProvider`/`updateProvider`, US-01/04).
@@ -3716,7 +6554,6 @@ components:
       - base_url
       - body_template
       - parameters
-      - respons_skema
       - tls_trust
       - log_mode
       - config_schema_version
@@ -3730,7 +6567,13 @@ components:
           minLength: 10
         base_url:
           type: string
-          description: Provider base URL (https).
+          description: |-
+            Provider base URL: `https://` or `http://`. Plain `http://` sends NIK and
+            credentials unencrypted and is meant for providers on a private network
+            only. It is accepted only with `tls_trust = system` (the TLS fields are
+            irrelevant without TLS); any other mode with an `http://` base URL is a
+            422 (`/tls_trust`, `tidak_untuk_http`). Redirects are never followed and
+            the egress allowlist pins the exact scheme, host and port of this URL.
           example: https://provider.example.go.id/api
         body_template:
           type: string
@@ -3772,8 +6615,10 @@ components:
             $ref: '#/components/schemas/ParameterRule'
           description: Provider parameters plus their validation rules.
         respons_skema:
-          type: object
-          description: Response schema used to map elements (US-05).
+          type:
+          - object
+          - 'null'
+          description: Response schema (deprecated; ignored in passthrough mode).
         tls_ca_pem:
           type:
           - string
@@ -3801,9 +6646,21 @@ components:
         tls_trust:
           $ref: '#/components/schemas/TlsTrust'
           description: |-
-            TLS trust setting for the provider call (ADR-0002 D5). Closed set: there
-            is deliberately no "verify off" mode, not even in dev.
+            TLS trust setting for the provider call (ADR-0002 D5, amended
+            2026-11-20). `tanpa_verifikasi` skips certificate chain and host name
+            verification (the provider is not authenticated); it takes no
+            `tls_ca_pem` and no `tls_pin_spki` (422 `tidak_untuk_mode`), like `system`.
+            With an `http://` `base_url` only `system` is accepted.
       additionalProperties: false
+    RentangDashboard:
+      type: string
+      description: Window of `getDashboard` (`rentang`). Default `1h`.
+      enum:
+      - 15m
+      - 1h
+      - 6h
+      - 24h
+      - 7d
     RuleJenis:
       type: string
       description: |-
@@ -3826,9 +6683,25 @@ components:
           type:
           - string
           - 'null'
-          description: Date format for `jenis = format_tanggal`, e.g. `yyyy-MM-dd`.
+          description: |-
+            Date layout for `jenis = format_tanggal`: `yyyy`, `MM` and `dd`, each
+            exactly once, joined by punctuation (`yyyy-MM-dd`, `dd/MM/yyyy`). Parts
+            are zero padded and the date must exist in the calendar.
         jenis:
           $ref: '#/components/schemas/RuleJenis'
+        message:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Optional error message shown to the downstream client when a value
+            breaks this rule: it becomes the `msg` of that item in the 422
+            `errors` array and replaces the default text. It is not used for
+            `wajib`, `tipe_salah` or `field_tak_dikenal`. Write it without the
+            submitted value or any personal data: the text is returned as typed.
+          example: NIK must be 16 digits
+          maxLength: 200
+          minLength: 1
         nilai_diizinkan:
           type:
           - array
@@ -3841,16 +6714,136 @@ components:
           - integer
           - 'null'
           format: int64
+          description: Maximum length in characters for `jenis = panjang`.
         panjang_min:
           type:
           - integer
           - 'null'
           format: int64
+          description: Minimum length in characters for `jenis = panjang`.
         pola:
           type:
           - string
           - 'null'
-          description: Regex pattern for `jenis = regex`.
+          description: |-
+            Regex pattern for `jenis = regex` (Rust `regex` syntax). It is matched
+            against the whole value, so `\d{16}` and `^\d{16}$` are the same rule.
+    Rute:
+      type: object
+      description: One route of a downstream pool as read back.
+      required:
+      - upstream_pool_id
+      - prioritas_rute
+      - bobot
+      - aktif
+      - boleh_pinjam
+      properties:
+        aktif:
+          type: boolean
+          description: Soft switch of the route; `false` = out of rotation.
+        alokasi_jenis:
+          oneOf:
+          - $ref: '#/components/schemas/AlokasiJenis'
+          - type: 'null'
+        alokasi_nilai:
+          type:
+          - number
+          - 'null'
+          format: double
+        bobot:
+          type: integer
+          format: int64
+          example: 1
+          maximum: 1000
+          minimum: 1
+        boleh_pinjam:
+          type: boolean
+        prioritas_rute:
+          type: integer
+          format: int64
+          example: 1
+          maximum: 100
+          minimum: 1
+        sifat:
+          oneOf:
+          - $ref: '#/components/schemas/SifatAlokasi'
+          - type: 'null'
+        upstream_pool_id:
+          type: string
+          format: uuid
+    RuteConfig:
+      type: object
+      description: |-
+        One route of a downstream pool in a create/update body (ADR-0014 D11): the
+        account (upstream pool), where it sits in the order or how heavy it is, a
+        soft switch, and the allocation of that route.
+      required:
+      - upstream_pool_id
+      properties:
+        aktif:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            Soft switch: `false` takes the account out of this downstream pool's
+            rotation without closing or moving any request (not a K-20 deactivation).
+            Default `true`.
+        alokasi_jenis:
+          oneOf:
+          - $ref: '#/components/schemas/AlokasiJenis'
+            description: |-
+              Allocation of this route (ADR-0006 D2). Only a downstream pool with a
+              single route may carry one; with two or more routes it is refused (422
+              `multi_route_allocation_unsupported`, ADR-0014 D12).
+          - type: 'null'
+        alokasi_nilai:
+          type:
+          - number
+          - 'null'
+          format: double
+          example: 25.0
+          minimum: 0.01
+        bobot:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: 1..=1000; read only under `berbobot`. Default 1.
+          example: 1
+          maximum: 1000
+          minimum: 1
+        boleh_pinjam:
+          type:
+          - boolean
+          - 'null'
+          description: |-
+            As on the legacy body: must be `true` (or absent) for a route without
+            allocation; absent with an allocation means `false`.
+        prioritas_rute:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: 1..=100; 1 is tried first under `urutan`. Default 1.
+          example: 1
+          maximum: 100
+          minimum: 1
+        sifat:
+          oneOf:
+          - $ref: '#/components/schemas/SifatAlokasi'
+          - type: 'null'
+        upstream_pool_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+    SatuanAmbang:
+      type: string
+      description: Unit of an alert threshold.
+      enum:
+      - rasio
+      - pesan
+      - hari
+      - admin
     SecretNilai:
       type: object
       description: '`putSecret` body; write-only value.'
@@ -3906,6 +6899,29 @@ components:
       enum:
       - reserved
       - shareable
+    SsoMandiriRequest:
+      type: object
+      description: |-
+        Body of `POST /auth/me/sso/tautkan` and `POST /auth/me/sso/lepas`: the password is typed again
+        in the same request.
+      required:
+      - password
+      properties:
+        password:
+          type: string
+      additionalProperties: false
+    SsoTautkanUrl:
+      type: object
+      description: '`POST /auth/me/sso/tautkan` response: where the page navigates to link the identity.'
+      required:
+      - url
+      properties:
+        url:
+          type: string
+          description: |-
+            The identity provider's authorization URL for a login in link mode, bound to the caller.
+            Single use; the state in it expires in 10 minutes. Navigate to it (`location.assign`).
+          example: https://sso.example.test/oauth2/auth?response_type=code&client_id=poolrouter-admin
     StatusKredensial:
       type: string
       description: Credential lifecycle state (contract EN-02/EN-03, schema `status`).
@@ -3913,6 +6929,42 @@ components:
       - aktif
       - kedaluwarsa
       - dicabut
+    StatusMfaPengguna:
+      type: string
+      description: '`PenggunaAdmin.mfa.status`: whether the account has TOTP.'
+      enum:
+      - tidak_ada
+      - tertunda
+      - aktif
+    StatusRestore:
+      type: string
+      description: |-
+        Status of a restore request (ADR-0006 section 8 item 3). `antre` until the restore worker takes it, `siap` while the
+        restored rows can be searched (14 days), `gagal` with a short `error_terakhir`, `kedaluwarsa` once the rows are gone.
+      enum:
+      - antre
+      - berjalan
+      - siap
+      - gagal
+      - kedaluwarsa
+    StrategiRute:
+      type: string
+      description: |-
+        How a downstream pool spreads requests over its routes (ADR-0014 D5):
+        `urutan` tries them by `prioritas_rute`, `round_robin` rotates, `berbobot`
+        draws by `bobot`. Spelling of `downstream_pool.strategi_rute`.
+      enum:
+      - urutan
+      - round_robin
+      - berbobot
+    SumberLog:
+      type: string
+      description: |-
+        Where a log row of `searchLogByNik` was read from: the online table, or the temporary copy a restore made from the
+        archive (`arsip_pulih`, BE-4). `searchLog` (operator) only ever answers `online`.
+      enum:
+      - online
+      - arsip
     TipeMetadata:
       type: string
       description: |-
@@ -3927,13 +6979,14 @@ components:
     TlsTrust:
       type: string
       description: |-
-        TLS trust for the provider host (ADR-0002 D5). The three modes are the ones
-        the configuration allows; disabling verification is deliberately not among
-        them, not even in dev.
+        TLS trust for the provider host (ADR-0002 D5, amended 2026-11-20). Four
+        modes. `tanpa_verifikasi` turns certificate verification off on purpose
+        (owner decision, private-network providers); the other three verify.
       enum:
       - system
       - ca_kustom
       - pin_spki
+      - tanpa_verifikasi
     UpstreamAktifTerakhir:
       type: object
       description: Last-active-upstream detail in a preview (section 3a.10).
@@ -3956,6 +7009,7 @@ components:
         current configuration.
       required:
       - upstream_pool_id
+      - nama
       - provider_id
       - kuota_harian
       - rate_limit_per_jam
@@ -4012,6 +7066,10 @@ components:
           example: 0.05
           maximum: 0.2
           minimum: 0.001
+        nama:
+          type: string
+          description: Account name (ADR-0014 D1); `upstream-<id>` until an admin sets one.
+          example: akun-google-maps-1
         porsi_sync:
           type: number
           format: double
@@ -4171,6 +7229,16 @@ components:
           example: 0.05
           maximum: 0.2
           minimum: 0.001
+        nama:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Account name, 1..=200 characters after trimming, unique. Optional: a create without it names the
+            pool `upstream-<id>`, and an update without it keeps the stored name.
+          example: akun-google-maps-1
+          maxLength: 200
+          minLength: 1
         porsi_sync:
           type: number
           format: double
@@ -4245,42 +7313,78 @@ components:
           maximum: 0.5
           minimum: 0
       additionalProperties: false
+    UpstreamPoolSecret:
+      type: object
+      description: 'One secret an upstream pool (account) overrides. Name and version only: the value is write-only.'
+      required:
+      - nama_secret
+      - secret_versi
+      - diubah_at
+      properties:
+        diubah_at:
+          type: string
+          format: date-time
+        nama_secret:
+          type: string
+          example: GOOGLE_MAPS_KEY
+        secret_versi:
+          type: integer
+          format: int64
+          minimum: 1
+    UpstreamPoolSecretDaftar:
+      type: object
+      description: |-
+        The overrides of one upstream pool, and the secret names its provider's active template references
+        (so a console can show which names an account may override).
+      required:
+      - ditimpa
+      - dirujuk_template
+      properties:
+        dirujuk_template:
+          type: array
+          items:
+            type: string
+          description: |-
+            `{{secret.<nama>}}` names in the `base_url` and `body_template` of the active provider configuration,
+            sorted.
+        ditimpa:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpstreamPoolSecret'
     ValidasiErrorAdmin:
       type: object
       description: |-
-        One failing field, admin. Field names are usually JSON pointers into the
-        request body; template errors carry `posisi`.
+        One failing field of an admin 422 `errors` array, same shape as the
+        downstream item: `loc` is the path in the request body (`["parameters", 0,
+        "rule", "pola"]`), `type` the English error type, `msg` an English sentence,
+        `ctx` safe values (`limit`, `line`, `column`, `name`).
       required:
-      - field
-      - kode
+      - loc
+      - type
+      - msg
       properties:
-        batas:
-          type: number
-          format: double
+        ctx:
+          type: object
           description: |-
-            Numeric rule parameter of the violated rule, if any. Optional: absent
-            when the rule has no numeric parameter (for example `wajib` or an
-            unknown rule). When present the value is always a number, never `null`.
-        field:
+            Safe values: `limit` (numeric bound of the violated rule), `line` and
+            `column` (template position), `name` (the parameter or secret a template
+            referenced that does not exist; an operator-typed name, never a value).
+          additionalProperties: {}
+          propertyNames:
+            type: string
+        loc:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocSegment'
+          description: Path of the failing member in the request body or query.
+        msg:
+          type: string
+          description: English sentence for a person; never the rejected value.
+        type:
           type: string
           description: |-
-            Name of the rejected field exactly as sent, or a JSON pointer for
-            admin request bodies and template errors (D6).
-        kode:
-          type: string
-        nama:
-          type:
-          - string
-          - 'null'
-          description: |-
-            Name of the parameter or secret the template referenced and that does
-            not exist (AC-13, U-46). Echoed so the UI can offer to create it; it is a
-            name the operator typed, never a value. Absent for every other error.
-        posisi:
-          oneOf:
-          - $ref: '#/components/schemas/Posisi'
-            description: Template position. Admin API and template errors only.
-          - type: 'null'
+            English error type, for example `missing`, `out_of_range`,
+            `already_exists`, `template_unbalanced`.
     WebhookConfig:
       type: object
       description: Webhook configuration view; the secret itself is never returned.
@@ -4301,8 +7405,10 @@ components:
     WebhookConfigPut:
       type: object
       description: |-
-        `putWebhookConfig` body (US-06). Domain must be allowlisted and https;
-        checked on save and on send.
+        `putWebhookConfig` body (US-06). The URL must use `http` or `https` (owner decision 2026-11-24; plain
+        http is a security relaxation: NIK travels without TLS). With `aktif: true` its host must also be
+        allowlisted (checked on save and on send); `aktif: false` skips the allowlist so a webhook can always
+        be turned off.
       required:
       - webhook_url
       - aktif
@@ -4355,13 +7461,20 @@ components:
         secret:
           type: string
           description: '`whsec_` + 32-byte base64 (Standard Webhooks).'
-          example: whsec_2fJ8N0qk0e6h7h0F1D2J3k4L5m6N7o8P9Q0r1S2t3U4v
+          example: whsec_<secret-contoh-bukan-nilai-nyata>
         secret_versi:
           type: integer
           format: int64
+    WithheldNameCount:
+      type: integer
+      format: int32
+      description: |-
+        Count of failing names that are withheld instead of echoed (D6). A count of
+        zero is never emitted: the field is absent when no name was withheld.
+      minimum: 1
   responses:
     Problem400Admin:
-      description: Body bukan JSON yang sah
+      description: Body bukan JSON yang sah, atau id pada path bukan UUID
       headers:
         Cache-Control:
           schema:
@@ -4372,13 +7485,13 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            validasi_gagal:
+            validation_error:
               summary: JSON tidak dapat diurai
               value:
-                kode: validasi_gagal
+                code: validation_error
+                detail: The request failed validation.
                 status: 400
-                title: Validasi gagal
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
+                title: Bad Request
     Problem401Admin:
       description: Tanpa sesi (401) atau kredensial login salah; penyebab tidak dibedakan (U-1)
       headers:
@@ -4391,22 +7504,22 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            kredensial_salah:
+            invalid_credentials:
               summary: Username atau password salah (tidak dibedakan)
               value:
-                kode: kredensial_salah
+                code: invalid_credentials
+                detail: The username or password is wrong.
                 status: 401
-                title: Kredensial salah
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#kredensial_salah
-            tidak_terautentikasi:
+                title: Unauthorized
+            unauthenticated:
               summary: Tanpa sesi atau sesi kedaluwarsa
               value:
-                kode: tidak_terautentikasi
+                code: unauthenticated
+                detail: Authentication failed or was not provided.
                 status: 401
-                title: Tidak terautentikasi
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_terautentikasi
+                title: Unauthorized
     Problem403Admin:
-      description: Peran di luar kolom (akses_ditolak), Origin tidak sah pada tulis (origin_tidak_valid), atau pencarian NIK di luar jalur auditor (pencarian_nik_dilarang)
+      description: Peran di luar kolom (forbidden), Origin tidak sah pada tulis (invalid_origin), atau pencarian NIK di luar jalur auditor (nik_search_forbidden), kata sandi atau kode MFA yang diketik ulang salah (reauthentication_failed), atau verifikasi MFA yang sudah lebih dari 15 menit untuk pengguna ber-TOTP (mfa_required), atau kata sandi sementara yang belum diganti (password_change_required)
       headers:
         Cache-Control:
           schema:
@@ -4417,27 +7530,48 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            akses_ditolak:
+            forbidden:
               summary: Peran tidak termasuk kolom Peran operasi
               value:
-                kode: akses_ditolak
+                code: forbidden
+                detail: The role of the current user does not allow this operation.
                 status: 403
-                title: Akses ditolak
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#akses_ditolak
-            origin_tidak_valid:
+                title: Forbidden
+            invalid_origin:
               summary: Tulis tanpa Origin yang sah
               value:
-                kode: origin_tidak_valid
+                code: invalid_origin
+                detail: The request origin is not allowed.
                 status: 403
-                title: Origin tidak valid
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#origin_tidak_valid
-            pencarian_nik_dilarang:
+                title: Forbidden
+            mfa_required:
+              summary: 'Pengguna ber-TOTP: operasi ini butuh kode yang diverifikasi dalam 15 menit terakhir; panggil verifikasiMfaSesi lalu ulangi'
+              value:
+                code: mfa_required
+                detail: This operation needs a recent TOTP verification.
+                status: 403
+                title: Forbidden
+            nik_search_forbidden:
               summary: Parameter memuat NIK atau potongannya
               value:
-                kode: pencarian_nik_dilarang
+                code: nik_search_forbidden
+                detail: NIK search parameters are not allowed on this operation.
                 status: 403
-                title: Pencarian NIK dilarang
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#pencarian_nik_dilarang
+                title: Forbidden
+            password_change_required:
+              summary: 'Akun masih memegang kata sandi sementara: semua operasi ditolak kecuali gantiPasswordMandiri (getMe, getSesi, perpanjangSesi, updatePreferensi, logout tetap jalan); panggil gantiPasswordMandiri'
+              value:
+                code: password_change_required
+                detail: The temporary password must be changed first.
+                status: 403
+                title: Forbidden
+            reauthentication_failed:
+              summary: Kata sandi atau kode yang diketik ulang pada panggilan MFA mandiri salah; tidak pernah 401 di dalam sesi
+              value:
+                code: reauthentication_failed
+                detail: The password or code used to re-authenticate is wrong.
+                status: 403
+                title: Forbidden
     Problem404Admin:
       description: Objek tidak ditemukan
       headers:
@@ -4450,15 +7584,15 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            tidak_ditemukan:
+            not_found:
               summary: Id atau kode transaksi tidak dikenal
               value:
-                kode: tidak_ditemukan
+                code: not_found
+                detail: The resource was not found.
                 status: 404
-                title: Tidak ditemukan
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_ditemukan
+                title: Not Found
     Problem409Admin:
-      description: Secret masih dipakai provider aktif (secret_dipakai), kredensial masih dipakai endpoint (kredensial_dicabut), atau batas dua kredensial aktif per client (batas_kredensial)
+      description: 'Secret masih dipakai provider aktif (secret_in_use), kredensial sudah dicabut sehingga tidak bisa dicabut atau diaktifkan lagi (credential_revoked), atau batas dua kredensial aktif per client (credential_limit_reached), panggilan MFA mandiri yang tidak cocok dengan keadaan MFA pengguna (mfa_state_conflict), atau panggilan SSO mandiri yang tidak cocok dengan keadaan SSO (sso_state_conflict; `detail` memuat salah satu dari sso_tidak_aktif, sudah_tertaut, tidak_tertaut, kata_sandi_dimatikan), atau operasi pengguna yang tidak cocok dengan keadaan pengguna sasaran (user_state_conflict; `detail` seperti pada contohnya), aksi admin pada akunnya sendiri (self_action_forbidden), atau perubahan yang meninggalkan sistem tanpa platform_admin aktif (last_admin); createArsipRestore dengan NIK: sebuah objek arsip dalam rentang memakai versi kunci HMAC NIK yang tidak dipegang server ini (hmac_key_unavailable); createArsipRestore: auditor sudah punya batas permintaan restore aktif (active_restore_limit_reached)'
       headers:
         Cache-Control:
           schema:
@@ -4469,28 +7603,103 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            batas_kredensial:
+            active_restore_limit_reached:
+              summary: 'createArsipRestore: auditor sudah punya batas permintaan restore aktif (antre, berjalan, siap); tunggu satu selesai atau kedaluwarsa'
+              value:
+                code: active_restore_limit_reached
+                detail: The auditor already has the maximum number of active restore requests.
+                status: 409
+                title: Conflict
+            credential_limit_reached:
               summary: Sudah ada dua kredensial aktif
               value:
-                kode: batas_kredensial
+                code: credential_limit_reached
+                detail: The client already has the maximum number of active credentials.
                 status: 409
-                title: Batas kredensial tercapai
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#batas_kredensial
-            kredensial_dicabut:
-              summary: 'Kredensial masih dipakai endpoint aktif; U-54b: aktifkan ulang selalu 409'
+                title: Conflict
+            credential_revoked:
+              summary: 'Kredensial sudah dicabut (terminal): cabut ulang atau aktifkan ulang selalu 409 (U-54b)'
               value:
-                kode: kredensial_dicabut
+                code: credential_revoked
+                detail: The credential is revoked or still in use.
                 status: 409
-                title: Kredensial masih dipakai
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#kredensial_dicabut
-            secret_dipakai:
+                title: Conflict
+            hmac_key_unavailable:
+              summary: 'createArsipRestore dengan NIK: ada objek arsip dalam rentang yang di-hash dengan versi kunci NIK yang tidak dipegang server ini'
+              value:
+                code: hmac_key_unavailable
+                detail: An archive object uses a NIK key version this server does not hold.
+                status: 409
+                title: Conflict
+            last_admin:
+              summary: Perubahan akan meninggalkan sistem tanpa platform_admin aktif
+              value:
+                code: last_admin
+                detail: The change would leave no active platform admin.
+                status: 409
+                title: Conflict
+            mfa_state_conflict:
+              summary: 'Panggilan MFA mandiri tidak cocok dengan keadaan: tidak ada pendaftaran tertunda, pendaftaran lebih dari 10 menit, MFA sudah aktif, atau belum aktif'
+              value:
+                code: mfa_state_conflict
+                detail: The call does not fit the current MFA state of the user.
+                status: 409
+                title: Conflict
+            secret_in_use:
               summary: Daftar provider aktif yang memakai secret ada di detail
               value:
-                detail: Masih dipakai 1 provider aktif.
-                kode: secret_dipakai
+                code: secret_in_use
+                detail: The secret is still in use.
                 status: 409
-                title: Secret masih dipakai
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#secret_dipakai
+                title: Conflict
+            self_action_forbidden:
+              summary: Admin tidak boleh menonaktifkan dirinya, mencabut platform_admin miliknya, atau mereset kata sandi, MFA, atau tautan SSO miliknya lewat jalur admin; pengaturan akun sendiri ada di /auth/me
+              value:
+                code: self_action_forbidden
+                detail: An admin may not do this to their own account.
+                status: 409
+                title: Conflict
+            sso_state_conflict:
+              summary: 'Panggilan SSO mandiri tidak cocok dengan keadaan: SSO tidak aktif, akun sudah tertaut, akun belum tertaut, atau melepas tautan akan mengunci pengguna karena login kata sandi dimatikan'
+              value:
+                code: sso_state_conflict
+                detail: The account is already linked to an SSO identity.
+                errors:
+                - loc: []
+                  msg: The account is already linked to an SSO identity.
+                  type: already_linked
+                status: 409
+                title: Conflict
+            user_state_conflict:
+              summary: 'Operasi pengguna tidak cocok dengan keadaan sasaran: sudah aktif atau nonaktif, peran sudah dipegang atau tidak dipegang, tidak ada MFA atau tautan SSO untuk dilepas, login kata sandi dimatikan untuk sasaran, atau kata sandi akun berubah saat diganti sendiri; `detail` memuat salah satu dari sudah_aktif, sudah_nonaktif, peran_sudah_ada, peran_tidak_ada, mfa_tidak_ada, sso_tidak_ada, kata_sandi_dimatikan, password_berubah'
+              value:
+                code: user_state_conflict
+                detail: The user already holds this role.
+                errors:
+                - loc: []
+                  msg: The user already holds this role.
+                  type: role_already_held
+                status: 409
+                title: Conflict
+    Problem415Admin:
+      description: Content-Type bukan application/json
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+          description: Selalu no-store (R-16)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemAdmin'
+          examples:
+            validation_error:
+              summary: Content-Type salah
+              value:
+                code: validation_error
+                detail: The request failed validation.
+                status: 415
+                title: Unsupported Media Type
     Problem422Admin:
       description: Validasi gagal; termasuk template tidak seimbang (dengan posisi), {{secret.X}} tidak ada (nama secret di errors), config_schema_version salah, webhook tidak https / di luar allowlist, metadata wajib hilang (M-R1), atau ekspor di atas 10.000 baris
       headers:
@@ -4503,50 +7712,54 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            ekspor_terlalu_besar:
+            export_too_large:
               summary: Lebih dari 10.000 baris; tanpa berkas, baris audit ditolak (R-18)
               value:
-                kode: ekspor_terlalu_besar
+                code: export_too_large
+                detail: The export exceeds the row limit.
                 status: 422
-                title: Ekspor terlalu besar
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#ekspor_terlalu_besar
-            metadata_wajib_hilang:
+                title: Unprocessable Entity
+            required_metadata_missing:
               summary: Endpoint Dukcapil tanpa status_penerima_manfaat (M-R1)
               value:
+                code: required_metadata_missing
+                detail: The request has 1 validation error.
                 errors:
-                - field: /metadata_fields
-                  kode: wajib_hilang
-                kode: metadata_wajib_hilang
+                - loc:
+                  - metadata_fields
+                  msg: metadata_fields is not valid
+                  type: value_error
                 status: 422
-                title: Metadata wajib hilang
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#metadata_wajib_hilang
-            validasi_gagal:
+                title: Unprocessable Entity
+            validation_error:
               summary: Template body tidak seimbang; posisi menunjuk baris/kolom (U-9)
               value:
+                code: validation_error
+                detail: The request has 1 validation error.
                 errors:
-                - field: /body_template
-                  kode: template_tidak_seimbang
-                  posisi:
-                    baris: 2
-                    kolom: 18
-                kode: validasi_gagal
+                - ctx:
+                    column: 18
+                    line: 2
+                  loc:
+                  - body_template
+                  msg: body_template is not valid
+                  type: template_unbalanced
                 status: 422
-                title: Validasi gagal
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
-            webhook_domain_tidak_diizinkan:
+                title: Unprocessable Entity
+            webhook_domain_not_allowed:
               summary: Domain di luar allowlist
               value:
-                kode: webhook_domain_tidak_diizinkan
+                code: webhook_domain_not_allowed
+                detail: The webhook domain is not in the allowlist.
                 status: 422
-                title: Domain webhook tidak diizinkan
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#webhook_domain_tidak_diizinkan
-            webhook_tidak_https:
-              summary: URL webhook bukan https
+                title: Unprocessable Entity
+            webhook_not_https:
+              summary: Skema URL webhook bukan http/https
               value:
-                kode: webhook_tidak_https
+                code: webhook_not_https
+                detail: The webhook URL must use http or https.
                 status: 422
-                title: Webhook bukan https
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#webhook_tidak_https
+                title: Unprocessable Entity
     Problem429Admin:
       description: Limiter login aktif
       headers:
@@ -4563,13 +7776,36 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemAdmin'
           examples:
-            login_dibatasi:
+            login_rate_limited:
               summary: 5 kali gagal dalam 15 menit
               value:
-                kode: login_dibatasi
+                code: login_rate_limited
+                detail: Too many login attempts; retry after the interval in the Retry-After header.
                 status: 429
-                title: Login dibatasi
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#login_dibatasi
+                title: Too Many Requests
+    Problem503Admin:
+      description: 'Layanan yang dibutuhkan tidak tersedia (service_unavailable); untuk getDashboard: Prometheus tidak dikonfigurasi, tidak terjangkau, atau melewati batas 2 detik, atau database gagal dibaca. Tidak pernah angka nol sebagai pengganti. Untuk listAlertThresholds dan updateAlertThreshold: database gagal dibaca atau ditulis (pada updateAlertThreshold perubahan dan baris audit dibatalkan bersama)'
+      headers:
+        Cache-Control:
+          schema:
+            type: string
+          description: Selalu no-store (R-16)
+        Retry-After:
+          schema:
+            type: string
+          description: Detik hingga coba lagi
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemAdmin'
+          examples:
+            service_unavailable:
+              summary: Prometheus tidak tersedia
+              value:
+                code: service_unavailable
+                detail: The service is temporarily unavailable; retry after the interval in the Retry-After header.
+                status: 503
+                title: Service Unavailable
   securitySchemes:
     sessionCookie:
       type: apiKey

@@ -1,4 +1,4 @@
-/* Token dasar (typescale, shape, elevation, state, motion). UI v3 (ARC-366, spec ui-v3-figma §3): Hanken Grotesk untuk brand, Inter untuk plain; display sengaja tidak ada. */
+/* Token dasar (typescale, shape, elevation, state, motion) menurut DESIGN.md: Hanken Grotesk untuk judul dan label, Inter untuk teks dan data; skala radius 6 / 8 / 12 / full; satu cincin fokus 2 px; gerak hanya transform dan opacity dengan satu kurva ease-out. */
 :root {
   --md-ref-typeface-brand: 'Hanken Grotesk Variable', system-ui, sans-serif;
   --md-ref-typeface-plain: 'Inter Variable', system-ui, sans-serif;
@@ -8,10 +8,10 @@
   --md-sys-typescale-headline-large-line-height: 32px;
   --md-sys-typescale-headline-large-weight: 600;
   --md-sys-typescale-headline-large-tracking: 0px;
-  --md-sys-typescale-headline-medium-font: var(--md-ref-typeface-plain);
-  --md-sys-typescale-headline-medium-size: 28px;
-  --md-sys-typescale-headline-medium-line-height: 34px;
-  --md-sys-typescale-headline-medium-weight: 700;
+  --md-sys-typescale-headline-medium-font: var(--md-ref-typeface-brand);
+  --md-sys-typescale-headline-medium-size: 25px;
+  --md-sys-typescale-headline-medium-line-height: 32px;
+  --md-sys-typescale-headline-medium-weight: 600;
   --md-sys-typescale-headline-medium-tracking: 0px;
   --md-sys-typescale-headline-small-font: var(--md-ref-typeface-brand);
   --md-sys-typescale-headline-small-size: 20px;
@@ -67,8 +67,8 @@
   --md-sys-shape-corner-extra-small: 6px;
   --md-sys-shape-corner-small: 8px;
   --md-sys-shape-corner-medium: 12px;
-  --md-sys-shape-corner-large: 16px;
-  --md-sys-shape-corner-extra-large: 20px;
+  --md-sys-shape-corner-large: 12px;
+  --md-sys-shape-corner-extra-large: 12px;
   --md-sys-shape-corner-full: 9999px;
   --md-sys-elevation-level0: 0dp;
   --md-sys-elevation-level1: 0px 1px 2px 0px rgba(16, 24, 40, 0.05);
@@ -80,14 +80,16 @@
   --md-sys-state-focus-state-layer-opacity: 0.1;
   --md-sys-state-pressed-state-layer-opacity: 0.1;
   --md-sys-state-dragged-state-layer-opacity: 0.16;
-  --md-sys-state-focus-indicator-thickness: 3px;
+  --md-sys-state-focus-indicator-thickness: 2px;
   --md-sys-state-focus-indicator-outer-offset: 2px;
-  --md-sys-motion-duration-short2: 100ms;
+  /* fast 120 ms (tekan), base 200 ms (dialog, menu), slow 280 ms (batas atas), exit 150 ms (semua keluar). */
+  --md-sys-motion-duration-short2: 120ms;
   --md-sys-motion-duration-short4: 200ms;
-  --md-sys-motion-duration-medium2: 300ms;
-  --md-sys-motion-duration-medium4: 400ms;
-  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
-  --md-sys-motion-easing-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --md-sys-motion-duration-medium2: 280ms;
+  --md-sys-motion-duration-medium4: 280ms;
+  --md-sys-motion-duration-exit: 150ms;
+  --md-sys-motion-easing-standard: cubic-bezier(0.23, 1, 0.32, 1);
+  --md-sys-motion-easing-emphasized: cubic-bezier(0.23, 1, 0.32, 1);
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -95,5 +97,6 @@
     --md-sys-motion-duration-short4: 0ms;
     --md-sys-motion-duration-medium2: 0ms;
     --md-sys-motion-duration-medium4: 0ms;
+    --md-sys-motion-duration-exit: 0ms;
   }
 }

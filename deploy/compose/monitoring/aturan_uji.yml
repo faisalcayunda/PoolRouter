@@ -1,0 +1,566 @@
+# Uji aturan alert (`promtool test rules`): setiap alert punya satu kasus menyala dan satu kasus diam,
+# ditambah dua kasus ambang yang tidak boleh membuat aturan buta. Dijalankan lewat uji-aturan.sh.
+rule_files:
+  - aturan.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- DLQ: ambang 0, menyala saat pesan > 0 selama 5 menit.
+  - name: dlq berisi menyala sesudah 5 menit
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_dlq_pesan{instance="controller-1"}'
+        values: '0 0 3 3 3 3 3 3 3 3'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x9'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "DLQ PoolRouter berisi 3 pesan"
+              runbook: "docs/runbook/dlq.md"
+  - name: dlq kosong diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_dlq_pesan{instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x9'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts: []
+  - name: ambang dlq dinaikkan admin membuat 3 pesan diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_dlq_pesan{instance="controller-1"}'
+        values: '3+0x9'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: '5+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x9'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts: []
+
+  # --- Kuota: 0,80 peringatan dan 0,95 kritis. Pool A 85% (peringatan saja), pool B 96% (kritis saja),
+  # pool C 50% (diam). Ambang dibaca dari gauge, jadi satu kasus mengubah ambang tanpa mengubah aturan.
+  - name: kuota peringatan dan kritis per upstream pool
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_kuota_terpakai{upstream_pool_id="pool-a",instance="webserver-1"}'
+        values: '85+0x20'
+      - series: 'poolrouter_kuota_efektif{upstream_pool_id="pool-a",instance="webserver-1"}'
+        values: '100+0x20'
+      - series: 'poolrouter_kuota_terpakai{upstream_pool_id="pool-b",instance="webserver-1"}'
+        values: '96+0x20'
+      - series: 'poolrouter_kuota_efektif{upstream_pool_id="pool-b",instance="webserver-1"}'
+        values: '100+0x20'
+      - series: 'poolrouter_kuota_terpakai{upstream_pool_id="pool-c",instance="webserver-1"}'
+        values: '50+0x20'
+      - series: 'poolrouter_kuota_efektif{upstream_pool_id="pool-c",instance="webserver-1"}'
+        values: '100+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_peringatan",instance="controller-1"}'
+        values: '0.8+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_kritis",instance="controller-1"}'
+        values: '0.95+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterKuotaPeringatan
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              upstream_pool_id: pool-a
+            exp_annotations:
+              summary: "Kuota upstream pool pool-a terpakai 85%"
+      - eval_time: 15m
+        alertname: PoolRouterKuotaKritis
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              upstream_pool_id: pool-b
+            exp_annotations:
+              summary: "Kuota upstream pool pool-b terpakai 96%"
+  - name: ambang kuota yang diturunkan admin menyalakan pool yang tadinya diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_kuota_terpakai{upstream_pool_id="pool-c",instance="webserver-1"}'
+        values: '50+0x20'
+      - series: 'poolrouter_kuota_efektif{upstream_pool_id="pool-c",instance="webserver-1"}'
+        values: '100+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_peringatan",instance="controller-1"}'
+        values: '0.5+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_kritis",instance="controller-1"}'
+        values: '0.95+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterKuotaPeringatan
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              upstream_pool_id: pool-c
+            exp_annotations:
+              summary: "Kuota upstream pool pool-c terpakai 50%"
+  - name: kuota tanpa gauge ambang diam, tidak error
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_kuota_terpakai{upstream_pool_id="pool-b",instance="webserver-1"}'
+        values: '99+0x20'
+      - series: 'poolrouter_kuota_efektif{upstream_pool_id="pool-b",instance="webserver-1"}'
+        values: '100+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterKuotaKritis
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PoolRouterKuotaPeringatan
+        exp_alerts: []
+
+  # --- Kredensial: ambang 30 hari. Client A 12 hari (menyala), client B 90 hari (diam),
+  # client C NaN (tanpa kredensial berkedaluwarsa; diam).
+  - name: kredensial hampir kedaluwarsa per client
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_kredensial_sisa_hari{client_id="klien-a",instance="controller-1"}'
+        values: '12+0x130'
+      - series: 'poolrouter_kredensial_sisa_hari{client_id="klien-b",instance="controller-1"}'
+        values: '90+0x130'
+      - series: 'poolrouter_kredensial_sisa_hari{client_id="klien-c",instance="controller-1"}'
+        values: 'NaN+0x130'
+      - series: 'poolrouter_ambang_alert{nama="kredensial_sisa_hari",instance="controller-1"}'
+        values: '30+0x130'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x130'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: PoolRouterKredensialHampirKedaluwarsa
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              client_id: klien-a
+            exp_annotations:
+              summary: "Kredensial client klien-a kedaluwarsa dalam 12 hari"
+
+  # --- Admin ber-MFA: minimum 2. Satu admin menyala (critical), dua diam.
+  - name: admin mfa di bawah minimum menyala
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_mfa_aktif{instance="controller-1"}'
+        values: '1+0x20'
+      - series: 'poolrouter_ambang_alert{nama="admin_mfa_aktif_min",instance="controller-1"}'
+        values: '2+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PoolRouterAdminMfaKurang
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: PoolRouterAdminMfaKurang
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Platform admin ber-MFA tinggal 1, di bawah minimum"
+  - name: admin mfa sama dengan minimum diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_mfa_aktif{instance="controller-1"}'
+        values: '2+0x20'
+      - series: 'poolrouter_ambang_alert{nama="admin_mfa_aktif_min",instance="controller-1"}'
+        values: '2+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAdminMfaKurang
+        exp_alerts: []
+
+  # --- Hibah auditor tanpa berlaku_sampai (poc): menyala bila > 0, diam bila 0 atau NaN (di luar poc), dan hanya dari leader.
+  - name: hibah auditor tanpa batas menyala
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_auditor_tanpa_batas{instance="controller-1"}'
+        values: '0 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PoolRouterAuditorTanpaBatas
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: PoolRouterAuditorTanpaBatas
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "2 hibah auditor aktif tanpa berlaku_sampai (wajib di lingkungan poc)"
+              runbook: "docs/runbook/arsip-log.md"
+  - name: hibah auditor semuanya berbatas atau di luar poc diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_auditor_tanpa_batas{instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_admin_auditor_tanpa_batas{instance="controller-2"}'
+        values: 'NaN+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAuditorTanpaBatas
+        exp_alerts: []
+  - name: hibah auditor, angka basi dari leader lama tidak menyalakan alert
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_auditor_tanpa_batas{instance="controller-1"}'
+        values: '5+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_admin_auditor_tanpa_batas{instance="controller-2"}'
+        values: '0+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAuditorTanpaBatas
+        exp_alerts: []
+
+  # --- Arsip log: satuan jatuh tempo yang belum selesai lebih dari 2 hari, selama sejam.
+  - name: arsip tertinggal tiga hari menyala sesudah satu jam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_arsip_tertunda_hari{instance="controller-1"}'
+        values: '3+0x80'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x80'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PoolRouterArsipTertunda
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PoolRouterArsipTertunda
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Arsip log tertinggal 3 hari: satuan jatuh tempo tertua belum selesai"
+              runbook: "docs/runbook/arsip-log.md"
+  - name: arsip yang baru jatuh tempo atau sudah mengejar diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_arsip_tertunda_hari{instance="controller-1"}'
+        values: '1+0x30 0+0x50'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x80'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: PoolRouterArsipTertunda
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PoolRouterArsipTertunda
+        exp_alerts: []
+  - name: arsip, angka basi di leader lama tidak menyalakan alert dan NaN diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_arsip_tertunda_hari{instance="controller-1"}'
+        values: '9+0x80'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x80'
+      - series: 'poolrouter_arsip_tertunda_hari{instance="controller-2"}'
+        values: 'NaN+0x80'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x80'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: PoolRouterArsipTertunda
+        exp_alerts: []
+
+  # --- Gauge ambang hilang: aturan ambang diam, tetapi alert meta menyala.
+  - name: gauge ambang hilang menyalakan alert meta
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_dlq_pesan{instance="controller-1"}'
+        values: '9+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAmbangTidakDiekspor
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Tidak ada controller leader yang mengekspor poolrouter_ambang_alert: aturan ambang tidak bisa menyala"
+      - eval_time: 15m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts: []
+  - name: gauge ambang ada, alert meta diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAmbangTidakDiekspor
+        exp_alerts: []
+
+  # --- Failover controller (ADR-0001 5a.9: satu leader aktif). Leader lama (controller-1) kehilangan lock
+  # tetapi tetap mengekspor nilai terakhirnya; ia melaporkan poolrouter_controller_leader 0. Hanya seri dari
+  # instance yang melaporkan leader 1 yang dihitung. Tanpa join itu, max() dan min() memihak nilai basi.
+  - name: failover, ambang dlq basi di leader lama tidak membuat 3 pesan diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_dlq_pesan{instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: '10+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_dlq_pesan{instance="controller-2"}'
+        values: '3+0x9'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-2"}'
+        values: '0+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x9'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "DLQ PoolRouter berisi 3 pesan"
+              runbook: "docs/runbook/dlq.md"
+  - name: failover, DLQ basi di leader lama tidak menyalakan alert di leader baru yang kosong
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_dlq_pesan{instance="controller-1"}'
+        values: '7+0x9'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x9'
+      - series: 'poolrouter_dlq_pesan{instance="controller-2"}'
+        values: '0+0x9'
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-2"}'
+        values: '0+0x9'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x9'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PoolRouterDlqBerisi
+        exp_alerts: []
+  - name: failover, ambang kuota kritis basi di leader lama tidak membuat pool 92% diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_kuota_terpakai{upstream_pool_id="pool-a",instance="webserver-1"}'
+        values: '92+0x20'
+      - series: 'poolrouter_kuota_efektif{upstream_pool_id="pool-a",instance="webserver-1"}'
+        values: '100+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_peringatan",instance="controller-1"}'
+        values: '0.8+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_kritis",instance="controller-1"}'
+        values: '1+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_peringatan",instance="controller-2"}'
+        values: '0.8+0x20'
+      - series: 'poolrouter_ambang_alert{nama="kuota_kritis",instance="controller-2"}'
+        values: '0.9+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterKuotaKritis
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              upstream_pool_id: pool-a
+            exp_annotations:
+              summary: "Kuota upstream pool pool-a terpakai 92%"
+  - name: failover, jumlah admin ber-MFA basi di leader lama tidak mengunci alert kritis
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_mfa_aktif{instance="controller-1"}'
+        values: '1+0x20'
+      - series: 'poolrouter_ambang_alert{nama="admin_mfa_aktif_min",instance="controller-1"}'
+        values: '2+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_admin_mfa_aktif{instance="controller-2"}'
+        values: '3+0x20'
+      - series: 'poolrouter_ambang_alert{nama="admin_mfa_aktif_min",instance="controller-2"}'
+        values: '2+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAdminMfaKurang
+        exp_alerts: []
+  - name: failover, jumlah admin ber-MFA rendah di leader baru tetap menyalakan alert
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_admin_mfa_aktif{instance="controller-1"}'
+        values: '3+0x20'
+      - series: 'poolrouter_ambang_alert{nama="admin_mfa_aktif_min",instance="controller-1"}'
+        values: '2+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_admin_mfa_aktif{instance="controller-2"}'
+        values: '1+0x20'
+      - series: 'poolrouter_ambang_alert{nama="admin_mfa_aktif_min",instance="controller-2"}'
+        values: '2+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAdminMfaKurang
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Platform admin ber-MFA tinggal 1, di bawah minimum"
+  - name: tanpa leader yang melapor, alert meta menyala walau gauge basi masih ada
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-1"}'
+        values: 'NaN+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAmbangTidakDiekspor
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Tidak ada controller leader yang mengekspor poolrouter_ambang_alert: aturan ambang tidak bisa menyala"
+
+  - name: leader baru yang siklus metriknya gagal (ambang NaN) tetap menyalakan alert meta
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_ambang_alert{nama="dlq_pesan",instance="controller-2"}'
+        values: 'NaN+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterAmbangTidakDiekspor
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Tidak ada controller leader yang mengekspor poolrouter_ambang_alert: aturan ambang tidak bisa menyala"
+
+  # --- Kueri dasbor (backend/crates/webserver/src/admin/dasbor.rs, Q_ANTREAN_KEDALAMAN): ekspresi yang sama
+  # persis, supaya join leader ikut dieksekusi. Kedalaman 9 di leader lama tidak boleh tampil sebagai angka kini.
+  - name: dasbor, kedalaman antrean hanya dari leader
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_antrean_kedalaman{upstream_pool_id="pool-a",status="queued",instance="controller-1"}'
+        values: '9+0x5'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x5'
+      - series: 'poolrouter_antrean_kedalaman{upstream_pool_id="pool-a",status="queued",instance="controller-2"}'
+        values: '2+0x5'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x5'
+    promql_expr_test:
+      - expr: 'max by (upstream_pool_id, status) (poolrouter_antrean_kedalaman * on(instance) group_left() (poolrouter_controller_leader == 1))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{upstream_pool_id="pool-a", status="queued"}'
+            value: 2
+
+  # --- Semua akun downstream pool tidak tersedia (ADR-0014 D10): menyala sesudah 5 menit di 0, diam di 1, di NaN, dan di
+  # angka basi dari leader lama. Pool dp-a bernilai 0, pool dp-b bernilai 1.
+  - name: semua akun terbuka menyala sesudah 5 menit, hanya untuk pool yang bernilai 0
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_rute_akun_tersedia{downstream_pool_id="dp-a",instance="controller-1"}'
+        values: '0+0x20'
+      - series: 'poolrouter_rute_akun_tersedia{downstream_pool_id="dp-b",instance="controller-1"}'
+        values: '1+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+    alert_rule_test:
+      # Nilai 0 sejak menit 0 dan `for: 5m`: belum menyala di menit 4, menyala di menit 6.
+      - eval_time: 4m
+        alertname: PoolRouterSemuaAkunTerbuka
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PoolRouterSemuaAkunTerbuka
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              downstream_pool_id: dp-a
+            exp_annotations:
+              summary: "Semua akun downstream pool dp-a sedang istirahat atau breaker-nya terbuka"
+              runbook: "docs/runbook/pemantauan.md#poolroutersemuaakunterbuka"
+  - name: satu akun pulih sebelum lima menit membatalkan alert semua akun terbuka
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_rute_akun_tersedia{downstream_pool_id="dp-a",instance="controller-1"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x14'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PoolRouterSemuaAkunTerbuka
+        exp_alerts: []
+  - name: pool tanpa rute aktif atau Redis tak terbaca (NaN) dan angka basi leader lama diam
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_rute_akun_tersedia{downstream_pool_id="dp-a",instance="controller-1"}'
+        values: 'NaN+0x20'
+      - series: 'poolrouter_rute_akun_tersedia{downstream_pool_id="dp-b",instance="controller-2"}'
+        values: '0+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '1+0x20'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PoolRouterSemuaAkunTerbuka
+        exp_alerts: []
+
+  # --- Kueri dasbor Q_AKUN_KEADAAN (dasbor.rs): ekspresi yang sama persis. Keadaan istirahat di leader lama tidak tampil.
+  - name: dasbor, keadaan akun hanya dari leader
+    interval: 1m
+    input_series:
+      - series: 'poolrouter_akun_keadaan{upstream_pool_id="pool-a",keadaan="terbuka",instance="controller-1"}'
+        values: '1+0x5'
+      - series: 'poolrouter_controller_leader{instance="controller-1"}'
+        values: '0+0x5'
+      - series: 'poolrouter_akun_keadaan{upstream_pool_id="pool-a",keadaan="istirahat",instance="controller-2"}'
+        values: '1+0x5'
+      - series: 'poolrouter_akun_keadaan{upstream_pool_id="pool-a",keadaan="terbuka",instance="controller-2"}'
+        values: '0+0x5'
+      - series: 'poolrouter_controller_leader{instance="controller-2"}'
+        values: '1+0x5'
+    promql_expr_test:
+      - expr: 'max by (upstream_pool_id, keadaan) (poolrouter_akun_keadaan * on(instance) group_left() (poolrouter_controller_leader == 1))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{upstream_pool_id="pool-a", keadaan="istirahat"}'
+            value: 1
+          - labels: '{upstream_pool_id="pool-a", keadaan="terbuka"}'
+            value: 0

@@ -2,9 +2,9 @@
 # Uji integrasi Rust terhadap PostgreSQL sungguhan (SHAA-196). Dipanggil oleh `make uji-pg`.
 #
 # PostgreSQL jalan sebagai container sekali pakai berlabel arctiva.issue=<ARC_ISSUE>, skema dari
-# migrasi, peran dari bootstrap. Port dipublikasikan ke 127.0.0.1 supaya container toolchain cargo
-# (jaringan host) menjangkaunya. Uji berjalan sebagai `pr_admin_api`, bukan superuser, jadi
-# grant yang dipakai kode sungguhan ikut teruji. Password acak hanya hidup di container dan proses ini.
+# migrasi, satu akun login pemilik database (bukan superuser). Port dipublikasikan ke 127.0.0.1 supaya container toolchain cargo
+# (jaringan host) menjangkaunya. Uji berjalan sebagai akun itu, seperti di deployment. Password acak hanya hidup di
+# container dan proses ini.
 #
 #   sh db/test/uji-pg.sh <target-make-yang-menjalankan-cargo>
 set -eu
@@ -59,27 +59,21 @@ done
 
 psql_su() { $ENGINE exec -i "$NAME" psql -U postgres -h 127.0.0.1 --no-psqlrc -q -v ON_ERROR_STOP=1 "$@"; }
 
-$ENGINE exec "$NAME" sh -c '
-  umask 077; mkdir -p /tmp/sec
-  for r in poolrouter_owner pr_api pr_admin_api pr_controller pr_worker pr_webhook pr_job_balikan pr_job_arsip pr_restore pr_blend; do
-    od -An -N18 -tx1 /dev/urandom | tr -d " \n" > /tmp/sec/$r
-  done'
-$ENGINE exec "$NAME" mkdir -p /tmp/db
-$ENGINE cp "$db_dir/bootstrap.sql" "$NAME:/tmp/db/bootstrap.sql"
-$ENGINE cp "$db_dir/bootstrap.sh" "$NAME:/tmp/db/bootstrap.sh"
-psql_su -d postgres -c 'CREATE DATABASE poolrouter_test'
-$ENGINE exec -e POOLROUTER_SECRETS_DIR=/tmp/sec -e PGUSER=postgres -e PGHOST=127.0.0.1 -e PGPASSWORD="$SU_PW" \
-  "$NAME" sh /tmp/db/bootstrap.sh poolrouter_test
-# Migrasi diterapkan berurutan sebagai poolrouter_owner. Berkas berbaris pertama `-- no-transaction`
+# One non-superuser account owns the database and is the only login the migrations and every test use, as in
+# deployment (ADR-0001 section 7.2, amendment of 2026-11-19). The superuser exists only to create it.
+APP_PW=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
+psql_su -d postgres -c "CREATE ROLE poolrouter LOGIN PASSWORD '$APP_PW'" -c 'CREATE DATABASE poolrouter_test OWNER poolrouter'
+psql_app() { $ENGINE exec -i -e PGPASSWORD="$APP_PW" "$NAME" psql -U poolrouter -h 127.0.0.1 --no-psqlrc -q -v ON_ERROR_STOP=1 "$@"; }
+# Migrasi diterapkan berurutan sebagai akun itu. Berkas berbaris pertama `-- no-transaction`
 # (CREATE INDEX CONCURRENTLY, ARC-199) diterapkan sendiri di luar `psql -1`; berkas lain dikumpulkan
 # menjadi satu transaksi per rangkaian.
-terapkan_tx() { db=$1; shift; { echo "SET ROLE poolrouter_owner;"; for m; do echo "-- $(basename "$m")"; cat "$m"; echo; done; } | psql_su -d "$db" -1; }
+terapkan_tx() { db=$1; shift; { for m; do echo "-- $(basename "$m")"; cat "$m"; echo; done; } | psql_app -d "$db" -1; }
 terapkan_migrasi() {
   set --
   for f in "$mig_dir"/*.sql; do
     if head -n 1 "$f" | grep -qx -- '-- no-transaction'; then
       [ $# -eq 0 ] || { terapkan_tx poolrouter_test "$@"; set --; }
-      { echo "SET ROLE poolrouter_owner;"; cat "$f"; } | psql_su -d poolrouter_test
+      psql_app -d poolrouter_test < "$f"
     else
       set -- "$@" "$f"
     fi
@@ -88,26 +82,15 @@ terapkan_migrasi() {
 }
 terapkan_migrasi
 
-PW=$($ENGINE exec "$NAME" cat /tmp/sec/pr_admin_api)
-export POOLROUTER_TEST_DATABASE_URL="postgres://pr_admin_api:$PW@127.0.0.1:$PORT/poolrouter_test"
-API_PW=$($ENGINE exec "$NAME" cat /tmp/sec/pr_api)
-export POOLROUTER_TEST_DATABASE_URL_API="postgres://pr_api:$API_PW@127.0.0.1:$PORT/poolrouter_test"
+# Every POOLROUTER_TEST_DATABASE_URL_* variable names a test lane, not a role: all of them are the one account now.
+export POOLROUTER_TEST_DATABASE_URL="postgres://poolrouter:$APP_PW@127.0.0.1:$PORT/poolrouter_test"
+for lane in API OWNER CONTROLLER WEBHOOK WORKER JOB_BALIKAN JOB_ARSIP RESTORE; do
+  export "POOLROUTER_TEST_DATABASE_URL_$lane=$POOLROUTER_TEST_DATABASE_URL"
+done
 export POOLROUTER_TEST_REDIS="redis://127.0.0.1:$RPORT"
+# Fixtures that need more than the account may do (session_replication_role, ALTER TABLE ... DISABLE TRIGGER on a table the
+# account owns needs none of it) still use the superuser.
 export POOLROUTER_TEST_DATABASE_URL_SU="postgres://postgres:$SU_PW@127.0.0.1:$PORT/poolrouter_test"
-# The controller tests run as the role the controller itself uses (ARC-69): the
-# snapshot and rebuild must work under pr_controller's column grants, not the
-# stricter pr_admin_api ones, and not as superuser.
-PW_C=$($ENGINE exec "$NAME" cat /tmp/sec/pr_controller)
-export POOLROUTER_TEST_DATABASE_URL_CONTROLLER="postgres://pr_controller:$PW_C@127.0.0.1:$PORT/poolrouter_test"
-# AC-73: webhook job runs as pr_webhook, which needs its own pool and role grants.
-PW_W=$($ENGINE exec "$NAME" cat /tmp/sec/pr_webhook)
-export POOLROUTER_TEST_DATABASE_URL_WEBHOOK="postgres://pr_webhook:$PW_W@127.0.0.1:$PORT/poolrouter_test"
-# ARC-71: handler worker berjalan sebagai pr_worker, role produksinya, supaya grant kolom ikut teruji.
-PW_K=$($ENGINE exec "$NAME" cat /tmp/sec/pr_worker)
-export POOLROUTER_TEST_DATABASE_URL_WORKER="postgres://pr_worker:$PW_K@127.0.0.1:$PORT/poolrouter_test"
-# ARC-211: penyusun data balikan berjalan sebagai pr_job_balikan, role handler batch di produksi.
-PW_B=$($ENGINE exec "$NAME" cat /tmp/sec/pr_job_balikan)
-export POOLROUTER_TEST_DATABASE_URL_JOB_BALIKAN="postgres://pr_job_balikan:$PW_B@127.0.0.1:$PORT/poolrouter_test"
-echo "uji-pg: PostgreSQL 127.0.0.1:$PORT sebagai pr_admin_api (pr_webhook untuk uji ARC-73, pr_worker untuk ARC-71, pr_job_balikan untuk ARC-211)"
+echo "uji-pg: PostgreSQL 127.0.0.1:$PORT sebagai poolrouter (satu akun, bukan superuser)"
 $MAKE_CMD
 echo "uji-pg: lulus"

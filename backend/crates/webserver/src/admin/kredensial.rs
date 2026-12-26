@@ -98,16 +98,27 @@ pub(super) async fn create_credential(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(client_id): Path<Uuid>,
-    axum::Json(body): axum::Json<CredentialCreate>,
+    body: super::gerbang::JsonGerbang<CredentialCreate>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN, "createCredential").await?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     pastikan_milik(&peminta, client_id)?;
+    let body = body.ambil()?;
     ada_client(&s, client_id).await?;
 
     let sekarang = (s.jam)();
     let kedaluwarsa_at = body
         .kedaluwarsa_at
         .unwrap_or(sekarang + Duration::days(KEDALUWARSA_MAKS_HARI));
+    // A credential that is already expired is useless and only fills one of the
+    // two active slots (batas_kredensial), so it is refused up front.
+    if kedaluwarsa_at <= sekarang {
+        return Err(galat_validasi(vec![FieldError {
+            field: "kedaluwarsa_at",
+            kode: "rentang",
+            batas: None,
+        }]));
+    }
     if kedaluwarsa_at > sekarang + Duration::days(KEDALUWARSA_MAKS_HARI) {
         return Err(galat_validasi(vec![FieldError {
             field: "kedaluwarsa_at",
@@ -212,6 +223,7 @@ pub(super) async fn pratinjau_cabut_credential(
         axum::Json(PratinjauK20 {
             akan_cancelled: i64::from(hasil.akan_cancelled),
             akan_failed: i64::from(hasil.akan_failed),
+            akan_dipindah: None,
             dihitung_pada: hasil.dihitung_at,
             upstream_aktif_terakhir_untuk: None,
             dipakai_oleh_downstream_pool_count: None,
@@ -228,11 +240,12 @@ pub(super) async fn cabut_credential(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<Uuid>,
-    axum::Json(body): axum::Json<AlasanK20>,
+    body: super::gerbang::JsonGerbang<AlasanK20>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN, "cabutCredential").await?;
     let baris = ada_kredensial(&s, id).await?;
     pastikan_milik(&peminta, baris.client_id)?;
+    let body = body.ambil()?;
 
     s.k20
         .nonaktifkan(
@@ -258,7 +271,7 @@ pub(super) async fn aktifkan_credential(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<Uuid>,
 ) -> Result<Response, Galat> {
-    let _peminta = masuk(
+    let peminta = masuk(
         &s,
         &method,
         &headers,
@@ -267,6 +280,7 @@ pub(super) async fn aktifkan_credential(
         "aktifkanCredential",
     )
     .await?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     // `fn_aktifkan_entitas` has no credential path other than raising
     // `kredensial_dicabut_terminal` (U-54b); the outcome is known up front, so
     // reject here without running the transactional SQL (and its audit row).
@@ -326,11 +340,18 @@ fn satu_credential(baris: BarisKredensialMilik) -> Credential {
     }
 }
 
-/// `fn_nonaktifkan_entitas`/`fn_pratinjau_nonaktif` only ever raise
-/// `check_violation` (23514, the alasan-empty guard — unreachable, the body is
-/// already validated) or `insufficient_privilege` (42501 — also unreachable,
-/// `masuk`/`pastikan_milik` already checked); anything else is a database
-/// failure.
+/// True when the database refused because the credential is already revoked.
+fn kredensial_sudah_dicabut(e: &sqlx::Error) -> bool {
+    e.as_database_error().is_some_and(|d| {
+        d.code().as_deref() == Some("23514") && d.message().contains("kredensial_dicabut_terminal")
+    })
+}
+
+/// `fn_nonaktifkan_entitas`/`fn_pratinjau_nonaktif` raise `check_violation`
+/// (23514) in two ways: the alasan-empty guard (unreachable, the body is already
+/// validated) and `kredensial_dicabut_terminal` when the credential is already
+/// revoked (EN-03, U-54b), which is reachable and is a 409. Any other database
+/// error is a failure.
 fn galat_k20(e: &GalatK20) -> Galat {
     match e {
         GalatK20::AlasanTidakValid => galat_validasi(vec![FieldError {
@@ -338,6 +359,9 @@ fn galat_k20(e: &GalatK20) -> Galat {
             kode: "rentang",
             batas: Some(k20::ALASAN_MAX as f64),
         }]),
+        GalatK20::BasisData(e) if kredensial_sudah_dicabut(e) => {
+            Galat::baru(StatusCode::CONFLICT, ProblemKodeAdmin::KredensialDicabut)
+        }
         GalatK20::BasisData(e) => {
             tracing::error!(error = %e, "admin: operasi K-20 kredensial gagal");
             Galat::layanan()

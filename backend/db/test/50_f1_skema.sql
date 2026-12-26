@@ -91,18 +91,16 @@ INSERT INTO f1_kolom VALUES
  ('public','kode_pemulihan_mfa','kode_hash','character varying(255)','N'),
  ('public','kode_pemulihan_mfa','dibuat_at','timestamp with time zone','N'),
  ('public','kode_pemulihan_mfa','dipakai_at','timestamp with time zone','Y'),
- ('public','kode_daftar_mfa','kode_id','uuid','N'),
- ('public','kode_daftar_mfa','pengguna_id','uuid','N'),
- ('public','kode_daftar_mfa','kode_hash','character(64)','N'),
- ('public','kode_daftar_mfa','diterbitkan_oleh','uuid','N'),
- ('public','kode_daftar_mfa','diterbitkan_at','timestamp with time zone','N'),
- ('public','kode_daftar_mfa','kedaluwarsa_at','timestamp with time zone','N'),
- ('public','kode_daftar_mfa','gagal_count','integer','N'),
- ('public','kode_daftar_mfa','dipakai_at','timestamp with time zone','Y'),
- ('public','kode_daftar_mfa','gugur_at','timestamp with time zone','Y'),
- ('public','kode_daftar_mfa','gugur_alasan','text','Y');
+ -- admin auth (migration 20261118000001): login method and the SSO link
+ ('public','admin_session','metode_login','text','N'),
+ ('public','audit_login','metode','text','N'),
+ ('public','admin_user_sso','pengguna_id','uuid','N'),
+ ('public','admin_user_sso','issuer','text','N'),
+ ('public','admin_user_sso','subjek','text','N'),
+ ('public','admin_user_sso','ditautkan_at','timestamp with time zone','N'),
+ ('public','admin_user_sso','ditautkan_oleh','uuid','N');
 
-SELECT t.ok(t.hitung('SELECT count(*) FROM f1_kolom') = 88, 'F1 column list is loaded (88 columns)');
+SELECT t.ok(t.hitung('SELECT count(*) FROM f1_kolom') = 85, 'F1 column list is loaded (85 columns)');
 
 SELECT t.ok(t.hitung($q$
   SELECT count(*) FROM f1_kolom k
@@ -132,8 +130,8 @@ SELECT t.ok((SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_index 
 -- Primary / unique keys of the new tables
 SELECT t.ok(EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'arsip_manifest_satuan_uq' AND indexdef LIKE '%NULLS NOT DISTINCT%'),
   'arsip_manifest unique (tabel_sumber, provider_id, tanggal_wib) treats NULL provider as a value');
-SELECT t.ok(EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'kode_daftar_mfa_aktif_uq' AND indexdef LIKE '%WHERE%dipakai_at IS NULL%gugur_at IS NULL%'),
-  'kode_daftar_mfa: unique partial index, one active code per user (MF-10)');
+SELECT t.ok(to_regclass('kode_daftar_mfa') IS NULL AND to_regprocedure('tg_kode_daftar_beku()') IS NULL,
+  'kode_daftar_mfa is gone (20261123000003): no application code used the retired enrolment-code flow');
 SELECT t.ok(EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'data_balikan_item_aktif_uq' AND indexdef LIKE '%(request_id)%WHERE aktif%'),
   'data_balikan_item: unique partial index, one active item per request (DB-01)');
 

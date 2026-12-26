@@ -1,4 +1,5 @@
 import type { Problem, Provider, ProviderConfig, Schemas } from '../../api/client';
+import { fieldDari, kodeDari, namaDari, posisiDari } from '../../api/galat';
 
 /**
  * Model form provider (S03–S04, ARC-101). `PUT /providers/{id}` adalah penggantian penuh (V-03):
@@ -10,10 +11,16 @@ import type { Problem, Provider, ProviderConfig, Schemas } from '../../api/clien
 export type MetodeProvider = Schemas['MetodeProvider'];
 export type TlsTrust = Schemas['TlsTrust'];
 export type LogMode = Schemas['LogMode'];
-export type Posisi = Schemas['Posisi'];
+/** 1-based position in the body template, from the error item's `ctx.line` and `ctx.column`. */
+export type Posisi = { baris: number; kolom: number };
 
 export const METODE: readonly MetodeProvider[] = ['POST', 'GET'];
-export const TLS_TRUST: readonly TlsTrust[] = ['system', 'ca_kustom', 'pin_spki'];
+export const TLS_TRUST: readonly TlsTrust[] = [
+  'system',
+  'ca_kustom',
+  'pin_spki',
+  'tanpa_verifikasi',
+];
 export const LOG_MODE: readonly LogMode[] = ['metadata_only', 'full_payload'];
 export const CONFIG_SCHEMA_VERSIONS = [1, 2] as const;
 
@@ -35,11 +42,13 @@ export interface ProviderDraft {
   config_schema_version: number;
   body_template: string;
   parameters: string;
-  respons_skema: string;
   /** Teks kosong = blok tidak dikirim. */
   data_balikan: string;
   alasan: string;
 }
+
+/** Base URL `http://` = tanpa TLS sama sekali; pengaturan TLS tidak berlaku dan selalu `system`. */
+export const isPlainHttp = (baseUrl: string): boolean => /^http:\/\//i.test(baseUrl.trim());
 
 export type DraftField = keyof ProviderDraft;
 
@@ -55,7 +64,6 @@ export const FIELD_ORDER: readonly DraftField[] = [
   'config_schema_version',
   'body_template',
   'parameters',
-  'respons_skema',
   'data_balikan',
   'alasan',
 ];
@@ -86,7 +94,6 @@ export function emptyDraft(): ProviderDraft {
     config_schema_version: 1,
     body_template: '',
     parameters: '[]',
-    respons_skema: '{}',
     data_balikan: '',
     alasan: '',
   };
@@ -105,7 +112,6 @@ export function draftFromProvider(provider: Provider): ProviderDraft {
     config_schema_version: provider.config_schema_version,
     body_template: provider.body_template,
     parameters: json(provider.parameters),
-    respons_skema: json(provider.respons_skema),
     // `null` diperlakukan sama dengan tidak ada, supaya provider v1 tetap bisa disunting.
     data_balikan: provider.data_balikan == null ? '' : json(provider.data_balikan),
     alasan: '',
@@ -144,16 +150,13 @@ export function toProviderConfig(draft: ProviderDraft, mode: 'create' | 'update'
 
   if (!draft.nama.trim()) errors.nama = { kode: 'wajib' };
   if (!draft.base_url.trim()) errors.base_url = { kode: 'wajib' };
-  else if (!/^https:\/\/.+/.test(draft.base_url.trim())) errors.base_url = { kode: 'https_wajib' };
+  else if (!/^https?:\/\/.+/i.test(draft.base_url.trim()))
+    errors.base_url = { kode: 'https_wajib' };
   if (!draft.body_template.trim()) errors.body_template = { kode: 'wajib' };
 
   const parameters = parse(draft.parameters);
   if (!parameters.ok) errors.parameters = { kode: 'json_tidak_sah' };
   else if (!Array.isArray(parameters.value)) errors.parameters = { kode: 'json_bukan_daftar' };
-
-  const respons = parse(draft.respons_skema);
-  if (!respons.ok) errors.respons_skema = { kode: 'json_tidak_sah' };
-  else if (!isObject(respons.value)) errors.respons_skema = { kode: 'json_bukan_objek' };
 
   let dataBalikan: Parsed | null = null;
   if (draft.data_balikan.trim()) {
@@ -164,11 +167,13 @@ export function toProviderConfig(draft: ProviderDraft, mode: 'create' | 'update'
     errors.data_balikan = { kode: 'required_untuk_versi_2' };
   }
 
+  const plainHttp = isPlainHttp(draft.base_url);
+  const tlsTrust: TlsTrust = plainHttp ? 'system' : draft.tls_trust;
   const pins = parsePins(draft.tls_pin_spki);
-  if (draft.tls_trust === 'ca_kustom' && !draft.tls_ca_pem.trim()) {
+  if (tlsTrust === 'ca_kustom' && !draft.tls_ca_pem.trim()) {
     errors.tls_ca_pem = { kode: 'wajib' };
   }
-  if (draft.tls_trust === 'pin_spki' && pins.length === 0) errors.tls_pin_spki = { kode: 'wajib' };
+  if (tlsTrust === 'pin_spki' && pins.length === 0) errors.tls_pin_spki = { kode: 'wajib' };
 
   const alasan = draft.alasan.trim();
   if (mode === 'update' && (alasan.length < ALASAN_MIN || alasan.length > ALASAN_MAKS)) {
@@ -181,17 +186,16 @@ export function toProviderConfig(draft: ProviderDraft, mode: 'create' | 'update'
     nama: draft.nama.trim(),
     base_url: draft.base_url.trim(),
     metode: draft.metode,
-    tls_trust: draft.tls_trust,
+    tls_trust: tlsTrust,
     log_mode: draft.log_mode,
     config_schema_version: draft.config_schema_version,
     // Template dikirim persis seperti ditulis: spasi dan baris menentukan `posisi` galat (U-9).
     body_template: draft.body_template,
     parameters: (parameters as { value: unknown }).value as ProviderConfig['parameters'],
-    respons_skema: (respons as { value: unknown }).value as ProviderConfig['respons_skema'],
   };
   // Bahan TLS harus cocok dengan mode (422 `tidak_untuk_mode`): field mode lain tidak dikirim.
-  if (draft.tls_trust === 'ca_kustom') body.tls_ca_pem = draft.tls_ca_pem.trim();
-  if (draft.tls_trust === 'pin_spki') body.tls_pin_spki = pins;
+  if (tlsTrust === 'ca_kustom') body.tls_ca_pem = draft.tls_ca_pem.trim();
+  if (tlsTrust === 'pin_spki') body.tls_pin_spki = pins;
   if (dataBalikan?.ok) body.data_balikan = dataBalikan.value as ProviderConfig['data_balikan'];
   if (mode === 'update') body.alasan = alasan;
   return { ok: true, body };
@@ -205,7 +209,6 @@ const TEXT_FIELDS = new Set<string>([
   'tls_pin_spki',
   'body_template',
   'parameters',
-  'respons_skema',
   'data_balikan',
   'alasan',
 ]);
@@ -229,18 +232,18 @@ export function serverErrors(
   const fields: DraftErrors = {};
   const lainnya: FieldIssue[] = [];
   for (const e of problem.errors) {
-    const segmen = e.field.replace(/^\/+/, '').split('/');
+    const segmen = fieldDari(e).replace(/^\/+/, '').split('/');
     const field = segmen[0] ?? '';
     const issue: FieldIssue = {
-      kode: e.kode,
-      posisi: e.posisi ?? null,
-      nama: e.nama ?? null,
-      lokasi: e.field,
+      kode: kodeDari(e),
+      posisi: posisiDari(e) ?? null,
+      nama: namaDari(e) ?? null,
+      lokasi: `/${fieldDari(e)}`,
     };
     if (TEXT_FIELDS.has(field)) {
       const key = field as DraftField;
       // Satu pesan per field: yang pertama dari server yang ditampilkan.
-      fields[key] ??= { ...issue, kode: kodeKlien(key, e.kode) };
+      fields[key] ??= { ...issue, kode: kodeKlien(key, kodeDari(e)) };
     } else {
       lainnya.push(issue);
     }

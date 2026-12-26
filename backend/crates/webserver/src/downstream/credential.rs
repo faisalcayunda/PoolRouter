@@ -193,9 +193,14 @@ impl<K: Eq + Hash, V: Clone> TtlCache<K, V> {
     }
 }
 
+/// Where the cache reads "now" from. Production reads the monotonic clock; a test moves its own, so the age of an entry is
+/// decided by the test and not by how long the machine took to get from one line to the next.
+pub type Jam = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// [`CredentialStore`] with a 30 s cache in front of `inner`.
 pub struct CachedStore {
     inner: Arc<dyn CredentialStore>,
+    jam: Jam,
     per_client: TtlCache<Uuid, Vec<Kredensial>>,
     per_id: TtlCache<Uuid, Option<Kredensial>>,
     client: TtlCache<Uuid, Option<bool>>,
@@ -203,12 +208,13 @@ pub struct CachedStore {
 
 impl CachedStore {
     pub fn new(inner: Arc<dyn CredentialStore>) -> Self {
-        Self::with_ttl(inner, CACHE_TTL)
+        Self::with_clock(inner, CACHE_TTL, Arc::new(Instant::now))
     }
 
-    pub fn with_ttl(inner: Arc<dyn CredentialStore>, ttl: Duration) -> Self {
+    pub fn with_clock(inner: Arc<dyn CredentialStore>, ttl: Duration, jam: Jam) -> Self {
         Self {
             inner,
+            jam,
             per_client: TtlCache::new(ttl),
             per_id: TtlCache::new(ttl),
             client: TtlCache::new(ttl),
@@ -219,33 +225,33 @@ impl CachedStore {
 impl CredentialStore for CachedStore {
     fn kredensial_client(&self, client_id: Uuid) -> Fut<'_, Vec<Kredensial>> {
         Box::pin(async move {
-            if let Some(v) = self.per_client.get(&client_id, Instant::now()) {
+            if let Some(v) = self.per_client.get(&client_id, (self.jam)()) {
                 return Ok(v);
             }
             let v = self.inner.kredensial_client(client_id).await?;
-            self.per_client.put(client_id, v.clone(), Instant::now());
+            self.per_client.put(client_id, v.clone(), (self.jam)());
             Ok(v)
         })
     }
 
     fn kredensial(&self, credential_id: Uuid) -> Fut<'_, Option<Kredensial>> {
         Box::pin(async move {
-            if let Some(v) = self.per_id.get(&credential_id, Instant::now()) {
+            if let Some(v) = self.per_id.get(&credential_id, (self.jam)()) {
                 return Ok(v);
             }
             let v = self.inner.kredensial(credential_id).await?;
-            self.per_id.put(credential_id, v.clone(), Instant::now());
+            self.per_id.put(credential_id, v.clone(), (self.jam)());
             Ok(v)
         })
     }
 
     fn client_aktif(&self, client_id: Uuid) -> Fut<'_, Option<bool>> {
         Box::pin(async move {
-            if let Some(v) = self.client.get(&client_id, Instant::now()) {
+            if let Some(v) = self.client.get(&client_id, (self.jam)()) {
                 return Ok(v);
             }
             let v = self.inner.client_aktif(client_id).await?;
-            self.client.put(client_id, v, Instant::now());
+            self.client.put(client_id, v, (self.jam)());
             Ok(v)
         })
     }
@@ -364,12 +370,32 @@ mod tests {
         let fake = Arc::new(FakeStore::default());
         let id = Uuid::now_v7();
         fake.clients.lock().unwrap().insert(id, true);
-        let store = CachedStore::with_ttl(fake.clone(), Duration::from_millis(40));
+        // The test owns the clock: no sleep, so the result does not depend on how fast the machine runs.
+        let t0 = Instant::now();
+        let offset = Arc::new(Mutex::new(Duration::ZERO));
+        let jam: Jam = {
+            let offset = Arc::clone(&offset);
+            Arc::new(move || t0 + *offset.lock().unwrap())
+        };
+        let store = CachedStore::with_clock(fake.clone(), CACHE_TTL, jam);
+        let avanti = |d: Duration| *offset.lock().unwrap() = d;
+
         assert_eq!(store.client_aktif(id).await, Ok(Some(true)));
         fake.clients.lock().unwrap().insert(id, false);
-        assert_eq!(store.client_aktif(id).await, Ok(Some(true)), "still cached");
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(store.client_aktif(id).await, Ok(Some(false)));
+        avanti(CACHE_TTL - Duration::from_millis(1));
+        assert_eq!(
+            store.client_aktif(id).await,
+            Ok(Some(true)),
+            "still cached one tick before the window ends"
+        );
+        assert_eq!(fake.calls(), 1);
+        avanti(CACHE_TTL);
+        assert_eq!(
+            store.client_aktif(id).await,
+            Ok(Some(false)),
+            "30 s is the cap: read again"
+        );
+        assert_eq!(fake.calls(), 2);
     }
 
     #[tokio::test]

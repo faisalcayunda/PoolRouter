@@ -6,13 +6,17 @@
 //! (baris pertama target itu di `backend/Makefile`). `#[ignore]`: butuh `POOLROUTER_TEST_DATABASE_URL`.
 
 use std::io;
+use std::str::FromStr;
 
 use chrono::Utc;
+use poolrouter_cli::migrasi::{ALASAN_BOOTSTRAP, HasilBootstrap, bootstrap_admin};
 use poolrouter_cli::{GalatCli, Konteks, PembacaPassword, Perintah, jalankan};
 use poolrouter_core::admin::kelola_pengguna::GalatKelola;
+use poolrouter_core::admin::password::verifikasi_password;
 use poolrouter_core::audit::Alasan;
 use poolrouter_core::config::Environment;
-use sqlx::PgPool;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{Connection, PgConnection, PgPool};
 use zeroize::Zeroizing;
 
 const NILAI_UJI: &str = "nilai-uji-sintetis-qx-01";
@@ -22,6 +26,10 @@ struct PasswordSintetis;
 impl PembacaPassword for PasswordSintetis {
     fn baca_password_baru(&mut self) -> io::Result<Zeroizing<String>> {
         Ok(Zeroizing::new(NILAI_UJI.to_owned()))
+    }
+
+    fn baca_baris_subjek(&mut self) -> io::Result<String> {
+        Ok("subjek-sintetis-dari-stdin".to_owned())
     }
 }
 
@@ -83,6 +91,7 @@ async fn bootstrap_bersamaan_hanya_satu_berhasil_dan_hanya_saat_tabel_kosong() {
         pool: admin,
         env: Environment::Ci,
         seed_password: None,
+        oidc_issuer: None,
         sekarang: Utc::now(),
     };
     let hasil = tokio::join!(
@@ -172,4 +181,173 @@ async fn bootstrap_bersamaan_hanya_satu_berhasil_dan_hanya_saat_tabel_kosong() {
     .await
     .unwrap();
     assert!(!ada);
+}
+
+const BASIS_SALINAN_ADMIN_API: &str = "poolrouter_boot_env";
+const BASIS_SALINAN_OWNER: &str = "poolrouter_boot_env_owner";
+const PASSWORD_ENV: &str = "nilai-uji-sintetis-env-02";
+
+fn opsi(var: &str) -> PgConnectOptions {
+    let url = std::env::var(var)
+        .unwrap_or_else(|_| panic!("{var} belum diset; jalankan lewat `make -C backend uji-pg`"));
+    PgConnectOptions::from_str(&url).expect("URL basis data sah")
+}
+
+async fn hitung(su: &PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(su).await.unwrap()
+}
+
+/// Bootstrap dari `POOLROUTER_BOOTSTRAP_ADMIN_*` (ADR-0013), logika yang dipanggil job `migrate`. Berjalan di
+/// SALINAN basis data uji (`CREATE DATABASE ... TEMPLATE`), bukan di basis data bersama: uji lain di berkas ini
+/// mewajibkan `admin_user` kosong, dan tabel audit append-only sehingga baris tidak bisa dibersihkan.
+/// Namanya diawali `a_` agar urut paling awal; uji ini sendiri hanya menyentuh salinan. Koneksi ke templat
+/// tidak boleh ada saat menyalin, jadi koneksi pemeliharaan memakai basis data `postgres`.
+/// `var_url` memilih role yang menjalankan bootstrap; tiap pemanggil memakai salinannya sendiri.
+async fn admin_dari_env_dibuat_hanya_saat_tabel_kosong_dan_aman_diulang(
+    var_url: &str,
+    basis_salinan: &str,
+) {
+    let su_opts = opsi("POOLROUTER_TEST_DATABASE_URL_SU");
+    let templat = su_opts
+        .get_database()
+        .expect("nama basis data uji")
+        .to_owned();
+    let mut pemeliharaan = PgConnection::connect_with(&su_opts.clone().database("postgres"))
+        .await
+        .expect("koneksi pemeliharaan");
+    for sql in [
+        format!("DROP DATABASE IF EXISTS {basis_salinan} WITH (FORCE)"),
+        format!("CREATE DATABASE {basis_salinan} TEMPLATE {templat}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut pemeliharaan)
+            .await
+            .expect("salinan basis data uji");
+    }
+    let su = PgPool::connect_with(su_opts.database(basis_salinan))
+        .await
+        .unwrap();
+    let admin = PgPool::connect_with(opsi(var_url).database(basis_salinan))
+        .await
+        .unwrap();
+    assert_eq!(
+        hitung(&su, "SELECT count(*) FROM admin_user").await,
+        0,
+        "prasyarat: templat harus kosong; uji ini jalan sebelum bootstrap lain di berkas ini"
+    );
+
+    // Password yang melanggar kebijakan ditolak tanpa menulis apa pun.
+    let e = bootstrap_admin(&admin, "admin-env", "pendek-123")
+        .await
+        .unwrap_err();
+    assert!(matches!(e, GalatKelola::Password(_)), "{e}");
+    assert!(!e.to_string().contains("pendek-123"));
+    assert_eq!(hitung(&su, "SELECT count(*) FROM admin_user").await, 0);
+
+    // Tabel kosong: admin dibuat, lengkap dengan dua baris audit yang membawa alasan job migrate.
+    let HasilBootstrap::Dibuat(id) = bootstrap_admin(&admin, "admin-env", PASSWORD_ENV)
+        .await
+        .unwrap()
+    else {
+        panic!("tabel kosong harus membuat admin");
+    };
+    let (aktif, hash, peran): (bool, String, String) = sqlx::query_as(
+        "SELECT u.aktif, u.password_hash, p.peran FROM admin_user u \
+         JOIN admin_user_peran p USING (pengguna_id) WHERE u.pengguna_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&su)
+    .await
+    .unwrap();
+    assert!(aktif && peran == "platform_admin");
+    assert!(hash.starts_with("$argon2id$"));
+    assert!(verifikasi_password(PASSWORD_ENV, &hash));
+    let (alasan_akses, alasan_konfigurasi): (String, String) = sqlx::query_as(
+        "SELECT (SELECT alasan FROM audit_akses WHERE aksi = 'ubah_peran' \
+                   AND filter_kueri->>'target' = 'admin-env'), \
+                (SELECT alasan FROM audit_konfigurasi WHERE entitas_jenis = 'admin_user' \
+                   AND nilai_baru->>'username' = 'admin-env')",
+    )
+    .fetch_one(&su)
+    .await
+    .unwrap();
+    assert_eq!(alasan_akses, ALASAN_BOOTSTRAP);
+    assert_eq!(alasan_konfigurasi, ALASAN_BOOTSTRAP);
+
+    // Diulang (variabel lupa dihapus), juga dengan nama lain, dan sesudah admin dinonaktifkan: tidak ada
+    // yang berubah. `EXISTS` menghitung akun nonaktif, jadi admin tidak pernah dibuat ulang.
+    for (username, nonaktifkan) in [
+        ("admin-env", false),
+        ("admin-lain", false),
+        ("admin-env", true),
+    ] {
+        if nonaktifkan {
+            sqlx::query("UPDATE admin_user SET aktif = false")
+                .execute(&su)
+                .await
+                .unwrap();
+        }
+        let hasil = bootstrap_admin(&admin, username, PASSWORD_ENV)
+            .await
+            .unwrap();
+        assert_eq!(
+            hasil,
+            HasilBootstrap::SudahAda,
+            "{username}, nonaktif={nonaktifkan}"
+        );
+        assert_eq!(hitung(&su, "SELECT count(*) FROM admin_user").await, 1);
+        assert_eq!(
+            hitung(&su, "SELECT count(*) FROM admin_user_peran").await,
+            1
+        );
+        assert_eq!(
+            hitung(
+                &su,
+                "SELECT count(*) FROM audit_akses WHERE aksi = 'ubah_peran'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            hitung(
+                &su,
+                "SELECT count(*) FROM audit_konfigurasi WHERE entitas_jenis = 'admin_user'"
+            )
+            .await,
+            1
+        );
+    }
+
+    admin.close().await;
+    su.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {basis_salinan} WITH (FORCE)"
+    )))
+    .execute(&mut pemeliharaan)
+    .await
+    .unwrap();
+}
+
+/// Sebagai `pr_admin_api`, role yang dipakai uji lain di berkas ini.
+#[tokio::test]
+#[ignore]
+async fn a_admin_dari_env_sebagai_pr_admin_api() {
+    admin_dari_env_dibuat_hanya_saat_tabel_kosong_dan_aman_diulang(
+        "POOLROUTER_TEST_DATABASE_URL",
+        BASIS_SALINAN_ADMIN_API,
+    )
+    .await;
+}
+
+/// Sebagai `poolrouter_owner`, role job `migrate` sungguhan (login langsung, bukan `SET ROLE`): pemilik tabel
+/// harus bisa membuat admin pertama, lengkap dengan dua baris audit. Kegagalan di sini berarti job migrate
+/// di produksi gagal, bukan uji yang perlu dilonggarkan.
+#[tokio::test]
+#[ignore]
+async fn a_admin_dari_env_sebagai_owner_seperti_job_migrate() {
+    admin_dari_env_dibuat_hanya_saat_tabel_kosong_dan_aman_diulang(
+        "POOLROUTER_TEST_DATABASE_URL_OWNER",
+        BASIS_SALINAN_OWNER,
+    )
+    .await;
 }

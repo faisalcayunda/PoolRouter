@@ -2,29 +2,37 @@ import type * as Preset from '@docusaurus/preset-classic';
 import type { Config } from '@docusaurus/types';
 import type * as OpenApiPlugin from 'docusaurus-plugin-openapi-docs';
 import { createInfoPageMD } from 'docusaurus-plugin-openapi-docs/lib/markdown';
+import { OPERATION_LABELS } from './src/operation-meta.mjs';
+import { headScript } from './src/panel-state.mjs';
+import { darkTheme, lightTheme } from './src/prism-themes.mjs';
 
-// Short Indonesian labels per operationId. The YAML `summary` is a long multi-line
-// text, so it would otherwise become the sidebar label, page title and heading.
-const OPERATION_LABELS: Record<string, string> = {
-  issueToken: 'Ambil token',
-  getEndpointKontrak: 'Kontrak endpoint',
-  submitSync: 'Kirim sinkron',
-  enqueueAsync: 'Kirim asinkron',
-  getRequest: 'Cek status permintaan',
-  cancelRequest: 'Batalkan permintaan',
-  requestTerminal: 'Webhook status akhir',
-};
+// Site address and base path come from the environment so one build can live under a gateway
+// path (the image builds with DOCS_BASE_URL=/docs/). Defaults suit `pnpm start` and `pnpm build`.
+const siteUrl = process.env.DOCS_SITE_URL ?? 'http://localhost:3000';
+const baseUrl = process.env.DOCS_BASE_URL ?? '/';
+if (!/^\/([^/\s]+\/)*$/.test(baseUrl)) {
+  throw new Error(`DOCS_BASE_URL must start and end with "/" (got "${baseUrl}")`);
+}
+// Navbar activeBaseRegex is matched against the raw location.pathname, which includes baseUrl.
+const guideSlugs = '(pengantar|mulai-cepat|panduan-integrasi|autentikasi|sync-vs-async|webhook|idempotensi-dan-batas-laju)';
 
 const config: Config = {
   title: 'PoolRouter',
   tagline: 'Dokumentasi API downstream PoolRouter',
-  favicon: 'img/logo.svg',
-  // Placeholder: set the real site URL before any deploy.
-  url: 'https://docs.example.invalid',
-  baseUrl: '/',
+  favicon: 'img/favicon.svg',
+  url: siteUrl,
+  baseUrl,
   onBrokenLinks: 'throw',
   onBrokenAnchors: 'throw',
   markdown: { format: 'detect' },
+  // Restores the collapsed sidebar and TOC before first paint (no layout flash).
+  clientModules: ['./src/client/a11y.ts'],
+  headTags: [
+    { tagName: 'script', attributes: {}, innerHTML: headScript() },
+    { tagName: 'link', attributes: { rel: 'icon', href: `${baseUrl}img/favicon.ico`, sizes: '32x32' } },
+    { tagName: 'link', attributes: { rel: 'apple-touch-icon', href: `${baseUrl}img/apple-touch-icon.png` } },
+    { tagName: 'meta', attributes: { name: 'theme-color', content: '#071e49' } },
+  ],
   i18n: { defaultLocale: 'id', locales: ['id'] },
 
   presets: [
@@ -116,9 +124,25 @@ const config: Config = {
 
   themeConfig: {
     colorMode: { respectPrefersColorScheme: true },
+    prism: {
+      theme: lightTheme,
+      darkTheme,
+      additionalLanguages: ['bash'],
+    },
     navbar: {
       title: 'PoolRouter',
-      logo: { alt: 'PoolRouter', src: 'img/logo.svg' },
+      logo: { alt: 'PoolRouter', src: 'img/logo.svg', srcDark: 'img/logo-dark.svg' },
+      items: [
+        // Only the guide slugs count as "Panduan": the 404 and search pages must not light it up.
+        {
+          to: '/pengantar',
+          label: 'Panduan',
+          position: 'left',
+          activeBaseRegex: `^${baseUrl}${guideSlugs}/?$`,
+        },
+        { to: '/api/poolrouter-downstream-api', label: 'Referensi API', position: 'left', activeBasePath: '/api' },
+        { to: '/kode-error', label: 'Error code', position: 'left' },
+      ],
     },
   } satisfies Preset.ThemeConfig,
 };

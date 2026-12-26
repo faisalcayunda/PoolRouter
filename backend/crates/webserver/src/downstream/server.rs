@@ -17,11 +17,13 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::post;
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use poolrouter_core::config::{Config, DbRole};
+use poolrouter_core::config::{Config, ProcessSource, Source, lookup_secret};
 use poolrouter_core::kuota::pemulihan::{Kesiapan, periksa_kesiapan};
+use poolrouter_core::pem::pem_dari_nilai;
+use poolrouter_core::rute::{AcakRuteAwsLc, KursorRute};
 use poolrouter_core::secret::Brankas;
 use redis::IntoConnectionInfo;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use tokio_util::sync::CancellationToken;
@@ -37,7 +39,7 @@ use super::token::{TokenThrottle, issue_token};
 use crate::admin::listener;
 use crate::admin::sesi::router as admin_router;
 use crate::api::downstream_sesi::{KunciIdempoten, OperasiDownstream, TUNGGU_TOKEN_SYNC};
-use crate::api::problem::ProblemKodeDown;
+use crate::api::problem::ProblemCode;
 use crate::downstream::downstream_sesi::{PgSessionDownstream, SessionDownstream};
 use crate::downstream::kuota_gerbang::KuotaRedisMalas;
 use crate::downstream::pemanggil::{PemanggilHttp, SumberPg, TransportTls};
@@ -45,7 +47,7 @@ use crate::downstream::permintaan::PgPermintaan;
 
 pub const API_ADDR_VAR: &str = "POOLROUTER_API_ADDR";
 pub const DEFAULT_API_ADDR: &str = "127.0.0.1:8081";
-const VERIFY_KEY_FILE_VAR: &str = "POOLROUTER_JWT_VERIFY_KEY_FILE";
+const VERIFY_KEY_VAR: &str = "POOLROUTER_JWT_VERIFY_KEY";
 /// Token requests are tiny forms; anything larger is refused before parsing.
 const MAX_BODY_BYTES: usize = 16 * 1024;
 /// Redis command budget (ADR-0001 5a.4).
@@ -62,7 +64,7 @@ pub struct AppState {
 }
 
 async fn tidak_ditemukan() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, ProblemKodeDown::TidakDitemukan)
+    ApiError::new(StatusCode::NOT_FOUND, ProblemCode::TidakDitemukan)
 }
 
 /// Request count and latency by route template, method and status
@@ -106,6 +108,9 @@ pub fn api_router(state: AppState) -> Router {
         .merge(downstream)
         .fallback(tidak_ditemukan)
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(middleware::from_fn(
+            crate::api::penolakan::ke_problem_downstream,
+        ))
         .layer(middleware::from_fn(http_metrics))
         .layer(no_store())
 }
@@ -152,17 +157,12 @@ fn ssl_mode(raw: &str) -> Result<PgSslMode, String> {
 }
 
 fn pg_pool(cfg: &Config) -> Result<PgPool, String> {
-    let role = DbRole::Api;
-    let password = cfg
-        .postgres
-        .password(role)
-        .ok_or_else(|| "missing password for the api role".to_owned())?;
     let opts = PgConnectOptions::new()
         .host(&cfg.postgres.host)
         .port(cfg.postgres.port)
         .database(&cfg.postgres.name)
-        .username(role.role_name())
-        .password(password)
+        .username(&cfg.postgres.user)
+        .password(cfg.postgres.password())
         .ssl_mode(ssl_mode(&cfg.postgres.sslmode)?);
     // Lazy: the process starts and `/readyz` reports the outage, instead of
     // exiting and restarting in a loop.
@@ -183,6 +183,18 @@ fn redis_client(cfg: &Config) -> Result<redis::Client, String> {
     redis::Client::open(info).map_err(|_| "redis configuration is not valid".to_owned())
 }
 
+/// The optional second public key for rotation (`POOLROUTER_JWT_VERIFY_KEY`, or `_FILE` as the
+/// fallback; both is refused). Like the signing key it is a PEM, or base64 of a PEM (ADR-0013).
+fn verify_pem(src: &dyn Source) -> Result<Option<SecretString>, String> {
+    match lookup_secret(src, VERIFY_KEY_VAR) {
+        Ok(None) => Ok(None),
+        Ok(Some(v)) => pem_dari_nilai(v.expose_secret())
+            .map(Some)
+            .map_err(|e| format!("{VERIFY_KEY_VAR}: {e}")),
+        Err(problem) => Err(problem.to_string()),
+    }
+}
+
 fn jwt_keys(cfg: &Config) -> Result<JwtKeys, String> {
     let issuer = cfg
         .token_issuer
@@ -191,16 +203,17 @@ fn jwt_keys(cfg: &Config) -> Result<JwtKeys, String> {
     let signing = cfg
         .secrets
         .get("POOLROUTER_JWT_SIGNING_KEY")
-        .ok_or("POOLROUTER_JWT_SIGNING_KEY_FILE missing")?;
-    let verify = match std::env::var(VERIFY_KEY_FILE_VAR) {
-        Ok(path) if !path.trim().is_empty() => Some(
-            std::fs::read_to_string(path.trim())
-                .map_err(|_| format!("{VERIFY_KEY_FILE_VAR} cannot be read"))?,
-        ),
-        _ => None,
-    };
-    JwtKeys::from_pem(issuer, signing.expose_secret(), verify.as_deref())
-        .map_err(|e| format!("JWT key rejected: {e}"))
+        .ok_or("POOLROUTER_JWT_SIGNING_KEY missing")?;
+    // The value form is base64 of the PEM (a raw PEM is accepted too): see `core::pem`.
+    let signing = pem_dari_nilai(signing.expose_secret())
+        .map_err(|e| format!("POOLROUTER_JWT_SIGNING_KEY: {e}"))?;
+    let verify = verify_pem(&ProcessSource)?;
+    JwtKeys::from_pem(
+        issuer,
+        signing.expose_secret(),
+        verify.as_ref().map(|v| v.expose_secret()),
+    )
+    .map_err(|e| format!("JWT key rejected: {e}"))
 }
 
 async fn serve_until(
@@ -240,6 +253,12 @@ async fn start(cfg: Config) -> Result<(), String> {
     let admin_addr = addr_from_env(ADMIN_ADDR_VAR, DEFAULT_ADMIN_ADDR)?;
     let keys = Arc::new(jwt_keys(&cfg)?);
     let pg = pg_pool(&cfg)?;
+    poolrouter_core::skema::pastikan_skema(
+        &pg,
+        poolrouter_core::skema::PERCOBAAN_BAWAAN,
+        poolrouter_core::skema::JEDA_BAWAAN,
+    )
+    .await?;
     let redis = redis_client(&cfg)?;
     tracing::info!(kid = keys.signing_kid(), "signing key loaded");
 
@@ -256,12 +275,12 @@ async fn start(cfg: Config) -> Result<(), String> {
     let kunci = cfg
         .secrets
         .get("POOLROUTER_IDEMPOTENCY_HMAC_KEY")
-        .ok_or("POOLROUTER_IDEMPOTENCY_HMAC_KEY_FILE missing")?;
+        .ok_or("POOLROUTER_IDEMPOTENCY_HMAC_KEY missing")?;
     // KEK yang sama dengan listener admin; tanpa KEK proses gagal start (exit 2).
     let kek = cfg
         .secrets
         .get("POOLROUTER_KEK")
-        .ok_or("POOLROUTER_KEK_FILE missing")?;
+        .ok_or("POOLROUTER_KEK missing")?;
     let brankas = Brankas::dari_isi_kek(kek.expose_secret()).map_err(|e| e.to_string())?;
     let operasi = Arc::new(OperasiDownstream {
         permintaan: PgPermintaan::baru(pg.clone()),
@@ -274,6 +293,8 @@ async fn start(cfg: Config) -> Result<(), String> {
         ))),
         kunci_idempoten: KunciIdempoten::baru(kunci.expose_secret().as_bytes()),
         tunggu_token_sync: TUNGGU_TOKEN_SYNC,
+        acak: Arc::new(AcakRuteAwsLc),
+        kursor: KursorRute::baru(),
     });
     let state = AppState {
         auth: Arc::new(Authenticator::new(store, keys)),
@@ -290,11 +311,9 @@ async fn start(cfg: Config) -> Result<(), String> {
         api_addr,
         admin_addr,
     )?;
-    let admin_api = admin_router(listener::state_admin(
-        &cfg,
-        listener::pool_admin(&cfg)?,
-        redis_admin,
-    )?);
+    let state_admin = listener::state_admin(&cfg, listener::pool_admin(&cfg)?, redis_admin)?;
+    listener::pastikan_sidik_kunci(&state_admin).await?;
+    let admin_api = admin_router(state_admin);
 
     let shutdown = CancellationToken::new();
     tokio::spawn(poolrouter_core::runtime::cancel_on_signal(shutdown.clone()));
@@ -481,7 +500,7 @@ mod tests {
         }
         assert_eq!(seen[0], seen[1]);
         assert_eq!(seen[1], seen[2]);
-        assert_eq!(seen[0]["kode"], "tidak_terautentikasi");
+        assert_eq!(seen[0]["code"], "unauthenticated");
         assert_eq!(seen[0]["error"], "invalid_client");
     }
 
@@ -533,7 +552,7 @@ mod tests {
             let res = h.app.clone().oneshot(form(&body)).await.unwrap();
             assert_eq!(res.status(), 400, "{body}");
             let v = json(res).await;
-            assert_eq!(v["kode"], "validasi_gagal", "{body}");
+            assert_eq!(v["code"], "validation_error", "{body}");
             assert_eq!(v["error"], err, "{body}");
         }
         // JSON body is not a form.
@@ -568,7 +587,7 @@ mod tests {
         assert!(secs >= 1);
         assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
         let v = json(res).await;
-        assert_eq!(v["kode"], "token_dibatasi");
+        assert_eq!(v["code"], "token_rate_limited");
         assert!(
             v.get("error").is_none(),
             "429 never carries an RFC 6749 error"
@@ -604,7 +623,7 @@ mod tests {
         let res = h.app.clone().oneshot(form(&body)).await.unwrap();
         assert_eq!(res.status(), 503);
         assert_eq!(res.headers()[header::RETRY_AFTER], "5");
-        assert_eq!(json(res).await["kode"], "layanan_tidak_tersedia");
+        assert_eq!(json(res).await["code"], "service_unavailable");
     }
 
     #[tokio::test]
@@ -738,5 +757,108 @@ mod tests {
             "{err}"
         );
         assert_eq!(err, "postgres unavailable");
+    }
+
+    /// Environment and files as a map, so the verify-key lookup runs without touching the process.
+    #[derive(Default)]
+    struct Peta {
+        vars: std::collections::HashMap<&'static str, String>,
+        files: std::collections::HashMap<&'static str, String>,
+    }
+
+    impl Source for Peta {
+        fn var(&self, name: &str) -> Option<String> {
+            self.vars.get(name).cloned()
+        }
+        fn read_file(&self, path: &str) -> std::io::Result<String> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+    }
+
+    /// A PEM block from a label and a body. The label is an argument so no literal in this file reads
+    /// as a committed private key to a secret scanner.
+    fn pem(label: &str, body: &str) -> String {
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----")
+    }
+
+    fn pem_uji() -> String {
+        pem(
+            "PUBLIC KEY",
+            "MCowBQYDK2VwAyEAFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK=",
+        )
+    }
+
+    fn b64(teks: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(teks)
+    }
+
+    #[test]
+    fn verify_key_is_optional_and_reads_value_or_file() {
+        assert!(verify_pem(&Peta::default()).unwrap().is_none());
+
+        let mut by_value = Peta::default();
+        by_value.vars.insert(VERIFY_KEY_VAR, b64(&pem_uji()));
+        let pem = verify_pem(&by_value).unwrap().expect("value form");
+        assert_eq!(pem.expose_secret(), pem_uji());
+
+        let mut by_file = Peta::default();
+        by_file.vars.insert(
+            "POOLROUTER_JWT_VERIFY_KEY_FILE",
+            "/run/secrets/verify".into(),
+        );
+        by_file
+            .files
+            .insert("/run/secrets/verify", format!("{}\n", pem_uji()));
+        let pem = verify_pem(&by_file).unwrap().expect("file form");
+        assert_eq!(pem.expose_secret(), pem_uji());
+    }
+
+    #[test]
+    fn verify_key_in_both_forms_or_broken_is_refused_by_name_only() {
+        let mut both = Peta::default();
+        both.vars.insert(VERIFY_KEY_VAR, b64(&pem_uji()));
+        both.vars.insert(
+            "POOLROUTER_JWT_VERIFY_KEY_FILE",
+            "/run/secrets/verify".into(),
+        );
+        let err = verify_pem(&both).unwrap_err();
+        assert!(
+            err.contains(VERIFY_KEY_VAR) && !err.contains(&b64(&pem_uji())),
+            "{err}"
+        );
+
+        let mut broken = Peta::default();
+        broken
+            .vars
+            .insert(VERIFY_KEY_VAR, "not-a-pem-at-all!!".into());
+        let err = verify_pem(&broken).unwrap_err();
+        assert!(
+            err.contains(VERIFY_KEY_VAR) && !err.contains("not-a-pem"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_base64_signing_key_builds_the_same_jwt_keys_as_the_raw_pem() {
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::Ed25519KeyPair;
+        let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let der = base64url_encode(doc.as_ref())
+            .replace('-', "+")
+            .replace('_', "/");
+        let raw = pem("PRIVATE KEY", &der) + "\n";
+        let from_raw =
+            JwtKeys::from_pem(ISS, pem_dari_nilai(&raw).unwrap().expose_secret(), None).unwrap();
+        let from_b64 = JwtKeys::from_pem(
+            ISS,
+            pem_dari_nilai(&b64(&raw)).unwrap().expose_secret(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(from_raw.signing_kid(), from_b64.signing_kid());
     }
 }

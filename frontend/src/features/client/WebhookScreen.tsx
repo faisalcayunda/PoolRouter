@@ -12,6 +12,7 @@ import {
 import { Button } from '../../components/m3/Button';
 import { Dialog } from '../../components/m3/Dialog';
 import { InlineAlert } from '../../components/m3/InlineAlert';
+import { Switch } from '../../components/m3/Switch';
 import { TextField } from '../../components/m3/TextField';
 import { useFormatter } from '../../i18n/useFormatter';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
@@ -26,13 +27,19 @@ import { Forbidden } from '../provider/Forbidden';
 import { canViewClients } from './access';
 import { ClientSubnav } from './ClientSubnav';
 import { OnceSecretDialog } from './OnceSecretDialog';
+import { catatanRetry } from './webhookRetry';
+import { useMfaSegar } from '../auth/useMfaSegar';
+import { fieldDari } from '../../api/galat';
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 const HARI_MS = 24 * 60 * 60 * 1000;
 
-/** Alamat webhook wajib https (server memeriksa lagi dan mencocokkan allowlist domain). */
-export const ALAMAT_HTTPS = /^https:\/\/[^\s/?#]+\S*$/i;
+/**
+ * Alamat webhook boleh http atau https (keputusan owner 2026-11-24; server memeriksa lagi). Domain dicocokkan
+ * dengan allowlist saat simpan hanya bila webhook aktif, dan selalu saat kirim.
+ */
+export const ALAMAT_HTTPS = /^https?:\/\/[^\s/?#]+\S*$/i;
 
 function ConfigForm({
   client,
@@ -50,7 +57,10 @@ function ConfigForm({
 }) {
   const { t, i18n } = useTranslation();
   const awal = config?.webhook_url ?? '';
+  // A webhook that was never configured starts on: saving an address is what turns it on.
+  const awalAktif = config?.aktif ?? true;
   const [url, setUrl] = useState(awal);
+  const [aktif, setAktif] = useState(awalAktif);
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
@@ -63,11 +73,8 @@ function ConfigForm({
     setSaving(true);
     setFailure(null);
     try {
-      // Desain S09 tidak punya saklar aktif; status yang tersimpan dipertahankan.
-      await client.putWebhookConfig(clientId, {
-        webhook_url: url.trim(),
-        aktif: config?.aktif ?? true,
-      });
+      // PUT mengganti seluruh konfigurasi, jadi saklar ikut terkirim bersama alamat lewat Simpan.
+      await client.putWebhookConfig(clientId, { webhook_url: url.trim(), aktif });
       onSaved();
     } catch (error) {
       setFailure(error);
@@ -75,8 +82,15 @@ function ConfigForm({
     setSaving(false);
   }
 
-  // 422 dari server berarti alamat ditolak (bukan https atau domain di luar allowlist).
+  // 422 dari server berarti alamat ditolak: skema bukan http/https (`webhook_not_https`), domain di luar
+  // allowlist aktif (`webhook_domain_not_diizinkan`, hanya bila webhook diaktifkan), atau alamat
+  // memuat userinfo `user:sandi@` (`validasi_gagal` dengan field `webhook_url`). Yang terakhir punya
+  // kalimat sendiri: "gunakan http/https dan domain allowlist" menyesatkan untuk alamat yang sudah berskema.
   const rejected = failure instanceof ApiError && failure.status === 422;
+  const userinfo =
+    rejected &&
+    failure.problem?.errors?.some((f) => fieldDari(f).replace(/^\//, '') === 'webhook_url') ===
+      true;
 
   return (
     <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
@@ -96,10 +110,33 @@ function ConfigForm({
             inputMode="url"
             autoComplete="off"
             isInvalid={(attempted && urlError !== null) || rejected}
-            errorMessage={rejected ? t('clients.webhook.rejected') : urlError}
+            errorMessage={
+              rejected
+                ? userinfo
+                  ? t('webhook.address.userinfo')
+                  : t('clients.webhook.rejected')
+                : urlError
+            }
           />
         </div>
       </FieldGrid>
+      {/* Saklar berlabel di sampingnya, jadi di luar grid field; ia disimpan bersama alamat, tidak langsung. */}
+      <div className="flex flex-col gap-1">
+        <Switch
+          isSelected={aktif}
+          onChange={setAktif}
+          isDisabled={saving}
+          aria-describedby="webhook-aktif-help"
+        >
+          {t('clients.webhook.active')}
+        </Switch>
+        <p
+          id="webhook-aktif-help"
+          className="typescale-body-small max-w-2xl text-on-surface-variant"
+        >
+          {t('clients.webhook.active_help')}
+        </p>
+      </div>
       {children}
       <div className="flex flex-wrap items-center gap-2">
         <Button isDisabled={saving} onPress={() => void submit()}>
@@ -110,6 +147,7 @@ function ConfigForm({
           isDisabled={saving}
           onPress={() => {
             setUrl(awal);
+            setAktif(awalAktif);
             setAttempted(false);
             setFailure(null);
           }}
@@ -143,6 +181,7 @@ function RotateDialog({
       }}
       title={t('webhook.rotate.title')}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={
         <>
           <Button variant="text" onPress={onClose}>
@@ -180,8 +219,12 @@ export interface WebhookScreenProps {
  * diatur (404) adalah keadaan kosong, bukan galat. Secret tanda tangan hanya tampil sekali, saat
  * dibuat atau dirotasi.
  */
-export function WebhookScreen({ clientId, client = api }: WebhookScreenProps): ReactNode {
+export function WebhookScreen({
+  clientId,
+  client: clientProp = api,
+}: WebhookScreenProps): ReactNode {
   const { t, i18n } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const fmt = useFormatter();
   const role = useRole();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
@@ -247,6 +290,7 @@ export function WebhookScreen({ clientId, client = api }: WebhookScreenProps): R
 
   return (
     <section className="flex flex-col gap-6">
+      {dialogMfa}
       <PageHeader title={t('webhook.page.title', { nama_client: nama })} titleRef={titleRef}>
         <ClientSubnav clientId={clientId} active="webhook" />
       </PageHeader>
@@ -324,15 +368,12 @@ export function WebhookScreen({ clientId, client = api }: WebhookScreenProps): R
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('webhook.failures.heading')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('webhook.col.time')}
                     </th>
                     <th scope="col" className={TH}>
                       {t('webhook.col.queue_id')}
-                    </th>
-                    <th scope="col" className={TH}>
-                      {t('webhook.col.request_status')}
                     </th>
                     <th scope="col" className={TH}>
                       {t('webhook.col.reason')}
@@ -357,10 +398,6 @@ export function WebhookScreen({ clientId, client = api }: WebhookScreenProps): R
                           {ringkasId(row.request_id)}
                         </span>
                       </td>
-                      <td data-label={t('webhook.col.request_status')} className={TD}>
-                        {/* Status antrean request belum ada di API log webhook; tampil sebagai tanda hubung. */}
-                        —
-                      </td>
                       <td data-label={t('webhook.col.reason')} className={TD}>
                         {row.http_status != null
                           ? t('webhook.reason.http', { kode: row.http_status })
@@ -375,7 +412,8 @@ export function WebhookScreen({ clientId, client = api }: WebhookScreenProps): R
                           : null}
                       </td>
                       <td data-label={t('webhook.col.note')} className={TD}>
-                        {t('webhook.note.not_resent')}
+                        {catatanRetry(row) === 'retryable' ? t('webhook.note.retryable') : null}
+                        {catatanRetry(row) === 'final' ? t('webhook.note.not_resent') : null}
                       </td>
                     </tr>
                   ))}

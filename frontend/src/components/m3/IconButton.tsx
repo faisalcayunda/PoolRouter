@@ -8,9 +8,9 @@ export type IconButtonVariant = 'standard' | 'filled' | 'filled-tonal' | 'outlin
 const VARIANT: Record<IconButtonVariant, string> = {
   standard: 'text-on-surface-variant',
   filled:
-    'bg-primary text-on-primary group-data-[disabled]:bg-on-surface/12 group-data-[disabled]:text-on-surface/38',
+    'bg-primary text-on-primary group-data-[disabled]:bg-surface-container-high group-data-[disabled]:text-on-surface-variant',
   'filled-tonal':
-    'bg-secondary-container text-on-secondary-container group-data-[disabled]:bg-on-surface/12 group-data-[disabled]:text-on-surface/38',
+    'bg-secondary-container text-brand-navy group-data-[disabled]:bg-surface-container-high group-data-[disabled]:text-on-surface-variant',
   outlined:
     'border border-outline text-on-surface-variant group-data-[disabled]:border-on-surface/12 group-data-[disabled]:text-on-surface/38',
 };

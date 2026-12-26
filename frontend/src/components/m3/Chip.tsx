@@ -53,7 +53,7 @@ export function Chip({
       className={cx(
         BASE,
         variant === 'filter' && selected
-          ? 'border-secondary/30 bg-accent-container text-on-secondary-container'
+          ? 'border-accent bg-accent-container text-brand-navy'
           : 'border-outline bg-surface-container-lowest text-on-surface data-[disabled]:border-on-surface/12 data-[disabled]:text-on-surface/38',
       )}
     >
@@ -70,7 +70,7 @@ export function Chip({
             onRemove();
           }}
           className={cx(
-            'm3-state m3-focus -mr-1.5 flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full',
+            "m3-state m3-focus relative -mr-1.5 flex h-4.5 min-h-0! w-4.5 min-w-0! cursor-pointer items-center justify-center rounded-full after:absolute after:-inset-3 after:content-['']",
             disabled && 'cursor-default text-on-surface/38',
           )}
         >

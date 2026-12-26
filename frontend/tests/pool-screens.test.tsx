@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
+import { AppShell } from '../src/app/AppShell';
 import {
   ApiError,
   type ApiClient,
   type DownstreamPool,
+  type KesehatanUpstreamPool,
   type PratinjauK20,
   type Provider,
   type UpstreamPool,
@@ -14,6 +16,7 @@ import { RoleProvider, type AdminRole } from '../src/features/common/RoleContext
 import { DownstreamFormScreen } from '../src/features/pool/DownstreamFormScreen';
 import { DownstreamListScreen } from '../src/features/pool/DownstreamListScreen';
 import { toDownstreamConfig, emptyDraft } from '../src/features/pool/downstreamForm';
+import { emptyRute } from '../src/features/pool/ruteDraft';
 import { UpstreamFormScreen } from '../src/features/pool/UpstreamFormScreen';
 import { UpstreamListScreen } from '../src/features/pool/UpstreamListScreen';
 import {
@@ -38,6 +41,7 @@ const PROVIDERS = [
 function upstream(overrides: Partial<UpstreamPool> = {}): UpstreamPool {
   return {
     upstream_pool_id: UP_ID,
+    nama: 'upstream-contoh-a',
     provider_id: PROVIDER_ID,
     aktif: true,
     ambang_berdampingan: 4,
@@ -68,6 +72,19 @@ function downstream(overrides: Partial<DownstreamPool> = {}): DownstreamPool {
     prioritas: 1,
     ttl_antrean_detik: 86_400,
     upstream_pool_ids: [UP_ID],
+    strategi_rute: 'urutan',
+    rute: [
+      {
+        upstream_pool_id: UP_ID,
+        prioritas_rute: 1,
+        bobot: 1,
+        aktif: true,
+        alokasi_jenis: 'persen',
+        alokasi_nilai: 25,
+        sifat: 'reserved',
+        boleh_pinjam: false,
+      },
+    ],
     alokasi_jenis: 'persen',
     alokasi_nilai: 25,
     sifat: 'reserved',
@@ -83,6 +100,13 @@ const PREVIEW: PratinjauK20 = {
   upstream_aktif_terakhir_untuk: [{ downstream_pool_id: DOWN_ID, nama: 'pool-hilir-contoh' }],
 };
 
+const SEHAT: KesehatanUpstreamPool = {
+  keadaan: 'tertutup',
+  alasan: null,
+  gagal_beruntun: 0,
+  sampai: null,
+};
+
 function stubClient(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
     listProviders: vi.fn().mockResolvedValue(PROVIDERS),
@@ -91,6 +115,7 @@ function stubClient(overrides: Partial<ApiClient> = {}): ApiClient {
     createUpstreamPool: vi.fn(),
     updateUpstreamPool: vi.fn(),
     aktifkanUpstreamPool: vi.fn().mockResolvedValue(upstream()),
+    getUpstreamPoolKesehatan: vi.fn().mockResolvedValue(SEHAT),
     pratinjauNonaktifUpstreamPool: vi.fn().mockResolvedValue(PREVIEW),
     nonaktifkanUpstreamPool: vi.fn().mockResolvedValue({
       dilakukan_pada: '2026-11-03T07:31:00.000Z',
@@ -152,7 +177,7 @@ describe('S06 daftar upstream pool', () => {
     expect(client.upstreamPools).not.toHaveBeenCalled();
   });
 
-  it('lists a pool with the frame columns: Nama, Provider, Kuota, Status, Aksi', async () => {
+  it('lists a pool with the columns Nama, Provider, Kuota, Status, Kesehatan, Aksi', async () => {
     asRole('platform_admin', <UpstreamListScreen client={stubClient()} />);
     const table = await screen.findByRole('table');
     const header = within(table).getAllByRole('columnheader');
@@ -161,23 +186,24 @@ describe('S06 daftar upstream pool', () => {
       'Provider',
       'Kuota',
       'Status',
+      'Kesehatan',
       'Aksi',
     ]);
-    const row = within(table).getByRole('row', { name: /provider-contoh-a/ });
-    // Nama belum ada di kontrak API: placeholder seperti frame.
-    expect(within(row).getByText('–')).toBeVisible();
+    const row = within(table).getByRole('row', { name: /upstream-contoh-a/ });
+    expect(within(row).queryByText('–')).toBeNull();
+    expect(within(row).getByText('upstream-contoh-a')).toBeVisible();
     expect(within(row).getByText('provider-contoh-a')).toBeVisible();
     expect(within(row).getByText('500 / hari')).toBeVisible();
     expect(within(row).queryByText('10%')).toBeNull();
     expect(within(row).getByText('Aktif')).toBeVisible();
     expect(
-      within(row).getByRole('link', { name: 'Ubah upstream pool provider-contoh-a' }),
+      within(row).getByRole('link', { name: 'Ubah upstream pool upstream-contoh-a' }),
     ).toHaveAttribute('href', `/upstream/${UP_ID}`);
   });
 
   it('keeps the row actions on one line like the provider and client tables', async () => {
     asRole('platform_admin', <UpstreamListScreen client={stubClient()} />);
-    const row = within(await screen.findByRole('row', { name: /provider-contoh-a/ }));
+    const row = within(await screen.findByRole('row', { name: /upstream-contoh-a/ }));
     const aksi = row.getByRole('link', { name: /Ubah upstream pool/ }).parentElement;
     expect(aksi).toBe(row.getByRole('button', { name: /Nonaktifkan upstream pool/ }).parentElement);
     expect(aksi).toHaveClass('flex-nowrap', 'whitespace-nowrap');
@@ -186,7 +212,7 @@ describe('S06 daftar upstream pool', () => {
   it('retries a failed read', async () => {
     const upstreamPools = vi
       .fn()
-      .mockRejectedValueOnce(new ApiError(500, { status: 500, kode: 'internal' }))
+      .mockRejectedValueOnce(new ApiError(500, { status: 500, code: 'internal' }))
       .mockResolvedValue([upstream()]);
     asRole('platform_admin', <UpstreamListScreen client={stubClient({ upstreamPools })} />);
     await user.click(await screen.findByRole('button', { name: 'Coba lagi' }));
@@ -199,9 +225,9 @@ describe('S06 daftar upstream pool', () => {
     const client = stubClient({ upstreamPools });
     asRole('platform_admin', <UpstreamListScreen client={client} />);
     await user.click(
-      await screen.findByRole('button', { name: 'Aktifkan upstream pool provider-contoh-a' }),
+      await screen.findByRole('button', { name: 'Aktifkan upstream pool upstream-contoh-a' }),
     );
-    expect(await screen.findByText('Upstream pool provider-contoh-a diaktifkan.')).toBeVisible();
+    expect(await screen.findByText('Upstream pool upstream-contoh-a diaktifkan.')).toBeVisible();
     expect(client.aktifkanUpstreamPool).toHaveBeenCalledWith(UP_ID);
     await waitFor(() => expect(upstreamPools).toHaveBeenCalledTimes(2));
   });
@@ -211,34 +237,35 @@ describe('S14 NonaktifkanDialog di upstream pool', () => {
   async function openDialog(client: ApiClient) {
     asRole('platform_admin', <UpstreamListScreen client={client} />);
     await user.click(
-      await screen.findByRole('button', { name: 'Nonaktifkan upstream pool provider-contoh-a' }),
+      await screen.findByRole('button', { name: 'Nonaktifkan upstream pool upstream-contoh-a' }),
     );
     return screen.findByRole('dialog', { name: 'Nonaktifkan upstream pool?' });
   }
 
-  it('states the impact in the frame wording before asking for a reason', async () => {
+  it('states the ADR-0001 3a.10 facts before asking for a reason', async () => {
     const dialog = await openDialog(stubClient());
-    expect(await within(dialog).findByText('7 request')).toBeVisible();
     expect(
-      within(dialog).getByText(
-        'yang masih mengantre akan dibatalkan dengan alasan "pool nonaktif". Request tidak akan dikirim ke provider-contoh-a dan tidak memakai kuota.',
+      await within(dialog).findByText(
+        /7 request yang sudah diteruskan ke pool ini tetapi belum dicoba akan dibatalkan/,
       ),
     ).toBeVisible();
     expect(
-      within(dialog).getByText(/^Request yang sudah dikirim ke provider-contoh-a tidak berubah\./),
+      within(dialog).getByText(/Request yang belum diteruskan tidak dibatalkan\./),
     ).toBeVisible();
-    expect(within(dialog).getByText('Dibatalkan')).toBeVisible();
-    expect(within(dialog).getByText(/\(cancelled\) satu kali\.$/)).toBeVisible();
+    // The K-20 sentence that is false for an upstream pool is not rendered.
+    expect(within(dialog).queryByText(/yang masih mengantre akan dibatalkan/)).toBeNull();
     expect(
-      within(dialog.querySelector('form') as HTMLElement).queryByText(/^Periksa dampak/),
-    ).toBeNull();
-    expect(
-      within(dialog).getByText('3 request yang menunggu retry akan digagalkan.'),
+      within(dialog).getByText(/3 request yang menunggu percobaan ulang akan ditandai gagal/),
     ).toBeVisible();
     expect(within(dialog).getByText('Dipakai oleh 2 downstream pool.')).toBeVisible();
     const warning = within(dialog).getByText('Upstream aktif terakhir untuk downstream pool ini')
       .parentElement as HTMLElement;
     expect(within(warning).getByText('pool-hilir-contoh')).toBeVisible();
+    expect(
+      within(warning).getByText(
+        'Untuk menghentikan request yang menunggu, nonaktifkan downstream pool.',
+      ),
+    ).toBeVisible();
   });
 
   it('keeps the confirm button disabled until the preview has loaded', async () => {
@@ -259,7 +286,7 @@ describe('S14 NonaktifkanDialog di upstream pool', () => {
   it('blocks an empty reason and sends nothing', async () => {
     const client = stubClient();
     const dialog = await openDialog(client);
-    await within(dialog).findByText('7 request');
+    await within(dialog).findByText(/7 request yang sudah diteruskan ke pool ini/);
     await user.click(within(dialog).getByRole('button', { name: 'Nonaktifkan pool' }));
     expect(await within(dialog).findByText('Tulis alasan 10 sampai 500 karakter.')).toBeVisible();
     expect(client.nonaktifkanUpstreamPool).not.toHaveBeenCalled();
@@ -269,7 +296,7 @@ describe('S14 NonaktifkanDialog di upstream pool', () => {
     const upstreamPools = vi.fn().mockResolvedValue([upstream()]);
     const client = stubClient({ upstreamPools });
     const dialog = await openDialog(client);
-    await within(dialog).findByText('7 request');
+    await within(dialog).findByText(/7 request yang sudah diteruskan ke pool ini/);
     await user.click(within(dialog).getByLabelText('Alasan penonaktifan'));
     await user.paste(`  ${ALASAN_UJI}  `);
     await user.click(within(dialog).getByRole('button', { name: 'Nonaktifkan pool' }));
@@ -277,7 +304,7 @@ describe('S14 NonaktifkanDialog di upstream pool', () => {
     expect(client.nonaktifkanUpstreamPool).toHaveBeenCalledWith(UP_ID, ALASAN_UJI);
     expect(
       await screen.findByText(
-        'Upstream pool provider-contoh-a dinonaktifkan: 7 dibatalkan, 3 digagalkan.',
+        'Upstream pool upstream-contoh-a dinonaktifkan: 7 dibatalkan, 3 digagalkan.',
       ),
     ).toBeVisible();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -288,17 +315,20 @@ describe('S14 NonaktifkanDialog di upstream pool', () => {
     const client = stubClient({
       nonaktifkanUpstreamPool: vi
         .fn()
-        .mockRejectedValue(new ApiError(500, { status: 500, kode: 'internal' })),
+        .mockRejectedValue(new ApiError(500, { status: 500, code: 'internal' })),
     });
     const dialog = await openDialog(client);
-    await within(dialog).findByText('7 request');
+    await within(dialog).findByText(/7 request yang sudah diteruskan ke pool ini/);
     await user.click(within(dialog).getByLabelText('Alasan penonaktifan'));
     await user.paste(ALASAN_UJI);
     await user.click(within(dialog).getByRole('button', { name: 'Nonaktifkan pool' }));
 
     expect(
-      await within(dialog).findByText('Data belum bisa dimuat. Periksa koneksi, lalu coba lagi.'),
+      await within(dialog).findByText(
+        'Permintaan belum berhasil. Coba lagi, atau hubungi platform admin bila berulang.',
+      ),
     ).toBeVisible();
+    expect(within(dialog).queryByText(/Periksa koneksi/)).toBeNull();
     expect(screen.getByRole('dialog')).toBe(dialog);
     // Setelah gagal, admin boleh mencoba lagi dengan alasan yang sama.
     expect(within(dialog).getByRole('button', { name: 'Nonaktifkan pool' })).toBeEnabled();
@@ -309,7 +339,7 @@ describe('S06b form upstream pool', () => {
   it('prefills every field from the read, with the sync share as a clean percentage', async () => {
     asRole('platform_admin', <UpstreamFormScreen client={stubClient()} poolId={UP_ID} />);
     expect(
-      await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' }),
+      await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' }),
     ).toBeVisible();
     expect(screen.getByLabelText('Porsi maksimal sync (%)')).toHaveValue('10');
     expect(screen.getByLabelText('Kuota harian (request)')).toHaveValue('500');
@@ -319,11 +349,12 @@ describe('S06b form upstream pool', () => {
 
   it('shows the two frame tabs, the status and the quota fields in frame order', async () => {
     asRole('platform_admin', <UpstreamFormScreen client={stubClient()} poolId={UP_ID} />);
-    await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' });
+    await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' });
     const tabs = within(screen.getByRole('tablist', { name: 'Bagian konfigurasi upstream pool' }));
     expect(tabs.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       'Kuota dan laju',
       'Anti-pola',
+      'Secret akun',
     ]);
     expect(tabs.getByRole('tab', { name: 'Kuota dan laju' })).toHaveAttribute(
       'aria-selected',
@@ -343,7 +374,7 @@ describe('S06b form upstream pool', () => {
 
   it('shows the anti-pattern tab with the real delay values and the load warning', async () => {
     asRole('platform_admin', <UpstreamFormScreen client={stubClient()} poolId={UP_ID} />);
-    await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' });
+    await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' });
     await user.click(inForm().getByRole('tab', { name: 'Anti-pola' }));
     const panel = within(screen.getByRole('tabpanel'));
     expect(
@@ -377,7 +408,7 @@ describe('S06b form upstream pool', () => {
       'platform_admin',
       <UpstreamFormScreen client={stubClient({ updateUpstreamPool })} poolId={UP_ID} />,
     );
-    await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' });
+    await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' });
     await isi('Kuota harian (request)', '900');
 
     await user.click(inForm().getByRole('button', { name: 'Simpan' }));
@@ -389,6 +420,7 @@ describe('S06b form upstream pool', () => {
 
     await waitFor(() => expect(updateUpstreamPool).toHaveBeenCalledTimes(1));
     expect(updateUpstreamPool).toHaveBeenCalledWith(UP_ID, {
+      nama: 'upstream-contoh-a',
       provider_id: PROVIDER_ID,
       kuota_harian: 900,
       rate_limit_per_jam: 60,
@@ -416,7 +448,7 @@ describe('S06b form upstream pool', () => {
       'platform_admin',
       <UpstreamFormScreen client={stubClient({ updateUpstreamPool })} poolId={UP_ID} />,
     );
-    await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' });
+    await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' });
     await isi('Rate limit per jam (request)', '36000');
     await isi('Alasan perubahan', ALASAN_UJI);
     await user.click(inForm().getByRole('button', { name: 'Simpan' }));
@@ -438,10 +470,10 @@ describe('S06b form upstream pool', () => {
   it('deactivates from the form through the same dialog and shows the new status', async () => {
     const client = stubClient();
     asRole('platform_admin', <UpstreamFormScreen client={client} poolId={UP_ID} />);
-    await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' });
+    await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' });
     await user.click(inForm().getByRole('button', { name: 'Nonaktifkan pool' }));
     const dialog = await screen.findByRole('dialog', { name: 'Nonaktifkan upstream pool?' });
-    await within(dialog).findByText('7 request');
+    await within(dialog).findByText(/7 request yang sudah diteruskan ke pool ini/);
     await user.click(within(dialog).getByLabelText('Alasan penonaktifan'));
     await user.paste(ALASAN_UJI);
     await user.click(within(dialog).getByRole('button', { name: 'Nonaktifkan pool' }));
@@ -449,7 +481,7 @@ describe('S06b form upstream pool', () => {
     expect(client.nonaktifkanUpstreamPool).toHaveBeenCalledWith(UP_ID, ALASAN_UJI);
     expect(
       await screen.findByText(
-        'Upstream pool provider-contoh-a dinonaktifkan: 7 dibatalkan, 3 digagalkan.',
+        'Upstream pool upstream-contoh-a dinonaktifkan: 7 dibatalkan, 3 digagalkan.',
       ),
     ).toBeVisible();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -463,7 +495,7 @@ describe('S06b form upstream pool', () => {
       'platform_admin',
       <UpstreamFormScreen client={stubClient({ getUpstreamPool })} poolId={UP_ID} />,
     );
-    await screen.findByRole('heading', { name: 'Upstream pool · provider-contoh-a' });
+    await screen.findByRole('heading', { name: 'Upstream pool · upstream-contoh-a' });
     expect(within(screen.getByRole('tabpanel')).getByText('Nonaktif')).toBeVisible();
     expect(inForm().queryByRole('button', { name: 'Nonaktifkan pool' })).toBeNull();
   });
@@ -520,19 +552,19 @@ describe('upstreamForm', () => {
 });
 
 describe('S07 daftar downstream pool', () => {
-  it('lists the frame columns with the upstream provider name and the TTL in hours', async () => {
+  it('lists the frame columns with the account name and the TTL in hours', async () => {
     asRole('platform_admin', <DownstreamListScreen client={stubClient()} />);
     const table = await screen.findByRole('table');
     expect(
       within(table)
         .getAllByRole('columnheader')
         .map((cell) => cell.textContent),
-    ).toEqual(['Nama', 'Mode', 'Upstream pool', 'TTL antrean', 'Status', 'Aksi']);
+    ).toEqual(['Nama', 'Upstream pool', 'TTL antrean', 'Status', 'Aksi']);
     const row = within(table).getByRole('row', { name: /pool-hilir-contoh/ });
     expect(within(row).getByText('pool-hilir-contoh')).toBeVisible();
-    // Mode belum ada di kontrak API: placeholder seperti frame.
-    expect(within(row).getByText('–')).toBeVisible();
-    expect(within(row).getByText('provider-contoh-a')).toBeVisible();
+    // Mode tidak ada di kontrak API, jadi kolomnya tidak ada (bukan placeholder).
+    expect(within(row).queryByText('–')).toBeNull();
+    expect(within(row).getByText('upstream-contoh-a')).toBeVisible();
     expect(within(row).getByText('24 jam')).toBeVisible();
     expect(within(row).queryByText(/kuota efektif/)).toBeNull();
     const open = within(row).getByRole('link', { name: 'Buka downstream pool pool-hilir-contoh' });
@@ -605,23 +637,39 @@ describe('S07 form downstream pool', () => {
     const body = updateDownstreamPool.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(body).toEqual({
       nama: 'pool-hilir-contoh',
-      upstream_pool_ids: [UP_ID],
-      alokasi_jenis: 'persen',
-      alokasi_nilai: 30,
-      sifat: 'reserved',
-      boleh_pinjam: false,
+      strategi_rute: 'urutan',
+      rute: [
+        {
+          upstream_pool_id: UP_ID,
+          prioritas_rute: 1,
+          bobot: 1,
+          aktif: true,
+          alokasi_jenis: 'persen',
+          alokasi_nilai: 30,
+          sifat: 'reserved',
+          boleh_pinjam: false,
+        },
+      ],
       ttl_antrean_detik: 86_400,
       alasan: ALASAN_UJI,
     });
     expect(body).not.toHaveProperty('prioritas');
+    expect(body).not.toHaveProperty('upstream_pool_ids');
   });
 
   it('shows the excess from a 422 alokasi_kelebihan on the value field', async () => {
     const updateDownstreamPool = vi.fn().mockRejectedValue(
       new ApiError(422, {
         status: 422,
-        kode: 'alokasi_kelebihan',
-        errors: [{ field: '/alokasi_nilai', kode: 'alokasi_kelebihan', batas: 120 }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['rute', 0, 'alokasi_nilai'],
+            type: 'allocation_exceeded',
+            msg: 'rute.0.alokasi_nilai: allocation_exceeded',
+            ctx: { limit: 120 },
+          },
+        ],
       }),
     );
     asRole(
@@ -647,23 +695,33 @@ describe('S07 form downstream pool', () => {
     );
     await screen.findByRole('heading', { name: 'Tambah downstream pool' });
     expect(inForm().getByRole('heading', { name: 'Form: tambah downstream pool' })).toBeVisible();
-    // Mode belum ada di kontrak API: kolom tampil seperti frame tapi tidak bisa diisi.
-    expect(inForm().getByLabelText('Mode')).toBeDisabled();
+    // Mode tidak ada di kontrak API, jadi form tidak menampilkan kolom itu.
+    expect(inForm().queryByLabelText('Mode')).toBeNull();
     await user.click(screen.getByLabelText('Nama'));
     await user.paste('pool-hilir-baru');
     await isi('TTL antrean (jam)', '2,5');
-    await user.click(screen.getByRole('button', { name: /Upstream pool/ }));
-    await user.click(await screen.findByRole('option', { name: 'provider-contoh-a' }));
+    await user.click(screen.getByRole('button', { name: /Akun 1/ }));
+    await user.click(
+      await screen.findByRole('option', { name: 'upstream-contoh-a (provider-contoh-a)' }),
+    );
     await user.click(screen.getByRole('button', { name: 'Simpan downstream pool' }));
 
     await waitFor(() => expect(createDownstreamPool).toHaveBeenCalledTimes(1));
     expect(createDownstreamPool).toHaveBeenCalledWith({
       nama: 'pool-hilir-baru',
-      upstream_pool_ids: [UP_ID],
-      alokasi_jenis: null,
-      alokasi_nilai: null,
-      sifat: null,
-      boleh_pinjam: true,
+      strategi_rute: 'urutan',
+      rute: [
+        {
+          upstream_pool_id: UP_ID,
+          prioritas_rute: 1,
+          bobot: 1,
+          aktif: true,
+          alokasi_jenis: null,
+          alokasi_nilai: null,
+          sifat: null,
+          boleh_pinjam: true,
+        },
+      ],
       ttl_antrean_detik: 9000,
     });
   });
@@ -671,12 +729,137 @@ describe('S07 form downstream pool', () => {
 
 describe('downstreamForm', () => {
   it('requires the budget type and a whole number for a fixed allocation', () => {
-    const base = { ...emptyDraft(), nama: 'x', upstream_pool_id: UP2_ID, jenis: 'tetap' as const };
-    const built = toDownstreamConfig({ ...base, nilai: '2,5' }, 'create');
+    const base = emptyDraft();
+    const draft = {
+      ...base,
+      nama: 'x',
+      rute: [{ ...emptyRute(), upstream_pool_id: UP2_ID, jenis: 'tetap' as const, nilai: '2,5' }],
+    };
+    const built = toDownstreamConfig(draft, 'create');
     expect(built.ok).toBe(false);
     if (!built.ok) {
-      expect(built.errors.nilai?.kode).toBe('tetap_bulat');
-      expect(built.errors.sifat?.kode).toBe('wajib');
+      expect(built.errors.fields.nilai?.kode).toBe('tetap_bulat');
+      expect(built.errors.fields.sifat?.kode).toBe('wajib');
     }
+  });
+});
+
+/**
+ * Pre-ADR-0014 read shape (an older backend behind a newer console image): no `rute[]`, only the
+ * flat `upstream_pool_ids`. The console normalises it at the screen boundary instead of guarding
+ * every `rute.length` and `upstream_pool_ids.map` call site.
+ */
+function legacyPool(): DownstreamPool {
+  return {
+    downstream_pool_id: DOWN_ID,
+    nama: 'pool-hilir-lama',
+    aktif: true,
+    boleh_pinjam: false,
+    prioritas: 1,
+    ttl_antrean_detik: 86_400,
+    upstream_pool_ids: [UP_ID],
+    alokasi_jenis: 'persen',
+    alokasi_nilai: 25,
+    sifat: 'reserved',
+  } as unknown as DownstreamPool;
+}
+
+describe('S07 layar downstream dengan respons pra-ADR-0014', () => {
+  it('lists a legacy pool without rute[] and keeps the account name visible', async () => {
+    asRole(
+      'platform_admin',
+      <DownstreamListScreen
+        client={stubClient({
+          listDownstreamPools: vi.fn().mockResolvedValue([legacyPool()]),
+        })}
+      />,
+    );
+    const table = await screen.findByRole('table');
+    const row = within(table).getByRole('row', { name: /pool-hilir-lama/ });
+    expect(within(row).getByText('pool-hilir-lama')).toBeVisible();
+    expect(within(row).getByText('upstream-contoh-a')).toBeVisible();
+    expect(within(row).getByText('24 jam')).toBeVisible();
+    // One derived route: no strategy line, which only appears from two routes up.
+    expect(within(row).queryByText(/urutan/i)).toBeNull();
+  });
+
+  it('prefills the edit form from a legacy pool and sends the current shape on save', async () => {
+    const updateDownstreamPool = vi.fn().mockResolvedValue(downstream({ alokasi_nilai: 30 }));
+    asRole(
+      'platform_admin',
+      <DownstreamFormScreen
+        client={stubClient({
+          getDownstreamPool: vi.fn().mockResolvedValue(legacyPool()),
+          updateDownstreamPool,
+        })}
+        poolId={DOWN_ID}
+      />,
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Ubah downstream pool pool-hilir-lama' }),
+    ).toBeVisible();
+    expect(screen.getByLabelText('TTL antrean (jam)')).toHaveValue('24');
+    expect(screen.getByLabelText('Persen kuota efektif (0,01 sampai 100)')).toHaveValue('25');
+
+    await isi('Alasan perubahan', ALASAN_UJI);
+    await user.click(screen.getByRole('button', { name: 'Simpan perubahan' }));
+
+    await waitFor(() => expect(updateDownstreamPool).toHaveBeenCalledTimes(1));
+    const body = updateDownstreamPool.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(body).toEqual({
+      nama: 'pool-hilir-lama',
+      strategi_rute: 'urutan',
+      rute: [
+        {
+          upstream_pool_id: UP_ID,
+          prioritas_rute: 1,
+          bobot: 1,
+          aktif: true,
+          alokasi_jenis: 'persen',
+          alokasi_nilai: 25,
+          sifat: 'reserved',
+          boleh_pinjam: false,
+        },
+      ],
+      ttl_antrean_detik: 86_400,
+      alasan: ALASAN_UJI,
+    });
+  });
+});
+
+/**
+ * A screen that throws while rendering, to prove the boundary keeps the shell alive. With
+ * `crash` off it renders normally, so a pathname change shows a fresh boundary.
+ */
+function ScreenCrash({ crash = true }: { crash?: boolean }): ReactNode {
+  const value = undefined as unknown as { length: number };
+  return <p>{crash ? value.length : 'screen rendered'}</p>;
+}
+
+describe('ScreenBoundary di dalam AppShell', () => {
+  it('shows an in-shell fallback instead of blanking, and recovers on a pathname change', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const shell = (pathname: string, ui: ReactNode) =>
+      renderWithI18n(
+        <RoleProvider current="platform_admin">
+          <AppShell pathname={pathname}>{ui}</AppShell>
+        </RoleProvider>,
+      );
+
+    const broken = shell('/downstream', <ScreenCrash />);
+    const alert = screen.getByRole('alert');
+    expect(alert).toBeVisible();
+    expect(within(alert).getByText('Halaman ini belum bisa ditampilkan')).toBeInTheDocument();
+    // The shell survived: its skip link, top bar and menu button are still in the document.
+    expect(screen.getByRole('link', { name: 'Lompat ke konten' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Buka menu navigasi' })).toBeInTheDocument();
+    broken.unmount();
+
+    // Navigating to another pathname remounts the boundary, so a healthy screen renders again.
+    shell('/upstream', <ScreenCrash crash={false} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('screen rendered')).toBeVisible();
+
+    errorSpy.mockRestore();
   });
 });

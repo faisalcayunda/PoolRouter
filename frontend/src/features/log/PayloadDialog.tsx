@@ -6,11 +6,12 @@ import { InlineAlert } from '../../components/m3/InlineAlert';
 import { Button } from '../../components/m3/Button';
 import { StatusLabel } from '../../components/m3/StatusLabel';
 import { useFormatter } from '../../i18n/useFormatter';
-import { labelOr } from '../../i18n/labelOr';
-import { accessTone } from './accessTone';
+import { TungguCoba } from '../auth/MfaGalat';
+import { accessLabel, accessTone } from './accessTone';
 import { ReasonDialog } from '../common/ReasonDialog';
-import { LoadingState } from '../common/page';
+import { errorMessage, LoadingState } from '../common/page';
 import { ScrollArea } from '../common/ScrollArea';
+import { useMfaSegar } from '../auth/useMfaSegar';
 
 /**
  * Section 18.3 payload structure: a summary plus three read-only JSON blocks. Values that are
@@ -50,6 +51,10 @@ function JsonBlock({
   );
 }
 
+function errorStatus(error: unknown): number | null {
+  return error instanceof ApiError ? error.status : null;
+}
+
 export interface PayloadDialogProps {
   isOpen: boolean;
   /** Transaction code the payload belongs to; also used as the dialog heading. */
@@ -73,19 +78,20 @@ export function PayloadDialog({
   isOpen,
   kodeTransaksi,
   initialReason,
-  client = api,
+  client: clientProp = api,
   reasonCopy,
   onClose,
   onOpened,
 }: PayloadDialogProps): ReactNode {
   const { t, i18n: instance } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const format = useFormatter();
   const [phase, setPhase] = useState<'reason' | 'loading' | 'open' | 'error'>('reason');
   // Holds the reason of a *failed* attempt so a retry does not make the auditor retype it; the
   // first opening always starts from the caller's reason (section 18.3).
   const [reasonDraft, setReasonDraft] = useState<string | null>(null);
   const [payload, setPayload] = useState<PayloadView | null>(null);
-  const [errorKode, setErrorKode] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
   // Aborts the in-flight `bukaPayload` when the dialog closes or unmounts. A late response for a
   // closed dialog must never land in state: the component stays mounted by its callers, so a
@@ -106,7 +112,7 @@ export function PayloadDialog({
     cancelInFlight();
     setPhase('reason');
     setPayload(null);
-    setErrorKode(null);
+    setError(null);
     setReasonDraft(null);
     setSubmitting(false);
   }
@@ -121,7 +127,7 @@ export function PayloadDialog({
     if (!isOpen) {
       setPhase('reason');
       setPayload(null);
-      setErrorKode(null);
+      setError(null);
       setReasonDraft(null);
       setSubmitting(false);
     }
@@ -154,9 +160,9 @@ export function PayloadDialog({
       setPayload(body);
       setPhase('open');
       onOpened?.();
-    } catch (error) {
+    } catch (failure) {
       if (id !== requestId.current) return; // abandoned request, not a failure to report
-      setErrorKode(error instanceof ApiError ? error.kode : 'jaringan');
+      setError(failure);
       setPhase('error');
     } finally {
       if (id === requestId.current) {
@@ -166,10 +172,13 @@ export function PayloadDialog({
     }
   }
 
-  const purged = errorKode === 'payload_dihapus' || errorKode === 'retensi_habis';
+  const errorKode = error instanceof ApiError ? error.code : error === null ? null : 'jaringan';
+  const purged =
+    errorKode === 'payload_dihapus' || errorKode === 'retensi_habis' || errorStatus(error) === 410;
 
   return (
     <>
+      {dialogMfa}
       {/* Section 13.2 (S12b): the reason step is titled "Alasan membuka payload", and section 18.3
           uses the same text as the field label. The payload step gets "Payload transaksi". */}
       <ReasonDialog
@@ -199,6 +208,7 @@ export function PayloadDialog({
         }}
         title={t('log.payload.dialog_title')}
         closeLabel={t('common.close')}
+        scrollLabel={t('common.dialog_body')}
         footer={
           <Button
             variant="text"
@@ -229,7 +239,20 @@ export function PayloadDialog({
             </div>
           ) : (
             <InlineAlert tone="error" live="polite">
-              {errorKode === 'jaringan' ? t('error.network') : t('risk.common.action_failed')}
+              {errorStatus(error) === 404 ? (
+                t('log.payload.error_not_found')
+              ) : errorStatus(error) === 429 ? (
+                <TungguCoba
+                  detik={error instanceof ApiError ? error.retryAfterDetik : null}
+                  umum={t('log.payload.error_throttled')}
+                />
+              ) : errorStatus(error) === 503 ? (
+                t('log.payload.error_unavailable')
+              ) : (
+                // 403 (termasuk `mfa_diperlukan` setelah step-up dibatalkan), 400, 422, jaringan dan
+                // sisanya: kalimat katalog yang sudah ada.
+                errorMessage(t, instance, error).message
+              )}
             </InlineAlert>
           )
         ) : null}
@@ -250,11 +273,7 @@ export function PayloadDialog({
                 <dt className="text-on-surface-variant">{t('log.col.access')}</dt>
                 <dd>
                   <StatusLabel tone={accessTone(payload.status_akses)}>
-                    {labelOr(
-                      instance,
-                      `enum.status_akses.${payload.status_akses}`,
-                      payload.status_akses,
-                    )}
+                    {accessLabel(instance, payload.status_akses)}
                   </StatusLabel>
                 </dd>
               </dl>

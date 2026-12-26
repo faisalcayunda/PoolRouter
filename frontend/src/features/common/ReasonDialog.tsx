@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/m3/Button';
 import { Dialog } from '../../components/m3/Dialog';
-import { InlineAlert } from '../../components/m3/InlineAlert';
+import { RequestError } from './RequestError';
 import { TextField } from '../../components/m3/TextField';
 
 const REASON_FIELD_ID = 'alasan-auditor';
@@ -120,44 +120,49 @@ export function ReasonDialog({
       }}
       title={title}
       closeLabel={t('common.close')}
-    >
-      {/*
-        One form around the body *and* the footer. The footer outlives the body in the DOM, so a
-        submit button there cannot reference a form id that has already closed: React Aria's dialog
-        renders the footer as a sibling of the content. Enter and the confirm button therefore both
-        submit this form, and section 8's "submit stays enabled, validation reports" holds.
-      */}
-      <form id="reason-form" onSubmit={submit} className="flex flex-col gap-3">
-        <p className="typescale-body-medium text-on-surface-variant">{body}</p>
-        {submitError ? <InlineAlert tone="error">{submitError}</InlineAlert> : null}
-        <TextField
-          id={REASON_FIELD_ID}
-          label={fieldLabel ?? t('nik.reason.field')}
-          value={reason}
-          onChange={(value) => {
-            setReason(value);
-            setTouched(true);
-          }}
-          isInvalid={Boolean(error)}
-          errorMessage={error ?? undefined}
-          description={fieldHint ?? t('nik.reason.help')}
-          isRequired
-        />
-        <div className="mt-4 flex justify-end gap-2">
+      scrollLabel={t('common.dialog_body')}
+      // Field alasan di wilayah tetap di atas baris aksi: terlihat bersama tombol konfirmasi walau
+      // penjelasan di badan panjang. Enter di field ini mengirim lewat `onSubmit` form (satu field
+      // teks, jadi pengiriman implisit berlaku); tombol konfirmasi menjalankan pemeriksaan yang sama.
+      controls={
+        <form id="reason-form" onSubmit={submit}>
+          <TextField
+            id={REASON_FIELD_ID}
+            label={fieldLabel ?? t('nik.reason.field')}
+            value={reason}
+            onChange={(value) => {
+              setReason(value);
+              setTouched(true);
+            }}
+            isInvalid={Boolean(error)}
+            errorMessage={error ?? undefined}
+            description={fieldHint ?? t('nik.reason.help')}
+            isRequired
+          />
+        </form>
+      }
+      // Baris aksi di footer bersama: tetap terlihat saat badan meluap. Tombol memakai `onPress`
+      // (bukan `type="submit"`), jadi tidak bergantung pada <form>; Enter ditangani `onSubmit` form.
+      footer={
+        <>
           <Button variant="text" onPress={onCancel}>
             {t('common.action.cancel')}
           </Button>
           {/*
             The press runs the check directly. React Aria drives presses through its own events and
             never triggers a native form submission, so a `type="submit"` button outside the form
-            would be inert — and one linked by `form=` warns "form is not connected" once the
-            dialog unmounts mid-submit. Enter is handled by the form's own `onSubmit`.
+            would be inert; Enter is handled by the form's own `onSubmit`.
           */}
           <Button variant="filled" onPress={confirmPress} isDisabled={isSubmitting}>
             {confirmLabel}
           </Button>
-        </div>
-      </form>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <p className="typescale-body-medium text-on-surface-variant">{body}</p>
+        {submitError ? <RequestError>{submitError}</RequestError> : null}
+      </div>
     </Dialog>
   );
 }

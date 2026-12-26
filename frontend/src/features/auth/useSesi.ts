@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
   ApiError,
+  GANTI_PASSWORD_EVENT,
   SESI_BERAKHIR_EVENT,
   type ApiClient,
   type Me,
@@ -9,12 +10,27 @@ import {
 } from '../../api/client';
 import { detikKe, fasePada, jadwalBerikut, offsetServer, type FaseSesi } from './sesi';
 
+/**
+ * Layar Keamanan akun memberi tahu shell bahwa `Me.mfa` berubah (aktif, nonaktif, kode pemulihan).
+ * Shell membaca ulang `GET /auth/me` tanpa memunculkan pemuat, supaya layar yang sedang memegang
+ * kode pemulihan tidak ter-unmount.
+ */
+export const ME_BERUBAH_EVENT = 'pr:me-berubah';
+
 export interface SesiArgs {
   client?: ApiClient;
   /** Navigate to the login screen with `alasan=sesi_berakhir`. */
   onBerakhir: () => void;
-  /** Navigate to the login screen after an explicit logout. */
-  onKeluar: () => void;
+  /**
+   * Navigate to the login screen after an explicit logout. `gagal` is true when the logout request
+   * itself failed: local state is dropped either way, but the server may still hold the session.
+   */
+  onKeluar: (gagal?: boolean) => void;
+  /**
+   * A 401 before any session was ever loaded (first visit, cleared cookie) is not an expired
+   * session: go to a plain login. Defaults to `onKeluar`.
+   */
+  onTanpaSesi?: () => void;
 }
 
 export interface SesiState {
@@ -36,7 +52,7 @@ export interface SesiState {
  * deadlines once, schedules exactly two timers (idle warning, absolute warning) and re-reads the
  * deadlines on `visibilitychange`; there is no polling (A01-14).
  */
-export function useSesi({ client = api, onBerakhir, onKeluar }: SesiArgs): SesiState {
+export function useSesi({ client = api, onBerakhir, onKeluar, onTanpaSesi }: SesiArgs): SesiState {
   const [me, setMe] = useState<Me | null>(null);
   const [sesi, setSesi] = useState<SesiStatus | null>(null);
   const [fase, setFase] = useState<FaseSesi>('memuat');
@@ -46,9 +62,23 @@ export function useSesi({ client = api, onBerakhir, onKeluar }: SesiArgs): SesiS
   const [detikIdle, setDetikIdle] = useState(0);
   const offset = useRef(0);
   const berakhir = useRef(onBerakhir);
+  const tanpaSesi = useRef(onTanpaSesi ?? onKeluar);
   useEffect(() => {
     berakhir.current = onBerakhir;
-  }, [onBerakhir]);
+    tanpaSesi.current = onTanpaSesi ?? onKeluar;
+  }, [onBerakhir, onTanpaSesi, onKeluar]);
+  // True once `GET /auth/me` has answered 200: only then can a 401 mean "your session expired".
+  const pernahMasuk = useRef(false);
+  const dialihkan = useRef(false);
+  const akhiri = useCallback(() => {
+    if (!pernahMasuk.current) {
+      if (dialihkan.current) return;
+      dialihkan.current = true;
+      tanpaSesi.current();
+      return;
+    }
+    berakhir.current();
+  }, []);
 
   const sekarang = useCallback(() => Date.now() + offset.current, []);
 
@@ -67,13 +97,14 @@ export function useSesi({ client = api, onBerakhir, onKeluar }: SesiArgs): SesiS
     (signal?: AbortSignal) => {
       Promise.all([client.me({ signal }), client.getSesi({ signal })])
         .then(([identity, status]) => {
+          pernahMasuk.current = true;
           setMe(identity);
           if (pakai(status) === 'berakhir') berakhir.current();
         })
         .catch((error: unknown) => {
           if (signal?.aborted) return;
           if (error instanceof ApiError && error.status === 401) {
-            berakhir.current();
+            akhiri();
             return;
           }
           setGalat(true);
@@ -82,7 +113,7 @@ export function useSesi({ client = api, onBerakhir, onKeluar }: SesiArgs): SesiS
           if (!signal?.aborted) setMemuat(false);
         });
     },
-    [client, pakai],
+    [client, pakai, akhiri],
   );
 
   useEffect(() => {
@@ -91,12 +122,32 @@ export function useSesi({ client = api, onBerakhir, onKeluar }: SesiArgs): SesiS
     return () => controller.abort();
   }, [muat]);
 
+  // Silent identity refresh: keeps every mounted screen, unlike `muatUlang`.
+  useEffect(() => {
+    const onBerubah = () => {
+      client
+        .me()
+        .then((identity) => setMe(identity))
+        .catch(() => undefined);
+    };
+    window.addEventListener(ME_BERUBAH_EVENT, onBerubah);
+    return () => window.removeEventListener(ME_BERUBAH_EVENT, onBerubah);
+  }, [client]);
+
+  // 403 `ganti_password_diperlukan` dari panggilan mana pun: akun masih memegang kata sandi sementara.
+  useEffect(() => {
+    const onGanti = () =>
+      setMe((sekarang) => (sekarang ? { ...sekarang, ganti_password_wajib: true } : sekarang));
+    window.addEventListener(GANTI_PASSWORD_EVENT, onGanti);
+    return () => window.removeEventListener(GANTI_PASSWORD_EVENT, onGanti);
+  }, []);
+
   // A 401 anywhere in the app ends the session once for the whole shell.
   useEffect(() => {
-    const onUnauthorized = () => berakhir.current();
+    const onUnauthorized = () => akhiri();
     window.addEventListener(SESI_BERAKHIR_EVENT, onUnauthorized);
     return () => window.removeEventListener(SESI_BERAKHIR_EVENT, onUnauthorized);
-  }, []);
+  }, [akhiri]);
 
   // Re-read deadlines when the tab becomes visible again; deadlines may have moved while asleep.
   useEffect(() => {
@@ -177,12 +228,14 @@ export function useSesi({ client = api, onBerakhir, onKeluar }: SesiArgs): SesiS
   }, [client, pakai]);
 
   const keluar = useCallback(async () => {
+    let gagal = false;
     try {
       await client.logout();
     } catch {
-      // Logout is best effort: a failed call still drops the local session.
+      // A failed call still drops the local session; the login screen warns that the server may not.
+      gagal = true;
     }
-    onKeluar();
+    onKeluar(gagal);
   }, [client, onKeluar]);
 
   return {

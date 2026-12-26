@@ -56,6 +56,7 @@ fn nama_mode(trust: &TlsTrust) -> &'static str {
         TlsTrust::System => "system",
         TlsTrust::CaKustom { .. } => "ca_kustom",
         TlsTrust::PinSpki { .. } => "pin_spki",
+        TlsTrust::TanpaVerifikasi => "tanpa_verifikasi",
     }
 }
 

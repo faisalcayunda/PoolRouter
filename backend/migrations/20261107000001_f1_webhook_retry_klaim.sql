@@ -10,9 +10,7 @@
 -- Runs as poolrouter_owner, after F4/T4. Rollback: backend/db/rollback/20261107000001_f1_webhook_retry_klaim.down.sql.
 
 -- WB2a: pr_webhook reads retry policy from konfigurasi_platform.
-GRANT SELECT (kunci, nilai) ON konfigurasi_platform TO pr_webhook;
 -- webhook.rs reads fn_konfigurasi_int (base/cap/batas_percobaan/jitter) through the pr_webhook pool.
-GRANT EXECUTE ON FUNCTION fn_konfigurasi_int(text, integer) TO pr_webhook;
 
 -- v_request_webhook needs webhook_not_before so the outbox scan can find due retries.
 -- CREATE OR REPLACE VIEW may only append columns at the end; the new column goes last.
@@ -55,7 +53,6 @@ BEGIN
   RETURN n;
 END $$;
 REVOKE ALL ON FUNCTION fn_klaim_webhook(uuid, timestamptz, integer, text, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION fn_klaim_webhook(uuid, timestamptz, integer, text, integer) TO pr_webhook;
 
 -- fn_tutup_klaim_macet: generalized to any attempt_count >= 1 (not only the F0 first-attempt case),
 -- and only while there is no pending webhook_not_before (a scheduled retry is not a stuck claim).

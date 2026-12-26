@@ -49,7 +49,7 @@ struct Uji {
     su: PgPool,
 }
 
-async fn siapkan(mfa_wajib: bool) -> Uji {
+async fn siapkan() -> Uji {
     let pool = PgPool::connect(&env("POOLROUTER_TEST_DATABASE_URL"))
         .await
         .expect("database");
@@ -63,7 +63,6 @@ async fn siapkan(mfa_wajib: bool) -> Uji {
         PembatasLogin::baru(redis::Client::open(redis.clone()).unwrap(), KUNCI_HMAC),
         Brankas::dari_isi_kek(KEK_HEX).unwrap(),
         redis::Client::open(redis).unwrap(),
-        mfa_wajib,
     )
     .dengan_jam(Arc::new(t0));
     let app = router(state).layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 9], 4000))));
@@ -244,17 +243,26 @@ fn body_upstream(provider: Uuid) -> Value {
     })
 }
 
+/// `loc` of an error item joined with `/` (`["peran", 0, "berlaku_sampai"]` is
+/// `peran/0/berlaku_sampai`).
+fn jalur(e: &Value) -> String {
+    e["loc"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default()
+}
+
 fn kode_error(b: &Value) -> Vec<(String, String)> {
     b["errors"]
         .as_array()
         .map(|a| {
             a.iter()
-                .map(|e| {
-                    (
-                        e["field"].as_str().unwrap_or_default().to_owned(),
-                        e["kode"].as_str().unwrap_or_default().to_owned(),
-                    )
-                })
+                .map(|e| (jalur(e), e["type"].as_str().unwrap_or_default().to_owned()))
                 .collect()
         })
         .unwrap_or_default()
@@ -276,7 +284,7 @@ async fn buat_upstream(u: &Uji, cookie: &str, provider: Uuid) -> Uuid {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
 async fn upstream_crud_menyimpan_semua_field_dan_satu_audit_per_tulis() {
-    let u = siapkan(false).await;
+    let u = siapkan().await;
     let (pa, c) = u.pengguna("platform_admin").await;
     let provider = u.provider(pa).await;
 
@@ -346,10 +354,162 @@ async fn upstream_crud_menyimpan_semua_field_dan_satu_audit_per_tulis() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+/// ADR-0014 D1: an upstream pool (an account) has a name an admin can set. Without `nama` a create keeps
+/// the old `upstream-<id>`; an update without `nama` keeps the stored name; a taken name is 422.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn upstream_nama_dibaca_dipertahankan_dan_unik() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let provider = u.provider(pa).await;
+
+    let nama = nama_unik("akun-a");
+    let mut body = body_upstream(provider);
+    body["nama"] = json!(nama);
+    let (s, b) = u
+        .kirim(Method::POST, UPSTREAM, &c, Some(body.clone()))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(b["nama"], nama.as_str());
+    let id: Uuid = b["upstream_pool_id"].as_str().unwrap().parse().unwrap();
+    let (_, g) = u
+        .kirim(Method::GET, &format!("{UPSTREAM}/{id}"), &c, None)
+        .await;
+    assert_eq!(g["nama"], nama.as_str());
+
+    // Without `nama` a create keeps the generated name.
+    let tanpa = buat_upstream(&u, &c, provider).await;
+    let (_, g) = u
+        .kirim(Method::GET, &format!("{UPSTREAM}/{tanpa}"), &c, None)
+        .await;
+    assert_eq!(g["nama"], format!("upstream-{tanpa}").as_str());
+
+    // An update without `nama` keeps it; with `nama` it renames.
+    let mut ubah = body_upstream(provider);
+    ubah["alasan"] = json!(ALASAN);
+    let (s, b) = u
+        .kirim(
+            Method::PUT,
+            &format!("{UPSTREAM}/{id}"),
+            &c,
+            Some(ubah.clone()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        b["nama"],
+        nama.as_str(),
+        "PUT tanpa nama mempertahankan nama"
+    );
+    let baru = nama_unik("akun-b");
+    ubah["nama"] = json!(baru);
+    let (s, b) = u
+        .kirim(
+            Method::PUT,
+            &format!("{UPSTREAM}/{id}"),
+            &c,
+            Some(ubah.clone()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["nama"], baru.as_str());
+
+    // A taken name is 422 `sudah_dipakai`, on create and on update; the stored name is untouched.
+    let mut ganda = body_upstream(provider);
+    ganda["nama"] = json!(baru);
+    let (s, b) = u.kirim(Method::POST, UPSTREAM, &c, Some(ganda)).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(
+        kode_error(&b),
+        [("nama".to_owned(), "already_exists".to_owned())]
+    );
+    let mut bentrok = body_upstream(provider);
+    bentrok["alasan"] = json!(ALASAN);
+    bentrok["nama"] = json!(baru);
+    let (s, b) = u
+        .kirim(
+            Method::PUT,
+            &format!("{UPSTREAM}/{tanpa}"),
+            &c,
+            Some(bentrok),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(
+        kode_error(&b),
+        [("nama".to_owned(), "already_exists".to_owned())]
+    );
+    let (_, g) = u
+        .kirim(Method::GET, &format!("{UPSTREAM}/{tanpa}"), &c, None)
+        .await;
+    assert_eq!(g["nama"], format!("upstream-{tanpa}").as_str());
+
+    // 1..=200 characters after trimming.
+    for (nilai, kode) in [
+        ("", "missing"),
+        ("   ", "missing"),
+        (&"x".repeat(201), "out_of_range"),
+    ] {
+        let mut jelek = body_upstream(provider);
+        jelek["nama"] = json!(nilai);
+        let (s, b) = u.kirim(Method::POST, UPSTREAM, &c, Some(jelek)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert_eq!(
+            kode_error(&b),
+            [("nama".to_owned(), kode.to_owned())],
+            "{nilai:?}"
+        );
+    }
+}
+
+/// A provider change that would give a multi-route downstream pool two providers is refused at commit by
+/// `tg_rute_satu_provider` (SQLSTATE 23000); the admin API answers 422 `provider_berbeda`, not 503.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn upstream_ganti_provider_pada_pool_multi_rute_422_provider_berbeda() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let p1 = u.provider(pa).await;
+    let p2 = u.provider(pa).await;
+    let a = buat_upstream(&u, &c, p1).await;
+    let b = buat_upstream(&u, &c, p1).await;
+    let dp = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO downstream_pool (downstream_pool_id, nama, prioritas) VALUES ($1, $2, 1)",
+    )
+    .bind(dp)
+    .bind(nama_unik("dp"))
+    .execute(&u.su)
+    .await
+    .unwrap();
+    for up in [a, b] {
+        sqlx::query("INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id) VALUES ($1, $2)")
+            .bind(dp)
+            .bind(up)
+            .execute(&u.su)
+            .await
+            .unwrap();
+    }
+    let mut ubah = body_upstream(p2);
+    ubah["alasan"] = json!(ALASAN);
+    let (s, body) = u
+        .kirim(Method::PUT, &format!("{UPSTREAM}/{a}"), &c, Some(ubah))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        kode_error(&body),
+        [("provider_id".to_owned(), "provider_mismatch".to_owned())]
+    );
+    let (_, g) = u
+        .kirim(Method::GET, &format!("{UPSTREAM}/{a}"), &c, None)
+        .await;
+    assert_eq!(g["provider_id"], p1.to_string().as_str(), "tidak berubah");
+}
+
 #[tokio::test]
 #[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
 async fn upstream_422_mengumpulkan_semua_galat_tanpa_menulis() {
-    let u = siapkan(false).await;
+    let u = siapkan().await;
     let (pa, c) = u.pengguna("platform_admin").await;
     let provider = u.provider(pa).await;
     let id = buat_upstream(&u, &c, provider).await;
@@ -364,9 +524,9 @@ async fn upstream_422_mengumpulkan_semua_galat_tanpa_menulis() {
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
     let e = kode_error(&b);
-    assert!(e.contains(&("jeda_min".into(), "wajib".into())), "{e:?}");
+    assert!(e.contains(&("jeda_min".into(), "missing".into())), "{e:?}");
     assert!(
-        e.contains(&("margin_kuota".into(), "wajib".into())),
+        e.contains(&("margin_kuota".into(), "missing".into())),
         "{e:?}"
     );
 
@@ -378,14 +538,14 @@ async fn upstream_422_mengumpulkan_semua_galat_tanpa_menulis() {
     salah["reset_kuota_zona"] = json!("Europe/Berlin");
     let (s, b) = u.kirim(Method::POST, UPSTREAM, &c, Some(salah)).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
-    assert_eq!(b["kode"], "validasi_gagal");
+    assert_eq!(b["code"], "validation_error");
     let e = kode_error(&b);
     for harap in [
-        ("porsi_sync", "rentang"),
-        ("jeda_maks", "rentang"),
-        ("reset_kuota_zona", "format"),
-        ("alasan", "wajib"),
-        ("provider_id", "tidak_ada"),
+        ("porsi_sync", "out_of_range"),
+        ("jeda_maks", "out_of_range"),
+        ("reset_kuota_zona", "string_pattern_mismatch"),
+        ("alasan", "missing"),
+        ("provider_id", "does_not_exist"),
     ] {
         assert!(
             e.contains(&(harap.0.into(), harap.1.into())),
@@ -402,7 +562,7 @@ async fn upstream_422_mengumpulkan_semua_galat_tanpa_menulis() {
     asing["mode"] = json!("sync");
     let (s, b) = u.kirim(Method::POST, UPSTREAM, &c, Some(asing)).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(kode_error(&b).contains(&("mode".into(), "tidak_dikenal".into())));
+    assert!(kode_error(&b).contains(&("mode".into(), "extra_forbidden".into())));
 
     assert_eq!(
         u.audit_konfigurasi("upstream_pool", id).await.len(),
@@ -414,7 +574,7 @@ async fn upstream_422_mengumpulkan_semua_galat_tanpa_menulis() {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
 async fn reset_kuota_dijadwalkan_ke_akhir_periode_berjalan() {
-    let u = siapkan(false).await;
+    let u = siapkan().await;
     let (pa, c) = u.pengguna("platform_admin").await;
     let provider = u.provider(pa).await;
     let id = buat_upstream(&u, &c, provider).await;
@@ -469,14 +629,14 @@ async fn reset_kuota_dijadwalkan_ke_akhir_periode_berjalan() {
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
-async fn sesi_origin_peran_dan_mfa_dijaga() {
-    let u = siapkan(false).await;
+async fn sesi_origin_dan_peran_dijaga() {
+    let u = siapkan().await;
     let (pa, c) = u.pengguna("platform_admin").await;
     let provider = u.provider(pa).await;
 
     let (s, h, b) = u.kirim_dari(Method::GET, UPSTREAM, None, ASAL, None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    assert_eq!(b["kode"], "tidak_terautentikasi");
+    assert_eq!(b["code"], "unauthenticated");
     assert_eq!(h.get(header::CACHE_CONTROL).unwrap(), "no-store");
 
     let (s, _, b) = u
@@ -489,7 +649,7 @@ async fn sesi_origin_peran_dan_mfa_dijaga() {
         )
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(b["kode"], "origin_tidak_valid");
+    assert_eq!(b["code"], "invalid_origin");
 
     let (op, c_op) = u.pengguna("operator").await;
     let sebelum = u.jumlah_ditolak(op).await;
@@ -499,7 +659,7 @@ async fn sesi_origin_peran_dan_mfa_dijaga() {
     ] {
         let (s, b) = u.kirim(method, path, &c_op, body).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{path}");
-        assert_eq!(b["kode"], "akses_ditolak");
+        assert_eq!(b["code"], "forbidden");
     }
     assert_eq!(
         u.jumlah_ditolak(op).await,
@@ -507,11 +667,10 @@ async fn sesi_origin_peran_dan_mfa_dijaga() {
         "AC-4: satu baris per penolakan"
     );
 
-    // MFA wajib: platform admin tanpa verifikasi MFA ditolak.
-    let u2 = siapkan(true).await;
-    let (_, c2) = u2.pengguna("platform_admin").await;
-    let (s, b) = u2.kirim(Method::GET, UPSTREAM, &c2, None).await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    // ADR-0011: MFA is optional; a platform admin without an MFA stamp is not refused here.
+    let (_, c2) = u.pengguna("platform_admin").await;
+    let (s, b) = u.kirim(Method::GET, UPSTREAM, &c2, None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
 }
 
 /// Aturan reset aktif, aturan terjadwal, dan saat berlakunya.
@@ -533,7 +692,7 @@ fn body_downstream(nama: &str, upstream: Uuid) -> Value {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
 async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
-    let u = siapkan(false).await;
+    let u = siapkan().await;
     let (pa, c) = u.pengguna("platform_admin").await;
     let provider = u.provider(pa).await;
     // kuota 1000, margin 0,01: kuota efektif 990.
@@ -563,8 +722,8 @@ async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
         .kirim(Method::POST, DOWNSTREAM, &c, Some(lebih.clone()))
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
-    assert_eq!(b["errors"][0]["kode"], "alokasi_kelebihan");
-    assert_eq!(b["errors"][0]["batas"], 10.0);
+    assert_eq!(b["errors"][0]["type"], "allocation_exceeded");
+    assert_eq!(b["errors"][0]["ctx"]["limit"], 10.0);
     let ada: i64 = sqlx::query_scalar("SELECT count(*) FROM downstream_pool WHERE nama = $1")
         .bind(&nama_b)
         .fetch_one(&u.su)
@@ -588,7 +747,7 @@ async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         kode_error(&b),
-        vec![("nama".to_owned(), "sudah_dipakai".to_owned())]
+        vec![("nama".to_owned(), "already_exists".to_owned())]
     );
     let (s, b) = u
         .kirim(
@@ -599,7 +758,7 @@ async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
         )
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(kode_error(&b).contains(&("upstream_pool_ids".into(), "jumlah".into())));
+    assert!(kode_error(&b).contains(&("upstream_pool_ids".into(), "invalid_count".into())));
     let (s, b) = u
         .kirim(
             Method::POST,
@@ -609,7 +768,7 @@ async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
         )
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "prioritas hanya baca");
-    assert!(kode_error(&b).contains(&("prioritas".into(), "tidak_dikenal".into())));
+    assert!(kode_error(&b).contains(&("prioritas".into(), "extra_forbidden".into())));
 
     // Update: alasan wajib, lalu ganti ke persen.
     let mut ubah = body_downstream(&nama_a, upstream);
@@ -626,7 +785,7 @@ async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
         )
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(kode_error(&b).contains(&("alasan".into(), "wajib".into())));
+    assert!(kode_error(&b).contains(&("alasan".into(), "missing".into())));
     ubah["alasan"] = json!(ALASAN);
     let (s, b) = u
         .kirim(Method::PUT, &format!("{DOWNSTREAM}/{id_a}"), &c, Some(ubah))
@@ -653,7 +812,7 @@ async fn downstream_crud_rute_dan_alokasi_dalam_kuota() {
         )
         .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
-    assert_eq!(b["errors"][0]["kode"], "alokasi_kelebihan");
+    assert_eq!(b["errors"][0]["type"], "allocation_exceeded");
 
     let audit = u.audit_konfigurasi("downstream_pool", id_a).await;
     assert_eq!(
@@ -756,7 +915,7 @@ async fn baris_log(u: &Uji, pa: Uuid, provider: Uuid, upstream: Uuid, requested_
 #[tokio::test]
 #[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
 async fn quota_tracker_membaca_database() {
-    let u = siapkan(false).await;
+    let u = siapkan().await;
     let (pa, c) = u.pengguna("platform_admin").await;
     let provider = u.provider(pa).await;
     let upstream = buat_upstream(&u, &c, provider).await;
@@ -796,5 +955,455 @@ async fn quota_tracker_membaca_database() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(b["kode"], "tidak_ditemukan");
+    assert_eq!(b["code"], "not_found");
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0014 task 15: routes and strategy on the downstream pool
+// ---------------------------------------------------------------------------
+
+fn rute_atas(upstream: Uuid, prioritas: i64, bobot: i64, aktif: bool) -> Value {
+    json!({ "upstream_pool_id": upstream, "prioritas_rute": prioritas, "bobot": bobot, "aktif": aktif })
+}
+
+/// The legacy body (one id plus flat allocation) still works and returns what HEAD returned, plus `strategi_rute` and
+/// `rute`.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn downstream_bentuk_lama_mengembalikan_respons_head_ditambah_rute() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let upstream = buat_upstream(&u, &c, u.provider(pa).await).await;
+
+    let mut a = body_downstream(&nama_unik("dp-lama"), upstream);
+    a["alokasi_jenis"] = json!("exact");
+    a["alokasi_nilai"] = json!(600);
+    a["sifat"] = json!("reserved");
+    let (s, b) = u.kirim(Method::POST, DOWNSTREAM, &c, Some(a)).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    // The fields of HEAD, unchanged.
+    assert_eq!(b["upstream_pool_ids"], json!([upstream]));
+    assert_eq!(b["alokasi_jenis"], "exact");
+    assert_eq!(b["alokasi_nilai"], 600.0);
+    assert_eq!(b["sifat"], "reserved");
+    assert_eq!(b["boleh_pinjam"], false);
+    assert_eq!(b["prioritas"], 1);
+    assert_eq!(b["aktif"], true);
+    // The new ones.
+    assert_eq!(b["strategi_rute"], "urutan");
+    assert_eq!(
+        b["rute"],
+        json!([{
+            "upstream_pool_id": upstream, "prioritas_rute": 1, "bobot": 1, "aktif": true,
+            "alokasi_jenis": "exact", "alokasi_nilai": 600.0, "sifat": "reserved", "boleh_pinjam": false
+        }])
+    );
+}
+
+/// A body with `rute` and no `upstream_pool_ids` passes the required-fields check; three routes round-trip, the flat
+/// allocation fields are null (only `boleh_pinjam` is true), a PUT can switch a route off and change the strategy, and
+/// the audit rows carry `strategi_rute` and `rute`.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn downstream_tiga_rute_round_trip_sakelar_dan_audit() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let provider = u.provider(pa).await;
+    let a = buat_upstream(&u, &c, provider).await;
+    let b = buat_upstream(&u, &c, provider).await;
+    let d = buat_upstream(&u, &c, provider).await;
+
+    let nama = nama_unik("dp-tiga");
+    let (s, baru) = u
+        .kirim(
+            Method::POST,
+            DOWNSTREAM,
+            &c,
+            Some(json!({
+                "nama": nama, "strategi_rute": "berbobot",
+                "rute": [rute_atas(a, 2, 5, true), rute_atas(b, 1, 3, true), rute_atas(d, 2, 1, false)]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{baru}");
+    let id: Uuid = baru["downstream_pool_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(baru["strategi_rute"], "berbobot");
+    // Ordered by (prioritas_rute, upstream_pool_id): b first, then a and d in id order.
+    let mut dua = [a, d];
+    dua.sort();
+    assert_eq!(
+        baru["upstream_pool_ids"],
+        json!([b, dua[0], dua[1]]),
+        "{baru}"
+    );
+    let rute = baru["rute"].as_array().unwrap();
+    assert_eq!(rute.len(), 3);
+    assert_eq!(rute[0]["upstream_pool_id"], b.to_string().as_str());
+    assert_eq!(
+        (
+            rute[0]["prioritas_rute"].as_i64(),
+            rute[0]["bobot"].as_i64()
+        ),
+        (Some(1), Some(3))
+    );
+    let rute_d = rute
+        .iter()
+        .find(|r| r["upstream_pool_id"] == d.to_string().as_str())
+        .unwrap();
+    assert_eq!(rute_d["aktif"], false);
+    assert!(
+        rute.iter()
+            .all(|r| r["alokasi_jenis"].is_null() && r["boleh_pinjam"] == true)
+    );
+    // Flat fields: null except boleh_pinjam (ADR-0014 D11 butir 3).
+    assert!(
+        baru["alokasi_jenis"].is_null()
+            && baru["alokasi_nilai"].is_null()
+            && baru["sifat"].is_null()
+    );
+    assert_eq!(baru["boleh_pinjam"], true);
+
+    let (s, g) = u
+        .kirim(Method::GET, &format!("{DOWNSTREAM}/{id}"), &c, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(g, baru, "GET equals the create response");
+
+    // PUT: switch a off, change the strategy; a later PUT without `strategi_rute` resets it to `urutan`.
+    let (s, ubah) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({
+                "nama": nama, "strategi_rute": "round_robin", "alasan": ALASAN,
+                "rute": [rute_atas(a, 2, 5, false), rute_atas(b, 1, 3, true), rute_atas(d, 2, 1, false)]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{ubah}");
+    assert_eq!(ubah["strategi_rute"], "round_robin");
+    let rute_a = ubah["rute"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["upstream_pool_id"] == a.to_string().as_str())
+        .unwrap();
+    assert_eq!(rute_a["aktif"], false);
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM downstream_pool_rute WHERE downstream_pool_id = $1 AND aktif",
+    )
+    .bind(id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    let (s, reset) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({ "nama": nama, "alasan": ALASAN, "rute": [rute_atas(b, 1, 3, true)] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{reset}");
+    assert_eq!(reset["strategi_rute"], "urutan");
+    assert_eq!(reset["rute"].as_array().unwrap().len(), 1);
+
+    // Audit: one row per write, with the strategy and the routes in nilai_baru.
+    let audit: Vec<(String, Option<Value>, Option<Value>)> = sqlx::query_as(
+        "SELECT aksi, nilai_lama, nilai_baru FROM audit_konfigurasi \
+         WHERE entitas_jenis = 'downstream_pool' AND entitas_id = $1 ORDER BY terjadi_at",
+    )
+    .bind(id)
+    .fetch_all(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(),
+        ["buat", "ubah", "ubah"]
+    );
+    let baru_1 = audit[0].2.as_ref().unwrap();
+    assert_eq!(baru_1["strategi_rute"], "berbobot");
+    assert_eq!(baru_1["rute"].as_array().unwrap().len(), 3);
+    let (lama_2, baru_2) = (audit[1].1.as_ref().unwrap(), audit[1].2.as_ref().unwrap());
+    assert_eq!(lama_2["strategi_rute"], "berbobot");
+    assert_eq!(baru_2["strategi_rute"], "round_robin");
+}
+
+/// The 422 matrix of the route body. Every refusal writes nothing.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn downstream_rute_422_bentuk_jumlah_ganda_rentang_alokasi_dan_provider() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let p1 = u.provider(pa).await;
+    let p2 = u.provider(pa).await;
+    let a = buat_upstream(&u, &c, p1).await;
+    let b = buat_upstream(&u, &c, p1).await;
+    let lain = buat_upstream(&u, &c, p2).await;
+    let n = nama_unik("dp-matriks");
+
+    let kirim = |extra: Value| {
+        let mut body = extra;
+        body["nama"] = json!(n);
+        u.kirim(Method::POST, DOWNSTREAM, &c, Some(body))
+    };
+
+    // Both shapes together.
+    let (s, r) =
+        kirim(json!({ "upstream_pool_ids": [a], "rute": [rute_atas(a, 1, 1, true)] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [("upstream_pool_ids".to_owned(), "not_allowed".to_owned())]
+    );
+    // Neither shape.
+    let (s, r) = kirim(json!({})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(kode_error(&r), [("rute".to_owned(), "missing".to_owned())]);
+    // Zero and eleven routes.
+    let (s, r) = kirim(json!({ "rute": [] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [("rute".to_owned(), "invalid_count".to_owned())]
+    );
+    let mut sebelas = Vec::new();
+    for _ in 0..11 {
+        sebelas.push(rute_atas(buat_upstream(&u, &c, p1).await, 1, 1, true));
+    }
+    let (s, r) = kirim(json!({ "rute": sebelas })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [("rute".to_owned(), "invalid_count".to_owned())]
+    );
+    assert_eq!(r["errors"][0]["ctx"]["limit"], 10.0);
+    // Duplicate id, range, none active.
+    let (s, r) =
+        kirim(json!({ "rute": [rute_atas(a, 1, 1, true), rute_atas(a, 1, 1, true)] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [("rute/1/upstream_pool_id".to_owned(), "repeated".to_owned())]
+    );
+    let (s, r) = kirim(json!({ "rute": [rute_atas(a, 101, 1001, true)] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [
+            (
+                "rute/0/prioritas_rute".to_owned(),
+                "out_of_range".to_owned()
+            ),
+            ("rute/0/bobot".to_owned(), "out_of_range".to_owned())
+        ]
+    );
+    let (s, r) =
+        kirim(json!({ "rute": [rute_atas(a, 1, 1, false), rute_atas(b, 1, 1, false)] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [("rute".to_owned(), "at_least_one_active".to_owned())]
+    );
+    // Unknown upstream pool.
+    let (s, r) = kirim(json!({ "rute": [rute_atas(Uuid::now_v7(), 1, 1, true)] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [(
+            "rute/0/upstream_pool_id".to_owned(),
+            "does_not_exist".to_owned()
+        )]
+    );
+    // Allocation on two routes (ADR-0014 D12).
+    let mut dua = vec![rute_atas(a, 1, 1, true), rute_atas(b, 2, 1, true)];
+    dua[0]["alokasi_jenis"] = json!("exact");
+    dua[0]["alokasi_nilai"] = json!(5);
+    dua[0]["sifat"] = json!("reserved");
+    let (s, r) = kirim(json!({ "rute": dua })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    let kode = kode_error(&r);
+    assert_eq!(kode.len(), 3, "{r}");
+    assert!(
+        kode.iter()
+            .all(|(_, t)| t == "multi_route_allocation_unsupported"),
+        "{kode:?}"
+    );
+    // Two providers on two routes.
+    let (s, r) =
+        kirim(json!({ "rute": [rute_atas(a, 1, 1, true), rute_atas(lain, 2, 1, true)] })).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [(
+            "rute/1/upstream_pool_id".to_owned(),
+            "provider_mismatch".to_owned()
+        )]
+    );
+    let ada: i64 = sqlx::query_scalar("SELECT count(*) FROM downstream_pool WHERE nama = $1")
+        .bind(&n)
+        .fetch_one(&u.su)
+        .await
+        .unwrap();
+    assert_eq!(ada, 0, "no refusal wrote a row");
+
+    // A single route is not checked against anything else (R-1).
+    let (s, r) = u
+        .kirim(
+            Method::POST,
+            DOWNSTREAM,
+            &c,
+            Some(json!({ "nama": nama_unik("dp-satu"), "rute": [rute_atas(lain, 1, 1, true)] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+}
+
+/// The provider rule counts the endpoints of the pool too: a single-route pool whose endpoint has another provider than
+/// its route can still be edited (R-1), but a second route is refused as `provider_mismatch` on the route list.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn downstream_endpoint_provider_lain_menolak_rute_kedua_bukan_rute_pertama() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let p_ep = u.provider(pa).await;
+    let p_up = u.provider(pa).await;
+    let a = buat_upstream(&u, &c, p_up).await;
+    let b = buat_upstream(&u, &c, p_up).await;
+
+    let nama = nama_unik("dp-ep");
+    let (s, dp) = u
+        .kirim(
+            Method::POST,
+            DOWNSTREAM,
+            &c,
+            Some(body_downstream(&nama, a)),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{dp}");
+    let id: Uuid = dp["downstream_pool_id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "INSERT INTO downstream_endpoint (downstream_endpoint_id, nama, provider_id, downstream_pool_id) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(nama_unik("ep"))
+    .bind(p_ep)
+    .bind(id)
+    .execute(&u.su)
+    .await
+    .unwrap();
+
+    // One route whose provider differs from the endpoint's: still editable.
+    let (s, r) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({ "nama": nama, "alasan": ALASAN, "upstream_pool_ids": [b] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    // Two routes: refused, and the pool keeps its single route.
+    let (s, r) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({
+                "nama": nama, "alasan": ALASAN,
+                "rute": [rute_atas(a, 1, 1, true), rute_atas(b, 2, 1, true)]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    let kode = kode_error(&r);
+    assert!(!kode.is_empty());
+    assert!(
+        kode.iter().all(|(_, t)| t == "provider_mismatch"),
+        "{kode:?}"
+    );
+    let (_, g) = u
+        .kirim(Method::GET, &format!("{DOWNSTREAM}/{id}"), &c, None)
+        .await;
+    assert_eq!(g["upstream_pool_ids"], json!([b]));
+}
+
+/// A PUT in the old shape (`upstream_pool_ids`) on a pool that has two or more routes would flatten it to one route and reset
+/// its strategy. It is refused with 422 `legacy_shape_on_multi_route`; the pool is unchanged, and the old shape still works on
+/// a single-route pool.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL; jalankan lewat `make -C backend uji-pg`"]
+async fn downstream_put_bentuk_lama_pada_pool_multi_rute_ditolak_422() {
+    let u = siapkan().await;
+    let (pa, c) = u.pengguna("platform_admin").await;
+    let provider = u.provider(pa).await;
+    let a = buat_upstream(&u, &c, provider).await;
+    let b = buat_upstream(&u, &c, provider).await;
+    let nama = nama_unik("dp-lama-multi");
+    let (s, dp) = u
+        .kirim(
+            Method::POST,
+            DOWNSTREAM,
+            &c,
+            Some(json!({
+                "nama": nama, "strategi_rute": "berbobot",
+                "rute": [rute_atas(a, 1, 3, true), rute_atas(b, 2, 1, true)]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{dp}");
+    let id: Uuid = dp["downstream_pool_id"].as_str().unwrap().parse().unwrap();
+
+    let (s, r) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({ "nama": nama, "alasan": ALASAN, "upstream_pool_ids": [a] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    assert_eq!(
+        kode_error(&r),
+        [(
+            "upstream_pool_ids".to_owned(),
+            "legacy_shape_on_multi_route".to_owned()
+        )]
+    );
+    let msg = r["errors"][0]["msg"].as_str().unwrap();
+    assert!(
+        msg.contains("rute") && msg.contains("strategi_rute"),
+        "{msg}"
+    );
+    let (_, g) = u
+        .kirim(Method::GET, &format!("{DOWNSTREAM}/{id}"), &c, None)
+        .await;
+    assert_eq!(g, dp, "the pool is unchanged");
+
+    // The new shape on the same pool still works, and so does the old shape once the pool has one route.
+    let (s, r) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({ "nama": nama, "alasan": ALASAN, "rute": [rute_atas(a, 1, 1, true)] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, r) = u
+        .kirim(
+            Method::PUT,
+            &format!("{DOWNSTREAM}/{id}"),
+            &c,
+            Some(json!({ "nama": nama, "alasan": ALASAN, "upstream_pool_ids": [b] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
 }

@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-repository.workspace = true
 
 [lints]
 workspace = true
@@ -29,6 +28,8 @@ tokio = { workspace = true }
 tokio-util = { workspace = true }
 axum = { workspace = true }
 axum-extra = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
 serde = { workspace = true }
@@ -54,6 +55,8 @@ regex = { workspace = true }
 # Integration tests capture the log stream to prove a secret value never reaches
 # it (ARC-48 AC-6).
 tracing-subscriber = { workspace = true }
+# Uji tangkap log: rekaman `log` (reqwest) dijembatani ke tracing seperti pada `.init()` produksi.
+tracing-log = "0.2"
 # Membaca `openapi/*.yaml` hasil generate di test AC-8.
 yaml_serde = { workspace = true }
 # Mock provider HTTP untuk jalur sync end-to-end (ARC-66).

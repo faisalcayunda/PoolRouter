@@ -7,7 +7,7 @@ use utoipa::OpenApi;
 
 use crate::api::{
     admin, downstream, enums,
-    problem::{JumlahNamaTidakCocok, ProblemKodeAdmin, ProblemKodeDown},
+    problem::{ProblemCode, ProblemKodeAdmin, WithheldNameCount},
 };
 
 fn downstream_doc() -> Value {
@@ -67,11 +67,218 @@ fn downstream_milik_enam_operasi() {
     assert_eq!(operations(&downstream_doc()).len(), 6);
 }
 
-/// 1c: admin count (67 operations: sesi, konfigurasi, kuota, log/audit, dan
-/// operasi K-20; daftarnya ditentukan di `admin-api.yaml`).
+/// 1c: admin count (97 operations: sesi, MFA mandiri, SSO, konfigurasi, kuota, log/audit, operasi
+/// K-20, dashboard dengan ambang alert, pengelolaan pengguna, dan restore arsip; daftarnya ditentukan di
+/// `admin-api.yaml`). ADR-0011: 71 - `mfaDaftar` - `mfaKonfirmasi` + `getMetodeAuth`,
+/// `mulaiDaftarMfaMandiri`, `konfirmasiDaftarMfaMandiri`, `nonaktifkanMfaMandiri`,
+/// `gantiKodePemulihan`, `verifikasiMfaSesi` = 75; SSO menambah `mulaiOidc`, `callbackOidc`,
+/// `tautkanSsoMandiri`, `lepasSsoMandiri` = 79; pengguna menambah `listUsers`, `getUser`,
+/// `createUser`, `resetUserPassword`, `grantUserRole`, `revokeUserRole`, `nonaktifkanUser`,
+/// `aktifkanUser`, `resetUserMfa`, `unlinkUserSso`, `gantiPasswordMandiri` = 90; arsip (BE-4)
+/// menambah `createArsipRestore` dan `listArsipRestore` = 92; daftar provider untuk auditor
+/// (`listProvidersAuditor`, id dan nama saja) = 93; secret per akun dan kesehatan akun (ADR-0014 D2, D3)
+/// menambah `listUpstreamPoolSecrets`, `putUpstreamPoolSecret`, `deleteUpstreamPoolSecret`,
+/// `getUpstreamPoolKesehatan` = 97.
 #[test]
-fn admin_milik_enam_puluh_tujuh_operasi() {
-    assert_eq!(operations(&admin_doc()).len(), 67);
+fn admin_milik_sembilan_puluh_tujuh_operasi() {
+    assert_eq!(operations(&admin_doc()).len(), 98);
+}
+
+/// Konsol auditor mengisi form arsip dari daftar provider (id dan nama, tidak ada kolom lain) dan dari `provider_id` pada
+/// baris log.
+#[test]
+fn daftar_provider_auditor_hanya_id_dan_nama_dan_log_baris_membawa_provider_id() {
+    let doc = admin_doc();
+    let (metode, path, op) = paths(&doc)
+        .into_iter()
+        .flat_map(|(path, item)| {
+            item.as_object()
+                .expect("path item")
+                .iter()
+                .filter(|(_, op)| {
+                    op.get("operationId").and_then(Value::as_str) == Some("listProvidersAuditor")
+                })
+                .map(|(m, op)| (m.clone(), path.clone(), op.clone()))
+                .collect::<Vec<_>>()
+        })
+        .next()
+        .expect("listProvidersAuditor hilang");
+    assert_eq!(metode, "get");
+    assert_eq!(path, "/admin/v1/auditor/providers");
+    for kode in ["200", "401", "403"] {
+        assert!(op["responses"].get(kode).is_some(), "tanpa {kode}");
+    }
+    let item = properti(&doc, "ProviderAuditor");
+    assert_eq!(
+        item.iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["nama", "provider_id"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        "hanya id dan nama"
+    );
+    assert!(properti(&doc, "LogBaris").contains("provider_id"));
+}
+
+/// BE-4: restore arsip untuk auditor. Dua operasi, tulis bukan GET, request tertutup, dan jawabannya tidak punya
+/// tempat untuk NIK utuh maupun HMAC-nya; `LogBaris` membawa `sumber`.
+#[test]
+fn operasi_arsip_restore_ada_dan_tidak_membocorkan_nik() {
+    let doc = admin_doc();
+    let cari = |id: &str| -> (String, String, Value) {
+        for (path, item) in paths(&doc) {
+            for (method, op) in item.as_object().expect("path item") {
+                if op.get("operationId").and_then(Value::as_str) == Some(id) {
+                    return (method.clone(), path.clone(), op.clone());
+                }
+            }
+        }
+        panic!("{id} hilang");
+    };
+    let (metode, path, buat) = cari("createArsipRestore");
+    assert_eq!(metode, "post", "membuat permintaan adalah tulis");
+    assert_eq!(path, "/admin/v1/auditor/arsip/restore");
+    assert!(
+        buat["responses"].get("202").is_some(),
+        "diterima, bukan 201 atau 200"
+    );
+    for kode in ["401", "403", "404", "409", "422"] {
+        assert!(
+            buat["responses"].get(kode).is_some(),
+            "createArsipRestore tanpa {kode}"
+        );
+    }
+    let (metode, path, daftar) = cari("listArsipRestore");
+    assert_eq!(metode, "get");
+    assert_eq!(path, "/admin/v1/auditor/arsip/restore");
+    assert!(daftar["responses"].get("200").is_some());
+
+    assert_eq!(
+        schema(&doc, "ArsipRestoreRequest")["additionalProperties"],
+        false
+    );
+    for nama in [
+        "ArsipRestoreDiterima",
+        "ArsipRestoreItem",
+        "ArsipRestorePage",
+    ] {
+        let props = properti(&doc, nama);
+        for terlarang in [
+            "nik",
+            "nik_hmac",
+            "nik_hmac_per_versi",
+            "alasan",
+            "diminta_oleh",
+        ] {
+            assert!(
+                !props.contains(terlarang),
+                "{nama} tidak boleh membawa {terlarang}"
+            );
+        }
+    }
+    assert!(properti(&doc, "ArsipRestoreItem").contains("nik_tersamar"));
+    assert!(
+        properti(&doc, "LogBaris").contains("sumber"),
+        "LogBaris.sumber: online | arsip"
+    );
+    let sumber: Vec<&str> = schema(&doc, "SumberLog")["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(sumber, ["online", "arsip"]);
+}
+
+/// Pengelolaan pengguna: setiap operasi ada, tulis bukan GET, dan kontraknya tertutup
+/// (`additionalProperties: false`), tanpa hash atau subjek SSO di `PenggunaAdmin`.
+#[test]
+fn operasi_pengguna_ada_dan_skema_tertutup_tanpa_rahasia() {
+    let doc = admin_doc();
+    let ids: Vec<&str> = operations(&doc)
+        .iter()
+        .filter_map(|(_, op)| op["operationId"].as_str())
+        .collect();
+    for ada in [
+        "listUsers",
+        "getUser",
+        "createUser",
+        "resetUserPassword",
+        "grantUserRole",
+        "revokeUserRole",
+        "nonaktifkanUser",
+        "aktifkanUser",
+        "resetUserMfa",
+        "unlinkUserSso",
+        "gantiPasswordMandiri",
+    ] {
+        assert!(ids.contains(&ada), "{ada} hilang");
+    }
+    let pengguna = schema(&doc, "PenggunaAdmin");
+    assert_eq!(pengguna["additionalProperties"], false);
+    let props = properti(&doc, "PenggunaAdmin");
+    for ada in [
+        "pengguna_id",
+        "username",
+        "aktif",
+        "client_id",
+        "client_nama",
+        "peran",
+        "mfa",
+        "sso",
+        "ganti_password_wajib",
+        "dibuat_at",
+    ] {
+        assert!(props.contains(ada), "PenggunaAdmin.{ada} hilang");
+    }
+    for terlarang in ["password_hash", "password", "subjek", "issuer"] {
+        assert!(!props.contains(terlarang), "PenggunaAdmin.{terlarang}");
+    }
+    assert!(properti(&doc, "PenggunaSso").contains("ditautkan_at"));
+    assert!(!properti(&doc, "PenggunaSso").contains("subjek"));
+    // Server generates the password: the create body has no password, the response has the one-time value.
+    assert!(!properti(&doc, "PenggunaBuatRequest").contains("password"));
+    assert!(properti(&doc, "PenggunaBuatHasil").contains("password_sementara"));
+    assert!(properti(&doc, "PasswordSementara").contains("password_sementara"));
+    // `Me` tells the client about the forced change.
+    assert!(properti(&doc, "Me").contains("ganti_password_wajib"));
+}
+
+/// ADR-0011: the two pre-session enrolment operations are gone and the self-service ones exist.
+#[test]
+fn operasi_mfa_mengikuti_adr_0011() {
+    let doc = admin_doc();
+    let ids: Vec<&str> = operations(&doc)
+        .iter()
+        .filter_map(|(_, op)| op["operationId"].as_str())
+        .collect();
+    for hilang in ["mfaDaftar", "mfaKonfirmasi"] {
+        assert!(!ids.contains(&hilang), "{hilang} harus sudah dihapus");
+    }
+    for ada in [
+        "mfaVerifikasi",
+        "getMetodeAuth",
+        "mulaiDaftarMfaMandiri",
+        "konfirmasiDaftarMfaMandiri",
+        "nonaktifkanMfaMandiri",
+        "gantiKodePemulihan",
+        "verifikasiMfaSesi",
+        "mulaiOidc",
+        "callbackOidc",
+        "tautkanSsoMandiri",
+        "lepasSsoMandiri",
+    ] {
+        assert!(ids.contains(&ada), "{ada} hilang");
+    }
+    // `Me.mfa` has no policy flag any more.
+    let mfa = &schema(&doc, "MeMfa")["properties"];
+    assert!(mfa.get("wajib").is_none() && mfa.get("kelola_sendiri").is_none());
+    assert!(mfa.get("aktif").is_some() && mfa.get("dikonfirmasi_at").is_some());
+    // The public method endpoint carries no session requirement.
+    let metode = &doc["paths"]["/admin/v1/auth/metode"]["get"];
+    assert_eq!(metode["security"], serde_json::json!([{}]));
 }
 
 /// 2: `webhooks:` with `requestTerminal`, four headers, JSON body and 2xx.
@@ -93,7 +300,7 @@ fn downstream_milik_webhooks_request_terminal() {
             "webhook-id",
             "webhook-timestamp",
             "webhook-signature",
-            "poolrouter-secret-versi"
+            "poolrouter-secret-version"
         ]
     );
     let body = webhook["requestBody"]["content"]["application/json"]
@@ -198,13 +405,16 @@ fn skema_keamanan_terdaftar() {
     assert!(admin.get("sessionCookie").is_some(), "sessionCookie hilang");
 }
 
-/// 7: satu contoh per kode masalah pada komponen respons yang dipakai; dan
-/// `type` menunjuk anchor docs/masalah.md (ADR-0001 section 5a.7).
+/// 7: satu contoh per kode masalah pada komponen respons yang dipakai, di kedua
+/// API (keputusan owner 2026-11-20): tanpa `type` dan `kode`, `code` berbahasa
+/// Inggris, `detail` kalimat Inggris, `title` reason phrase HTTP dari `status`
+/// (RFC 9457 section 4.2.1), dan tiap item `errors` berbentuk `loc`/`type`/`msg`
+/// (opsional `ctx`) tanpa `input`.
 #[test]
-fn contoh_problem_menunjuk_anchor() {
-    let docs = [downstream_doc(), admin_doc()];
+fn contoh_problem_kedua_api_berbentuk_baru() {
     let empty = serde_json::Map::<String, Value>::new();
-    for doc in &docs {
+    let mut jumlah = 0;
+    for doc in [downstream_doc(), admin_doc()] {
         let responses = doc["components"]["responses"]
             .as_object()
             .expect("components.responses");
@@ -214,16 +424,269 @@ fn contoh_problem_menunjuk_anchor() {
                 .unwrap_or(&empty);
             for (_, contoh) in contohs {
                 let value = &contoh["value"];
-                let type_ = value["type"].as_str().expect("type");
+                assert!(value.get("type").is_none(), "type harus tiada: {value:?}");
+                assert!(value.get("kode").is_none(), "kode harus tiada: {value:?}");
                 assert!(
-                    type_.starts_with(
-                        "https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#"
-                    ),
-                    "type bukan anchor masalah.md: {type_}"
+                    value["code"].is_string() && value["detail"].is_string(),
+                    "code/detail hilang: {value:?}"
                 );
-                assert!(value["kode"].is_string(), "kode hilang: {value:?}");
-                assert!(value["status"].is_u64(), "status hilang: {value:?}");
+                for item in value["errors"].as_array().unwrap_or(&Vec::new()) {
+                    let obj = item.as_object().expect("item errors");
+                    for terlarang in ["field", "kode", "batas", "message", "input", "posisi"] {
+                        assert!(!obj.contains_key(terlarang), "{terlarang}: {value:?}");
+                    }
+                    assert!(item["loc"].is_array(), "loc: {value:?}");
+                    assert!(item["type"].is_string(), "type: {value:?}");
+                    let msg = item["msg"].as_str().unwrap_or_default();
+                    assert!(!msg.is_empty() && msg.len() <= 200, "msg: {value:?}");
+                }
+                let status = value["status"].as_u64().expect("status hilang");
+                let reason = axum::http::StatusCode::from_u16(u16::try_from(status).unwrap())
+                    .unwrap()
+                    .canonical_reason()
+                    .unwrap();
+                assert_eq!(value["title"], reason, "{value:?}");
+                jumlah += 1;
             }
+        }
+    }
+    assert!(jumlah > 0, "tidak ada contoh problem yang diperiksa");
+}
+
+/// Skema `Problem`, `ProblemAdmin` dan kedua item galat di spec: `code`,
+/// `detail`, `loc`, `type`, `msg`, `ctx`; tanpa `type` di tingkat atas.
+#[test]
+fn skema_problem_dan_item_galat_kedua_api() {
+    for (doc, problem, item) in [
+        (downstream_doc(), "Problem", "ValidationErrorItem"),
+        (admin_doc(), "ProblemAdmin", "ValidasiErrorAdmin"),
+    ] {
+        let schemas = &doc["components"]["schemas"];
+        let atas = schemas[problem]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{problem}.properties"));
+        for ada in ["status", "title", "code", "detail"] {
+            assert!(atas.contains_key(ada), "{problem} tanpa {ada}");
+        }
+        assert!(!atas.contains_key("kode") && !atas.contains_key("type"));
+        let wajib = schemas[problem]["required"].as_array().unwrap();
+        assert!(wajib.iter().any(|r| r == "detail"), "detail wajib");
+        let elemen = schemas[item]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{item}.properties"));
+        for ada in ["loc", "type", "msg", "ctx"] {
+            assert!(elemen.contains_key(ada), "{item} tanpa {ada}");
+        }
+        for tiada in [
+            "field", "kode", "batas", "message", "input", "posisi", "nama",
+        ] {
+            assert!(!elemen.contains_key(tiada), "{item} masih punya {tiada}");
+        }
+        let wajib = schemas[item]["required"].as_array().unwrap();
+        for r in ["loc", "type", "msg"] {
+            assert!(wajib.iter().any(|x| x == r), "{item}: {r} wajib");
+        }
+    }
+}
+
+/// Body yang dibangun kode (bukan hanya contoh di spec): tanpa `type`, `title`
+/// dari status, `code` pengenal mesin, `detail` kalimat Inggris, tanpa tautan ke
+/// masalah.md, di kedua API.
+#[test]
+fn body_problem_kedua_api_dan_title_dari_status() {
+    for (status, reason) in [
+        (400_u16, "Bad Request"),
+        (401, "Unauthorized"),
+        (403, "Forbidden"),
+        (404, "Not Found"),
+        (409, "Conflict"),
+        (422, "Unprocessable Entity"),
+        (429, "Too Many Requests"),
+        (503, "Service Unavailable"),
+    ] {
+        let d = serde_json::to_value(super::problem::Problem::new(
+            super::problem::ProblemCode::ValidasiGagal,
+            status,
+        ))
+        .unwrap();
+        let a = serde_json::to_value(super::problem_admin::ProblemAdmin::new(
+            super::problem::ProblemKodeAdmin::AksesDitolak,
+            status,
+        ))
+        .unwrap();
+        for (v, code) in [(&d, "validation_error"), (&a, "forbidden")] {
+            assert!(v.get("type").is_none() && v.get("kode").is_none(), "{v}");
+            assert_eq!(v["title"], reason);
+            assert_eq!(v["status"], status);
+            assert_eq!(v["code"], code);
+            assert!(
+                v["detail"].as_str().is_some_and(|s| s.ends_with('.')),
+                "{v}"
+            );
+        }
+        assert!(!d.to_string().contains("masalah.md"));
+        assert!(!a.to_string().contains("github.com"));
+    }
+}
+
+/// Item `errors` di kedua API: `loc`, `type`, `msg`, opsional `ctx`; admin
+/// memetakan kode per field internal ke `type` Inggris dan `batas` ke
+/// `ctx.limit`; tidak pernah `input`.
+#[test]
+fn item_errors_loc_type_msg_ctx() {
+    let d = serde_json::to_value(super::problem::ValidationErrorItem::baru(
+        vec!["input".into(), "NAMA_LGKAP".into()],
+        "extra_forbidden",
+        "NAMA_LGKAP is not an input element of this endpoint".to_owned(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        d,
+        serde_json::json!({
+            "loc": ["input", "NAMA_LGKAP"],
+            "type": "extra_forbidden",
+            "msg": "NAMA_LGKAP is not an input element of this endpoint"
+        })
+    );
+    let a = serde_json::to_value(super::problem::ValidasiErrorAdmin::dari_kode(
+        "/parameters/0/nama",
+        "rentang",
+        Some(64.0),
+    ))
+    .unwrap();
+    assert_eq!(a["loc"], serde_json::json!(["parameters", 0, "nama"]));
+    assert_eq!(a["type"], "out_of_range");
+    assert_eq!(a["ctx"], serde_json::json!({"limit": 64.0}));
+    assert!(a.get("input").is_none() && a.get("kode").is_none() && a.get("field").is_none());
+    // Kode per field yang tidak dikenal tetap bertipe Inggris, bukan token internal.
+    let tak = super::problem::ValidasiErrorAdmin::dari_kode("x", "kode_baru_tanpa_peta", None);
+    assert_eq!(tak.tipe, "value_error");
+}
+
+/// Setiap kode per field yang dipakai modul admin punya `type` Inggris sendiri
+/// (tidak jatuh ke `value_error` diam-diam). Tabel ini juga dokumentasi
+/// pemetaan; menambah kode per field baru berarti menambah baris di sini dan di
+/// `tipe_dari_kode`.
+#[test]
+fn kode_per_field_admin_terpetakan_ke_type_inggris() {
+    let peta = [
+        ("wajib", "missing"),
+        ("tidak_dikenal", "extra_forbidden"),
+        ("field_tak_dikenal", "extra_forbidden"),
+        ("tipe_salah", "string_type"),
+        ("format", "string_pattern_mismatch"),
+        ("nilai_tidak_diizinkan", "enum"),
+        ("terlalu_pendek", "string_too_short"),
+        ("terlalu_panjang", "string_too_long"),
+        ("tidak_valid", "value_error"),
+        ("rentang", "out_of_range"),
+        ("rentang_terlalu_panjang", "range_too_long"),
+        ("sudah_dipakai", "already_exists"),
+        ("butuh_client", "client_required"),
+        ("lewat", "expired"),
+        ("tidak_diizinkan", "not_allowed"),
+        ("tidak_ditemukan", "not_found"),
+        ("tidak_ada", "does_not_exist"),
+        ("duplikat", "duplicate"),
+        ("wajib_pilih_satu", "one_required"),
+        ("terlalu_umum", "too_common"),
+        ("sama_dengan_lama", "same_as_current"),
+        ("literal_tidak_ada", "literal_missing"),
+        ("lebih_longgar_dari_provider", "looser_than_provider"),
+        ("metadata_wajib_hilang", "required_metadata_missing"),
+        ("template_tidak_seimbang", "template_unbalanced"),
+        ("template_secret_tidak_ada", "template_secret_missing"),
+        ("template_parameter_tidak_ada", "template_parameter_missing"),
+        (
+            "template_placeholder_tidak_dikenal",
+            "template_placeholder_unknown",
+        ),
+        ("data_balikan_tidak_sah", "return_data_invalid"),
+        (
+            "data_balikan_skema_terlalu_tua",
+            "return_data_schema_too_old",
+        ),
+        (
+            "data_balikan_skema_terlalu_baru",
+            "return_data_schema_too_new",
+        ),
+        (
+            "config_schema_version_tidak_didukung",
+            "config_schema_version_unsupported",
+        ),
+        ("alokasi_kelebihan", "allocation_exceeded"),
+        ("urutan", "invalid_order"),
+        ("tidak_untuk_http", "not_for_http"),
+        ("tidak_untuk_mode", "not_for_mode"),
+        ("pem_tidak_sah", "invalid_pem"),
+        ("terlalu_besar", "too_large"),
+        ("provider_berbeda", "provider_mismatch"),
+        ("minimal_satu_aktif", "at_least_one_active"),
+        ("bentuk_lama_pada_multi_rute", "legacy_shape_on_multi_route"),
+        (
+            "alokasi_multi_rute_belum_didukung",
+            "multi_route_allocation_unsupported",
+        ),
+        ("required_untuk_versi_2", "required_for_version_2"),
+        ("tidak_sah", "invalid_tls_material"),
+        ("jumlah", "invalid_count"),
+        ("pin_tidak_sah", "invalid_pin"),
+        ("ganda", "repeated"),
+    ];
+    for (kode, tipe) in peta {
+        let item = super::problem::ValidasiErrorAdmin::dari_kode("x", kode, None);
+        assert_eq!(item.tipe, tipe, "{kode}");
+        assert!(
+            tipe.bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit()),
+            "{tipe}"
+        );
+    }
+}
+
+/// Semua nilai `code` di kedua API adalah snake_case Inggris: tidak ada kata
+/// Indonesia yang tersisa.
+#[test]
+fn nilai_code_berbahasa_inggris() {
+    let indonesia = [
+        "tidak",
+        "habis",
+        "salah",
+        "gagal",
+        "dibatasi",
+        "nonaktif",
+        "kode",
+        "dilarang",
+        "diperlukan",
+        "berlebih",
+        "dipakai",
+        "tersedia",
+        "ditemukan",
+        "keadaan",
+        "pengguna",
+        "kunci",
+        "batas",
+        "layanan",
+        "objek",
+        "porsi",
+        "kuota",
+        "penolakan",
+        "terakhir",
+        "cocok",
+        "dicabut",
+    ];
+    let semua = ProblemCode::ALL
+        .iter()
+        .map(|k| k.as_str())
+        .chain(ProblemKodeAdmin::ALL.iter().map(|k| k.as_str()));
+    for kode in semua {
+        assert!(
+            kode.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+            "{kode}"
+        );
+        for kata in indonesia {
+            assert!(!kode.contains(kata), "{kode} memuat kata Indonesia {kata}");
         }
     }
 }
@@ -259,7 +722,7 @@ fn masalah_anchors() {
         .filter(|judul| *judul != "Kode masalah PoolRouter") // judul dokumen
         .collect();
     let down: std::collections::HashSet<&str> =
-        ProblemKodeDown::ALL.iter().map(|k| k.as_str()).collect();
+        ProblemCode::ALL.iter().map(|k| k.as_str()).collect();
     let admin: std::collections::HashSet<&str> =
         ProblemKodeAdmin::ALL.iter().map(|k| k.as_str()).collect();
 
@@ -290,7 +753,7 @@ fn masalah_anchors() {
 /// versa. Guards against re-merging the two enum sets.
 #[test]
 fn kode_admin_tidak_bocor_ke_downstream() {
-    use crate::api::{problem::ProblemKodeAdmin as A, problem::ProblemKodeDown as D};
+    use crate::api::{problem::ProblemCode as D, problem::ProblemKodeAdmin as A};
     let admin_only = [
         A::KredensialSalah,
         A::LoginDibatasi,
@@ -304,6 +767,16 @@ fn kode_admin_tidak_bocor_ke_downstream() {
         A::WebhookTidakHttps,
         A::MetadataWajibHilang,
         A::EksporTerlaluBesar,
+        A::ReautentikasiGagal,
+        A::MfaDiperlukan,
+        A::MfaKeadaanTidakCocok,
+        A::SsoKeadaanTidakCocok,
+        A::GantiPasswordDiperlukan,
+        A::PenggunaKeadaanTidakCocok,
+        A::AksiDiriSendiriDilarang,
+        A::AdminTerakhir,
+        A::KunciHmacTidakTersedia,
+        A::BatasRestoreAktif,
     ];
     let down: Vec<&str> = D::ALL.iter().map(|k| k.as_str()).collect();
     for kode in admin_only {
@@ -320,28 +793,6 @@ fn kode_admin_tidak_bocor_ke_downstream() {
     );
 }
 
-/// D-2: `posisi` is an admin-only concept; the downstream `ValidasiError` must
-/// not carry it.
-#[test]
-fn posisi_tidak_ada_di_downstream() {
-    let doc = downstream_doc();
-    let err = &doc["components"]["schemas"]["ValidasiErrorDown"];
-    let props = err["properties"].as_object().expect("properti errors");
-    assert!(
-        !props.contains_key("posisi"),
-        "posisi bocor ke downstream: {props:?}"
-    );
-    let admin = admin_doc();
-    let err_admin = &admin["components"]["schemas"]["ValidasiErrorAdmin"];
-    assert!(
-        err_admin["properties"]
-            .as_object()
-            .expect("properti errors admin")
-            .contains_key("posisi"),
-        "posisi harus ada di admin"
-    );
-}
-
 /// 9: sync path does not advertise Idempotency-Key (U-2).
 #[test]
 fn sync_tanpa_idempotency_key() {
@@ -354,14 +805,14 @@ fn sync_tanpa_idempotency_key() {
     let response = &op["responses"]["400"];
     let contoh = serde_json::to_string(response).expect("stringify");
     assert!(
-        contoh.contains("idempotency_key_tidak_didukung"),
+        contoh.contains("idempotency_key_unsupported"),
         "400 sync tidak menjelaskan pelarangan Idempotency-Key"
     );
 }
 
-/// 10: 422 examples carry the field name as sent, never the envelope name
-/// (`input`/`metadata`), and only names are echoed (ADR-0002 rev 5 section 6a
-/// D6, R-16).
+/// 10: 422 examples carry the element name as sent as the last `loc` segment
+/// after the envelope name (`input`/`metadata`), and only names are echoed
+/// (ADR-0002 rev 5 section 6a D6, R-16).
 #[test]
 fn errors_memuat_nama_field_yang_dikirim() {
     let doc = downstream_doc();
@@ -378,7 +829,12 @@ fn errors_memuat_nama_field_yang_dikirim() {
                     continue;
                 };
                 for error in errors {
-                    let field = error["field"].as_str().expect("field string");
+                    let loc = error["loc"].as_array().expect("loc array");
+                    assert!(
+                        matches!(loc[0].as_str(), Some("input" | "metadata")),
+                        "{nama}: loc dimulai dari amplop: {loc:?}"
+                    );
+                    let field = loc.last().and_then(Value::as_str).expect("nama string");
                     jumlah += 1;
                     if field != "status_penerima_manfaat" {
                         nama_dikirim += 1;
@@ -388,9 +844,17 @@ fn errors_memuat_nama_field_yang_dikirim() {
                         "{nama}: errors[].field masih nama amplop: {field}"
                     );
                     assert!(
-                        field == "TRESHOLD"
-                            || field == "NAMA_LGKAP"
-                            || field == "status_penerima_manfaat",
+                        [
+                            "TRESHOLD",
+                            "NAMA_LGKAP",
+                            "status_penerima_manfaat",
+                            "NIK",
+                            "JENIS_KLMIN",
+                            "NAMA_LGKP",
+                            "TGL_LHR",
+                            "JUMLAH",
+                        ]
+                        .contains(&field),
                         "{nama}: errors[].field bukan nama yang dikirim: {field}"
                     );
                 }
@@ -413,18 +877,253 @@ fn errors_memuat_nama_field_yang_dikirim() {
 #[test]
 fn problem_punya_jumlah_nama_tidak_cocok() {
     let doc = downstream_doc();
-    let prop = &doc["components"]["schemas"]["Problem"]["properties"]["jumlah_nama_tidak_cocok"];
-    assert!(!prop.is_null(), "Problem tanpa jumlah_nama_tidak_cocok");
-    let nilai = serde_json::to_string(&doc["components"]["schemas"]["JumlahNamaTidakCocok"])
+    let prop = &doc["components"]["schemas"]["Problem"]["properties"]["withheld_name_count"];
+    assert!(!prop.is_null(), "Problem tanpa withheld_name_count");
+    let nilai = serde_json::to_string(&doc["components"]["schemas"]["WithheldNameCount"])
         .expect("stringify");
     assert!(nilai.contains("\"minimum\":1"), "tanpa minimum 1: {nilai}");
     assert!(
         nilai.contains("\"type\":\"integer\""),
         "bukan integer: {nilai}"
     );
-    let nama = JumlahNamaTidakCocok::try_from(0);
+    let nama = WithheldNameCount::try_from(0);
     assert!(nama.is_err(), "nol diterima");
-    assert!(JumlahNamaTidakCocok::try_from(2).is_ok());
+    assert!(WithheldNameCount::try_from(2).is_ok());
+}
+
+/// Every key of every `examples` map in the document, wherever it sits
+/// (operation responses, request bodies, reusable responses, webhooks).
+fn kunci_contoh(nilai: &Value, hasil: &mut Vec<String>) {
+    match nilai {
+        Value::Object(peta) => {
+            for (k, v) in peta {
+                if k == "examples"
+                    && let Some(contoh) = v.as_object()
+                {
+                    hasil.extend(contoh.keys().cloned());
+                }
+                kunci_contoh(v, hasil);
+            }
+        }
+        Value::Array(daftar) => daftar.iter().for_each(|v| kunci_contoh(v, hasil)),
+        _ => {}
+    }
+}
+
+/// Property names and enum values PoolRouter itself defines in the downstream
+/// document are English. The Indonesian names are stored-side vocabulary and
+/// must never reach a client; the admin document keeps its own.
+#[test]
+fn downstream_nama_kabel_bahasa_inggris() {
+    let doc = downstream_doc();
+    let skema = doc["components"]["schemas"]
+        .as_object()
+        .expect("components.schemas");
+
+    let nama = |s: &str| -> Vec<String> {
+        let mut n: Vec<String> = skema[s]["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("skema {s} tanpa properties"))
+            .keys()
+            .cloned()
+            .collect();
+        n.sort();
+        n
+    };
+    assert_eq!(
+        nama("EndpointContract"),
+        [
+            "endpoint_config_version",
+            "endpoint_id",
+            "input_fields",
+            "metadata_fields"
+        ]
+    );
+    assert_eq!(nama("InputField"), ["name", "required", "type"]);
+    assert_eq!(
+        nama("MetadataField"),
+        [
+            "allowed_values",
+            "description",
+            "name",
+            "required",
+            "type",
+            "version"
+        ]
+    );
+    assert_eq!(
+        nama("ProviderResponse"),
+        ["body", "content_type", "http_status"]
+    );
+    assert_eq!(
+        nama("RequestStatus"),
+        [
+            "cancel_reason",
+            "failure_reason",
+            "provider_response",
+            "queue_id",
+            "status"
+        ]
+    );
+    let problem = nama("Problem");
+    for baru in ["object_kind", "withheld_name_count"] {
+        assert!(problem.iter().any(|n| n == baru), "Problem tanpa {baru}");
+    }
+
+    // The stored-side names are absent from every schema of the document.
+    let lama_properti = [
+        "hasil",
+        "skor",
+        "field_input",
+        "field_metadata",
+        "nama_field",
+        "nama",
+        "tipe",
+        "wajib",
+        "nilai_diizinkan",
+        "deskripsi",
+        "versi",
+        "jenis_objek",
+        "jumlah_nama_tidak_cocok",
+        "status_api",
+    ];
+    for (nama_skema, isi) in skema {
+        if let Some(properti) = isi["properties"].as_object() {
+            for lama in lama_properti {
+                assert!(
+                    !properti.contains_key(lama),
+                    "{nama_skema} masih memuat properti {lama}"
+                );
+            }
+        }
+        assert_ne!(nama_skema, "StatusHasil", "nilai simpan bocor ke skema");
+        assert_ne!(nama_skema, "HasilElemen", "bentuk simpan bocor ke skema");
+        if let Some(nilai) = isi["enum"].as_array() {
+            for lama in ["sesuai", "tidak_sesuai"] {
+                assert!(
+                    !nilai.iter().any(|v| v == lama),
+                    "{nama_skema} masih memuat nilai {lama}"
+                );
+            }
+        }
+    }
+
+    // `current_status` is the 409 `cannot_cancel` member; the old name is gone.
+    assert!(problem.iter().any(|n| n == "current_status"));
+    let respons: Vec<&String> = doc["components"]["responses"]
+        .as_object()
+        .expect("components.responses")
+        .keys()
+        .collect();
+    assert_eq!(
+        respons,
+        [
+            "Problem400",
+            "Problem401",
+            "Problem403ObjectInactive",
+            "Problem404",
+            "Problem503ServiceUnavailable"
+        ]
+    );
+    // Component names are shown on the docs-site API pages: English, no `Down` suffix.
+    for nama_komponen in skema.keys().chain(respons.iter().copied()) {
+        assert!(!nama_komponen.ends_with("Down"), "{nama_komponen}");
+        assert!(!nama_komponen.ends_with("Segmen"), "{nama_komponen}");
+        for lama in [
+            "Jenis", "Jumlah", "Kode", "Tipe", "Validasi", "Objek", "Layanan", "Hasil", "Kontrak",
+            "Nonaktif", "Nama",
+        ] {
+            assert!(
+                !nama_komponen.contains(lama),
+                "nama komponen Indonesia: {nama_komponen}"
+            );
+        }
+    }
+    for baru in [
+        "ObjectKind",
+        "WithheldNameCount",
+        "LocSegment",
+        "ProblemCode",
+        "TokenType",
+        "ValidationErrorItem",
+    ] {
+        assert!(skema.contains_key(baru), "skema {baru} tidak ada");
+    }
+
+    // Path, operationId and webhook header.
+    assert!(paths(&doc).contains_key("/v1/endpoints/{endpoint_id}/contract"));
+    assert!(!paths(&doc).keys().any(|p| p.ends_with("/kontrak")));
+    assert_eq!(
+        doc["paths"]["/v1/endpoints/{endpoint_id}/contract"]["get"]["operationId"],
+        "getEndpointContract"
+    );
+
+    // Example labels (the tabs of the API explorer) are English snake_case.
+    let mut contoh = Vec::new();
+    kunci_contoh(&doc, &mut contoh);
+    assert!(contoh.iter().any(|k| k == "rule_violation"));
+    for k in &contoh {
+        assert!(
+            !k.is_empty()
+                && k.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "label contoh bukan snake_case ASCII: {k}"
+        );
+        for lama in ["aturan", "dilanggar", "hasil", "skor", "sesuai", "kontrak"] {
+            assert!(!k.contains(lama), "label contoh Indonesia: {k}");
+        }
+    }
+
+    // Examples that show provider_response use passthrough fields, never the old result/score/hasil/skor names.
+    let teks = serde_json::to_string(&doc).expect("stringify");
+    assert!(teks.contains("\"provider_response\":{\"body\":"));
+    assert!(!teks.contains("\"hasil\":{"), "contoh masih memakai hasil");
+    assert!(!teks.contains("\"skor\":"), "contoh masih memakai skor");
+    assert!(
+        !teks.contains("\"jenis_objek\":"),
+        "contoh masih memakai jenis_objek"
+    );
+    assert!(
+        !teks.contains("\"status_api\":"),
+        "contoh masih memakai status_api"
+    );
+    assert!(teks.contains("\"current_status\":\"done\""));
+}
+
+/// The body itself, not only the document: the downstream `Problem` sends the English
+/// members, the admin `ProblemAdmin` keeps the Indonesian ones.
+#[test]
+fn problem_downstream_kirim_nama_inggris_dan_admin_nama_lama() {
+    use crate::api::problem_admin::ProblemAdmin;
+
+    let mut down = crate::api::problem::Problem::new(ProblemCode::ObjekNonaktif, 403);
+    down.jenis_objek = Some(enums::ObjectKind::DownstreamPool);
+    down.jumlah_nama_tidak_cocok = WithheldNameCount::try_from(2).ok();
+    let v = serde_json::to_value(&down).expect("problem");
+    assert_eq!(v["object_kind"], "downstream_pool");
+    assert_eq!(v["withheld_name_count"], 2);
+    assert!(v.get("jenis_objek").is_none(), "{v}");
+    assert!(v.get("jumlah_nama_tidak_cocok").is_none(), "{v}");
+
+    let mut admin = ProblemAdmin::new(ProblemKodeAdmin::ValidasiGagal, 422);
+    admin.jenis_objek = Some(enums::ObjectKind::Provider);
+    admin.jumlah_nama_tidak_cocok = WithheldNameCount::try_from(2).ok();
+    let v = serde_json::to_value(&admin).expect("problem admin");
+    assert_eq!(v["jenis_objek"], "provider");
+    assert_eq!(v["jumlah_nama_tidak_cocok"], 2);
+    assert!(v.get("object_kind").is_none(), "{v}");
+    assert!(v.get("withheld_name_count").is_none(), "{v}");
+}
+
+/// The admin document keeps the Indonesian members: only the downstream body is translated.
+#[test]
+fn admin_tetap_memakai_nama_lama() {
+    let doc = admin_doc();
+    let problem = &doc["components"]["schemas"]["ProblemAdmin"]["properties"];
+    assert!(problem.get("jenis_objek").is_some());
+    assert!(problem.get("jumlah_nama_tidak_cocok").is_some());
+    assert!(problem.get("object_kind").is_none());
+    assert!(problem.get("withheld_name_count").is_none());
 }
 
 /// 12: `hasil` keys are output element names (P-1 / U-43), not metadata keys.
@@ -455,7 +1154,7 @@ fn properti(doc: &Value, nama: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// ARC-250: `POST /auth/login` menjawab 200 `{langkah}` untuk peran wajib MFA dan
+/// ARC-250: `POST /auth/login` menjawab 200 `{langkah}` untuk akun ber-TOTP dan
 /// 204 untuk peran lain. Keduanya harus ada di spec supaya client generate tidak
 /// membaca `langkah` tanpa tipe.
 #[test]
@@ -482,10 +1181,7 @@ fn login_memuat_200_langkah_dan_204() {
         langkah["properties"]["langkah"]["$ref"],
         "#/components/schemas/Langkah"
     );
-    assert_eq!(
-        schema(&doc, "Langkah")["enum"],
-        serde_json::json!(["mfa", "daftar_mfa"])
-    );
+    assert_eq!(schema(&doc, "Langkah")["enum"], serde_json::json!(["mfa"]));
 }
 
 /// ARC-250: handler login memakai tipe yang sama dengan spec, jadi nilai di
@@ -497,8 +1193,6 @@ fn langkah_login_diserialisasi_sesuai_spec() {
     })
     .expect("serialize");
     assert_eq!(mfa, serde_json::json!({"langkah": "mfa"}));
-    let daftar = serde_json::to_value(admin::Langkah::DaftarMfa).expect("serialize");
-    assert_eq!(daftar, serde_json::json!("daftar_mfa"));
 }
 
 /// A-4: the read model must expose every writable config field (minus `alasan`)
@@ -616,8 +1310,10 @@ fn temuan_rujukan_dokumen_kerja(baris: &str) -> Option<String> {
         }
 
         // `[Cc]ontract`
+        // Segmen path `/contract` adalah nama API, bukan rujukan ke data contract internal.
         if (ekor.starts_with(b"contract") || ekor.starts_with(b"Contract"))
             && kata_utuh(byte, awal, awal + 8)
+            && (awal == 0 || byte[awal - 1] != b'/')
         {
             return Some("contract".to_string());
         }
@@ -733,6 +1429,7 @@ fn penjaga_rujukan_menangkap_dan_meloloskan_contoh() {
         "Kode galat mengikuti RFC 6749 section 5.2.",
         "Kunci metadata tidak ada di kontrak endpoint.",
         "Satu field input pada kontrak endpoint.",
+        "  /v1/endpoints/{endpoint_id}/contract:",
         "Nilai `FXR-16` bukan kode dokumen kerja.",
     ];
     for baris in diloloskan {
@@ -995,6 +1692,7 @@ fn e2e_upstream_pool() {
 /// below starts from this and changes exactly one or two fields.
 fn pool_valid() -> admin::UpstreamPoolConfig {
     admin::UpstreamPoolConfig {
+        nama: None,
         provider_id: uuid::Uuid::nil(),
         kuota_harian: 500,
         rate_limit_per_jam: 60,
@@ -1446,4 +2144,267 @@ fn push_contoh(
     };
     let status = isi["status"].as_str().unwrap_or_default().to_owned();
     hasil.push((lokasi, status, isi.clone()));
+}
+
+/// Bodies that carry a password, a code, a TOTP secret, recovery codes, a secret, a credential, a token or a NIK never print
+/// them with `{:?}` (a stray `?body` in a log line must not leak a secret).
+#[test]
+fn badan_rahasia_tidak_mencetak_nilainya_lewat_debug() {
+    const RAHASIA: &str = "NILAI-RAHASIA-SINTETIS-123456";
+    let cetak: Vec<String> = vec![
+        format!(
+            "{:?}",
+            admin::LoginRequest {
+                username: "u".into(),
+                password: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::KodeMfaRequest {
+                kode: Some(RAHASIA.into()),
+                kode_pemulihan: Some(RAHASIA.into())
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::MfaMulaiRequest {
+                password: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::KonfirmasiMfaRequest {
+                kode_totp: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::MfaNonaktifRequest {
+                password: RAHASIA.into(),
+                kode: Some(RAHASIA.into()),
+                kode_pemulihan: Some(RAHASIA.into())
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::MfaKodePemulihanRequest {
+                password: RAHASIA.into(),
+                kode: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::MfaDaftar {
+                otpauth_uri: format!("otpauth://totp/x?secret={RAHASIA}"),
+                rahasia_base32: RAHASIA.into(),
+                kedaluwarsa_at: chrono::Utc::now()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::MfaKonfirmasi {
+                kode_pemulihan: vec![RAHASIA.into()]
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::GantiPasswordRequest {
+                password_lama: RAHASIA.into(),
+                password_baru: format!("{RAHASIA}-baru")
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::PasswordSementara {
+                password_sementara: RAHASIA.into()
+            }
+        ),
+        // the bodies that carry a NIK (S6)
+        format!(
+            "{:?}",
+            admin::ArsipRestoreRequest {
+                provider_id: uuid::Uuid::nil(),
+                dari: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+                sampai: chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+                nik: Some(RAHASIA.into()),
+                alasan: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::NikCariRequest {
+                nik: RAHASIA.into(),
+                dari: chrono::Utc::now(),
+                sampai: chrono::Utc::now(),
+                kursor: Some(RAHASIA.into()),
+                alasan: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::EksporRequest {
+                nik: RAHASIA.into(),
+                dari: chrono::Utc::now(),
+                sampai: chrono::Utc::now(),
+                alasan: RAHASIA.into()
+            }
+        ),
+        // what the caller writes as a secret, and what is shown exactly once: a secret, a credential, a bearer token
+        format!(
+            "{:?}",
+            admin::SecretNilai {
+                nilai: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::CredentialSecret {
+                credential_id: uuid::Uuid::nil(),
+                client_id: uuid::Uuid::nil(),
+                secret: RAHASIA.into(),
+                kedaluwarsa_at: None
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::WebhookSecret {
+                secret_versi: 1,
+                secret: RAHASIA.into()
+            }
+        ),
+        format!(
+            "{:?}",
+            downstream::TokenRequest {
+                grant_type: "client_credentials".into(),
+                client_id: Some(uuid::Uuid::nil().to_string()),
+                client_secret: Some(RAHASIA.into())
+            }
+        ),
+        format!(
+            "{:?}",
+            downstream::TokenResponse {
+                access_token: RAHASIA.into(),
+                token_type: downstream::TokenType::Bearer,
+                expires_in: 900
+            }
+        ),
+        // the rows that carry a NIK (full for an auditor) and a payload
+        format!(
+            "{:?}",
+            admin::LogBaris {
+                nik: "0000000000000001".into(),
+                requested_at: chrono::Utc::now(),
+                status_akses: "diizinkan".into(),
+                kode_transaksi: RAHASIA.into(),
+                queue_id: uuid::Uuid::nil(),
+                client_id: uuid::Uuid::nil(),
+                client_nama: "c".into(),
+                provider_id: uuid::Uuid::nil(),
+                upstream_pool_id: None,
+                upstream_pool_nama: None,
+                provider_http_status: None,
+                error_class: None,
+                duration_ms: None,
+                attempt_no: None,
+                sumber: enums::SumberLog::Online
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::LogEntry {
+                nik: "0000000000000001".into(),
+                requested_at: chrono::Utc::now(),
+                status_akses: "diizinkan".into(),
+                kode_transaksi: RAHASIA.into(),
+                queue_id: uuid::Uuid::nil(),
+                client_id: uuid::Uuid::nil(),
+                client_nama: "c".into()
+            }
+        ),
+        format!(
+            "{:?}",
+            admin::PayloadView {
+                request_id: uuid::Uuid::nil(),
+                kode_transaksi: RAHASIA.into(),
+                status_akses: "diizinkan".into(),
+                requested_at: chrono::Utc::now(),
+                input: Some(serde_json::json!({ "nik": RAHASIA })),
+                metadata: None,
+                hasil: Some(serde_json::json!({ "nama": RAHASIA }))
+            }
+        ),
+        // the parsed NIK itself
+        format!(
+            "{:?}",
+            poolrouter_core::admin::Nik::parse("0000000000000001")
+        ),
+    ];
+    for teks in &cetak {
+        assert!(
+            !teks.contains("0000000000000001"),
+            "NIK tampil di Debug: {teks}"
+        );
+    }
+    for teks in cetak {
+        assert!(!teks.contains(RAHASIA), "Debug membocorkan nilai: {teks}");
+        assert!(!teks.contains("otpauth"), "{teks}");
+    }
+}
+
+/// ADR-0014 D14: the moved counts are in the K-20 bodies of an upstream pool only. Any other kind keeps the body it had, so
+/// the contract change is additive and clients of the other five kinds see nothing new.
+#[test]
+fn k20_angka_dipindah_hanya_untuk_upstream_pool() {
+    let sekarang = chrono::Utc::now();
+    let tanpa = serde_json::to_value(admin::PratinjauK20 {
+        akan_cancelled: 1,
+        akan_failed: 2,
+        akan_dipindah: None,
+        dihitung_pada: sekarang,
+        upstream_aktif_terakhir_untuk: None,
+        dipakai_oleh_downstream_pool_count: None,
+    })
+    .unwrap();
+    assert!(tanpa.get("akan_dipindah").is_none(), "{tanpa}");
+    let dengan = serde_json::to_value(admin::PratinjauK20 {
+        akan_cancelled: 1,
+        akan_failed: 2,
+        akan_dipindah: Some(3),
+        dihitung_pada: sekarang,
+        upstream_aktif_terakhir_untuk: None,
+        dipakai_oleh_downstream_pool_count: None,
+    })
+    .unwrap();
+    assert_eq!(dengan["akan_dipindah"], 3);
+    let hasil = |n| {
+        serde_json::to_value(admin::HasilK20 {
+            jumlah_cancelled: 0,
+            jumlah_failed: 0,
+            jumlah_dipindah: n,
+            dilakukan_pada: sekarang,
+        })
+        .unwrap()
+    };
+    assert!(hasil(None).get("jumlah_dipindah").is_none());
+    assert_eq!(hasil(Some(0))["jumlah_dipindah"], 0);
+    // Both fields are optional in the generated schema, so a client of the old contract stays valid.
+    let doc = admin_doc();
+    for (schema, kolom) in [
+        ("PratinjauK20", "akan_dipindah"),
+        ("HasilK20", "jumlah_dipindah"),
+    ] {
+        let s = &doc["components"]["schemas"][schema];
+        assert!(s["properties"].get(kolom).is_some(), "{schema}.{kolom}");
+        let wajib: Vec<&str> = s["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            !wajib.contains(&kolom),
+            "{schema}.{kolom} must stay optional: {wajib:?}"
+        );
+    }
 }

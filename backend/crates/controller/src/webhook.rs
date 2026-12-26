@@ -21,6 +21,7 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use poolrouter_core::secret::{Amplop, Brankas};
 use poolrouter_core::status_api::{StatusInternal, StatusTerpetakan, status_api};
+use poolrouter_core::webhook::metrik::{Hasil as MetrikHasil, webhook_dicatat};
 use poolrouter_core::webhook::retry as kebijakan_retry;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -142,16 +143,31 @@ pub struct Baris {
 }
 
 /// Konfigurasi webhook milik client.
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct Konfigurasi {
-    webhook_url: String,
+    webhook_url: Option<String>,
     aktif: bool,
-    secret_versi: i32,
-    secret_ciphertext: Vec<u8>,
-    secret_dek_terbungkus: Vec<u8>,
-    secret_nonce: Vec<u8>,
-    kek_id: String,
+    secret_versi: Option<i32>,
+    secret_ciphertext: Option<Vec<u8>>,
+    secret_dek_terbungkus: Option<Vec<u8>>,
+    secret_nonce: Option<Vec<u8>>,
+    kek_id: Option<String>,
 }
+
+/// The sealed secret (ciphertext, wrapped DEK, nonce) is never printed, only which version under which KEK.
+impl std::fmt::Debug for Konfigurasi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Konfigurasi")
+            .field("aktif", &self.aktif)
+            .field("secret_versi", &self.secret_versi)
+            .field("kek_id", &self.kek_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Header kiriman yang memuat versi secret; namanya sama dengan parameter webhook
+/// di `downstream-api.yaml` (dijaga uji `ac27_skema_openapi_cocok`).
+pub const HEADER_VERSI_SECRET: &str = "poolrouter-secret-version";
 
 /// Body terminal: bentuk `RequestStatus` di `downstream-api.yaml`, dibangun
 /// lewat pemetaan status R1 T1. Body tidak disimpan (AC-27).
@@ -164,21 +180,29 @@ pub fn body(baris: &Baris) -> Result<Vec<u8>, String> {
         return Err(format!("status {} tidak bisa dipolling", baris.status));
     };
     let mut objek = serde_json::json!({"queue_id": baris.request_id, "status": api});
+    let provider_response = baris
+        .output_payload
+        .as_ref()
+        .and_then(poolrouter_core::status_api::provider_response_from_value);
     match api {
         poolrouter_core::status_api::StatusApi::Done => {
-            objek["hasil"] = baris
-                .output_payload
-                .clone()
-                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(pr) = provider_response {
+                objek["provider_response"] = serde_json::json!(pr);
+            }
         }
         poolrouter_core::status_api::StatusApi::Failed => {
             if let Some(alasan) = &baris.failure_reason {
-                objek["failure_reason"] = serde_json::json!(alasan);
+                objek["failure_reason"] =
+                    serde_json::json!(poolrouter_core::status_api::failure_reason_api(alasan));
+            }
+            if let Some(pr) = provider_response {
+                objek["provider_response"] = serde_json::json!(pr);
             }
         }
         poolrouter_core::status_api::StatusApi::Cancelled => {
             if let Some(alasan) = &baris.cancel_reason {
-                objek["cancel_reason"] = serde_json::json!(alasan);
+                objek["cancel_reason"] =
+                    serde_json::json!(poolrouter_core::status_api::cancel_reason_api(alasan));
             }
         }
         _ => {}
@@ -394,9 +418,42 @@ async fn kirim_ke_jaringan(
         return Ok(HasilKirim::tidak_dikirim());
     }
 
-    let url =
-        reqwest::Url::parse(&konf.webhook_url).map_err(|_| "URL webhook tidak valid".to_owned())?;
+    let Some(webhook_url) = konf.webhook_url.as_deref() else {
+        return Ok(HasilKirim::gagal(
+            "gagal_internal",
+            "konfigurasi_belum_lengkap",
+            None,
+        ));
+    };
+    let (
+        Some(secret_versi),
+        Some(secret_ciphertext),
+        Some(secret_dek_terbungkus),
+        Some(secret_nonce),
+        Some(kek_id),
+    ) = (
+        konf.secret_versi,
+        konf.secret_ciphertext,
+        konf.secret_dek_terbungkus,
+        konf.secret_nonce,
+        konf.kek_id,
+    )
+    else {
+        return Ok(HasilKirim::gagal(
+            "gagal_internal",
+            "konfigurasi_belum_lengkap",
+            None,
+        ));
+    };
+
+    let url = reqwest::Url::parse(webhook_url).map_err(|_| "URL webhook tidak valid".to_owned())?;
     let host = url.host_str().ok_or("URL webhook tanpa host")?.to_owned();
+    // Owner decision 2026-11-24: http is allowed as well as https. The pinned connection must go to the
+    // URL's own port and the client must allow plain http, or an `http://` address would never connect.
+    let https = url.scheme() == "https";
+    let port = url
+        .port_or_known_default()
+        .unwrap_or(if https { 443 } else { 80 });
 
     // AC-29: allowlist diperiksa saat kirim, bukan saat konfigurasi disimpan.
     let diizinkan = sqlx::query_scalar::<_, bool>(
@@ -421,14 +478,13 @@ async fn kirim_ke_jaringan(
 
     let amplop = Amplop {
         nama: nama_amplop(baris.client_id),
-        ciphertext: konf.secret_ciphertext.clone(),
-        dek_terbungkus: konf.secret_dek_terbungkus.clone(),
-        nonce: konf
-            .secret_nonce
+        ciphertext: secret_ciphertext,
+        dek_terbungkus: secret_dek_terbungkus,
+        nonce: secret_nonce
             .as_slice()
             .try_into()
             .map_err(|_| "nonce secret webhook tidak 12 byte".to_owned())?,
-        kek_id: konf.kek_id.clone(),
+        kek_id,
     };
     let kunci = match brankas.dekripsi(&amplop).map_err(|e| e.to_string()) {
         Ok(nilai) => kunci_hmac(nilai.expose())?,
@@ -436,7 +492,7 @@ async fn kirim_ke_jaringan(
             return Ok(HasilKirim::gagal(
                 "gagal_internal",
                 "dekripsi_gagal",
-                Some(konf.secret_versi),
+                Some(secret_versi),
             ));
         }
     };
@@ -448,10 +504,11 @@ async fn kirim_ke_jaringan(
 
     let alamat: Vec<SocketAddr> = alamat
         .into_iter()
-        .map(|ip| SocketAddr::new(ip, 443))
+        .map(|ip| SocketAddr::new(ip, port))
         .collect();
     let klien = reqwest::Client::builder()
-        .https_only(true)
+        // Only https is pinned to TLS; an http address uses the same pinned addresses over plain TCP.
+        .https_only(https)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(BATAS_CONNECT)
         .timeout(BATAS_TOTAL)
@@ -468,7 +525,7 @@ async fn kirim_ke_jaringan(
         .header("webhook-signature", tanda)
         // AC-28: versi secret yang benar-benar dipakai kiriman ini, dibaca
         // saat kirim (CW9) sehingga rotasi berlaku untuk pengiriman berikutnya.
-        .header("poolrouter-secret-versi", konf.secret_versi.to_string())
+        .header(HEADER_VERSI_SECRET, secret_versi.to_string())
         .body(body)
         .send()
         .await;
@@ -489,7 +546,7 @@ async fn kirim_ke_jaringan(
                 hasil,
                 error_class: kelas,
                 http_status: Some(i32::from(kode)),
-                secret_versi: Some(konf.secret_versi),
+                secret_versi: Some(secret_versi),
                 responded_at: Some(sekarang),
                 duration_ms: durasi,
                 retry_after,
@@ -499,7 +556,7 @@ async fn kirim_ke_jaringan(
             hasil: "gagal_jaringan",
             error_class: Some("gagal_jaringan"),
             http_status: None,
-            secret_versi: Some(konf.secret_versi),
+            secret_versi: Some(secret_versi),
             responded_at: None,
             duration_ms: durasi,
             retry_after: None,
@@ -601,7 +658,13 @@ async fn catat(
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    tx.commit().await.map_err(|e| e.to_string())
+    tx.commit().await.map_err(|e| e.to_string())?;
+    // After the commit, so the counter never runs ahead of `webhook_log`. `tidak_dikirim`
+    // wrote no log row and is not a value of the label (`dari_str` gives `None`).
+    if let Some(label) = MetrikHasil::dari_str(hasil.hasil) {
+        webhook_dicatat(label);
+    }
+    Ok(())
 }
 
 fn status_api_terminal(internal: &str) -> &str {
@@ -617,6 +680,24 @@ fn status_api_terminal(internal: &str) -> &str {
 mod tes {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn debug_konfigurasi_tidak_memuat_byte_secret() {
+        let k = Konfigurasi {
+            webhook_url: Some("https://hook.example.test/x".to_owned()),
+            aktif: true,
+            secret_versi: Some(3),
+            secret_ciphertext: Some(vec![0xAB; 16]),
+            secret_dek_terbungkus: Some(vec![0xCD; 60]),
+            secret_nonce: Some(vec![0xEF; 12]),
+            kek_id: Some("kek-1f2e3d4c5b6a7988".to_owned()),
+        };
+        let teks = format!("{k:?}").to_lowercase();
+        assert!(teks.contains("kek-1f2e3d4c5b6a7988"));
+        for byte in ["171", "205", "239", "ab", "cd", "ef"] {
+            assert!(!teks.contains(byte), "{byte}: {teks}");
+        }
+    }
 
     /// Rentang W-07 yang dilarang (AC-29).
     #[test]
@@ -694,7 +775,11 @@ mod tes {
             attempt_count: 1,
             cancel_reason: None,
             failure_reason: None,
-            output_payload: Some(serde_json::json!({"data": {}})),
+            output_payload: Some(serde_json::json!({
+                "http_status": 200,
+                "content_type": "application/json",
+                "body": {"content": [{"NAMA_LGKP": "Sesuai (90)"}]}
+            })),
             webhook_attempt_count: 0,
             webhook_not_before: None,
         };
@@ -705,17 +790,32 @@ mod tes {
         let done = parse(dasar.clone());
         assert_eq!(done["status"], "done");
         assert!(done["queue_id"].is_string());
-        assert!(done["hasil"].is_object());
+        assert_eq!(
+            done["provider_response"],
+            serde_json::json!({
+                "http_status": 200,
+                "content_type": "application/json",
+                "body": {"content": [{"NAMA_LGKP": "Sesuai (90)"}]}
+            })
+        );
+        assert!(done.get("result").is_none(), "{done}");
+        assert!(done.get("hasil").is_none(), "{done}");
         assert!(done.get("failure_reason").is_none());
         assert!(done.get("cancel_reason").is_none());
 
         let failed = parse(Baris {
             status: "failed".to_string(),
             failure_reason: Some("du_capil_timeout".to_string()),
+            output_payload: Some(serde_json::json!({
+                "http_status": 502,
+                "content_type": "text/plain",
+                "body": "bad gateway"
+            })),
             ..dasar.clone()
         });
         assert_eq!(failed["status"], "failed");
         assert_eq!(failed["failure_reason"], "du_capil_timeout");
+        assert_eq!(failed["provider_response"]["http_status"], 502);
 
         let cancel = parse(Baris {
             status: "cancelled".to_string(),
@@ -725,12 +825,37 @@ mod tes {
         assert_eq!(cancel["status"], "cancelled");
         assert_eq!(cancel["cancel_reason"], "batch_cancel");
 
+        // The stored identifiers are translated to the API names, like polling does.
+        let failed = parse(Baris {
+            status: "failed".to_string(),
+            failure_reason: Some("timeout_sync".to_string()),
+            ..dasar.clone()
+        });
+        assert_eq!(failed["failure_reason"], "sync_timeout");
+        let cancel = parse(Baris {
+            status: "cancelled".to_string(),
+            cancel_reason: Some("dibatalkan_client".to_string()),
+            ..dasar.clone()
+        });
+        assert_eq!(cancel["cancel_reason"], "cancelled_by_client");
+
         let expired = parse(Baris {
             status: "expired".to_string(),
             ..dasar.clone()
         });
         assert_eq!(expired["status"], "expired");
+        assert!(expired.get("result").is_none());
         assert!(expired.get("hasil").is_none());
+
+        // A `done` row without a usable output omits `provider_response`.
+        for output in [None, Some(serde_json::json!({"data": {"nik": "3273"}}))] {
+            let kosong = parse(Baris {
+                output_payload: output,
+                ..dasar.clone()
+            });
+            assert!(kosong.get("provider_response").is_none(), "{kosong}");
+            assert!(kosong.get("hasil").is_none(), "{kosong}");
+        }
     }
 
     /// AC-27: kunci dan nilai status yang dipakai body ada di skema OpenAPI,
@@ -747,6 +872,31 @@ mod tes {
             .filter_map(|v| v.as_str())
             .collect();
         assert_eq!(wajib, ["queue_id", "status"]);
+        let properti = rs["properties"].as_object().expect("properties");
+        assert!(
+            properti.contains_key("provider_response"),
+            "RequestStatus tanpa provider_response"
+        );
+        assert!(
+            !properti.contains_key("hasil"),
+            "RequestStatus masih memuat hasil"
+        );
+
+        let header_webhook: Vec<&str> = doc["webhooks"]["requestTerminal"]["post"]["parameters"]
+            .as_array()
+            .expect("parameter webhook")
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert!(
+            header_webhook.contains(&HEADER_VERSI_SECRET),
+            "{header_webhook:?}"
+        );
+        assert!(!header_webhook.contains(&"poolrouter-secret-versi"));
+
+        let pr = &doc["components"]["schemas"]["ProviderResponse"];
+        assert!(pr["properties"].get("http_status").is_some());
+        assert!(pr["properties"].get("body").is_some());
 
         let status = &doc["components"]["schemas"]["ApiStatus"];
         let nilai: Vec<&str> = status["enum"]

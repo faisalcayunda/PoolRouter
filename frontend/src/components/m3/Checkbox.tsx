@@ -28,17 +28,17 @@ export function Checkbox({ className, children, ...props }: CheckboxProps) {
       <span
         aria-hidden="true"
         className={cx(
-          'flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-[2px] border-2 transition-colors',
+          'flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-extra-small border-2 transition-colors motion-reduce:transition-none',
           'border-on-surface-variant bg-transparent',
-          'group-data-[selected]:border-primary-text group-data-[selected]:bg-primary',
-          'group-data-[indeterminate]:border-primary-text group-data-[indeterminate]:bg-primary',
+          'group-data-[selected]:border-accent group-data-[selected]:bg-primary',
+          'group-data-[indeterminate]:border-accent group-data-[indeterminate]:bg-primary',
           'group-data-[disabled]:border-on-surface/38 group-data-[disabled]:bg-transparent',
         )}
       >
         <Icon
           icon={icons.check}
           className={cx(
-            'h-3.5 w-3.5 text-on-primary opacity-0 transition-opacity',
+            'h-3.5 w-3.5 text-on-primary opacity-0 transition-opacity motion-reduce:transition-none',
             'group-data-[selected]:opacity-100',
           )}
         />

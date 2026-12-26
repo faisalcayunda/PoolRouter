@@ -13,6 +13,8 @@
 //!
 //! Every value here is synthetic: no NIK, no credential, no provider secret.
 
+mod umum;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use poolrouter_core::kuota::pemulihan::{
     HasilRebuild, KUNCI_SIAP, SumberRebuild, baca_run_id, bangun_ulang, kunci_attempts,
@@ -546,4 +548,48 @@ async fn bersihkan(su: &PgPool, pool_id: Uuid) {
         .bind(&nama)
         .execute(su)
         .await;
+}
+
+/// ADR-0014 D7 butir 4 (F-10): rebuild mengatribusikan `antre` ke akun yang dibooking intake async, bukan ke rute
+/// pertama. Urutan atribusi: `upstream_pool_id` (sudah di-dispatch atau menunggu retry), lalu booking, lalu rute
+/// pertama yang aktif untuk baris F0 tanpa booking.
+#[tokio::test]
+#[ignore]
+async fn rebuild_mengatribusikan_antre_ke_akun_yang_dibooking() {
+    let su = umum::pool_su().await;
+    let db = umum::pool_controller().await;
+    let g = umum::buat_graf(&su, &umum::OpsiGraf::default()).await;
+    let b = umum::tambah_akun(&su, &g, &umum::OpsiGraf::default()).await;
+
+    // Dua request baru dibooking di B, satu baris tanpa booking (F0: rute pertama = A), satu retry yang menunggu di A
+    // walau dibooking di B (upstream_pool_id menang), dan satu yang sudah di-dispatch ke B.
+    for _ in 0..2 {
+        let r = umum::Req {
+            antre_upstream_pool_id: Some(b),
+            ..umum::Req::queued()
+        };
+        umum::buat_request(&su, &g, &r).await;
+    }
+    umum::buat_request(&su, &g, &umum::Req::queued()).await;
+    let retry = umum::Req {
+        attempt: 1,
+        antre_upstream_pool_id: Some(b),
+        ..umum::Req::queued()
+    };
+    umum::buat_request(&su, &g, &retry).await;
+    let dikirim = umum::Req {
+        status: "dispatched",
+        upstream_pool_id: Some(b),
+        antre_upstream_pool_id: Some(g.upool_id),
+        ..umum::Req::queued()
+    };
+    umum::buat_request(&su, &g, &dikirim).await;
+
+    let _kuota = umum::siapkan_redis(&db).await;
+    assert_eq!(umum::antre(g.upool_id).await, 2, "baris F0 dan retry di A");
+    assert_eq!(
+        umum::antre(b).await,
+        3,
+        "dua booking dan satu dispatched di B"
+    );
 }

@@ -182,3 +182,67 @@ async fn status_enam_entitas_mengikuti_aktif_dan_kredensial_aktif() {
         assert!(e.kontrak.is_some(), "GW3: kontrak tetap ada ({jenis})");
     }
 }
+
+/// ADR-0014 D1 butir 4: sakelar rute (`downstream_pool_rute.aktif`) mengeluarkan akun dari rotasi. Downstream pool yang
+/// semua rutenya dimatikan tidak punya upstream pool aktif, sama dengan upstream pool yang dinonaktifkan (K-20); satu
+/// rute yang masih hidup cukup. Sakelar bukan entitas K-20, jadi enam status lain tidak berubah.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL: make -C backend uji-pg"]
+async fn sakelar_rute_mematikan_status_upstream_pool_hanya_bila_tidak_ada_rute_hidup() {
+    let u = Uji::baru().await;
+    let t0 = Instant::now();
+    u.konfig.muat(u.client_id, u.endpoint_id, t0).await.unwrap();
+    let kedua = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO upstream_pool (upstream_pool_id, provider_id, nama, kuota_harian) \
+         VALUES ($1, $2, $3, 1000)",
+    )
+    .bind(kedua)
+    .bind(u.provider_id)
+    .bind(format!("akun-{}", kedua.simple()))
+    .execute(&u.admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id) VALUES ($1, $2)",
+    )
+    .bind(u.pool_id)
+    .bind(kedua)
+    .execute(&u.admin)
+    .await
+    .unwrap();
+    let ubah = |sql: &'static str, id: Uuid| {
+        let admin = u.admin.clone();
+        let pool = u.pool_id;
+        async move {
+            sqlx::query(sql)
+                .bind(pool)
+                .bind(id)
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+    };
+    let status = |t: Instant| {
+        let konfig = u.konfig.clone();
+        let (c, e) = (u.client_id, u.endpoint_id);
+        async move {
+            konfig
+                .muat(c, e, t)
+                .await
+                .unwrap()
+                .status
+                .expect("endpoint ada")
+        }
+    };
+    const MATIKAN: &str = "UPDATE downstream_pool_rute SET aktif = false WHERE downstream_pool_id = $1 AND upstream_pool_id = $2";
+
+    ubah(MATIKAN, u.upstream_id).await;
+    let s = status(t0 + TTL).await;
+    assert!(s.upstream_pool, "rute kedua masih hidup");
+
+    ubah(MATIKAN, kedua).await;
+    let s = status(t0 + TTL * 2).await;
+    assert!(!s.upstream_pool, "tidak ada rute hidup");
+    assert!(s.client && s.kredensial && s.endpoint && s.downstream_pool && s.provider);
+}

@@ -2,8 +2,9 @@
 # Menjalankan V1 (compose-lint) dan V3 (harness DinD) di runner GitHub. Runner ini memakai
 # Docker Engine untuk V1; V3 tetap memakai harness `deploy/compose/test/dind.sh` yang
 # berjalan lewat Podman rootful di runner, dengan Docker Engine sementara di dalam container.
-# Tidak ada secret repo yang dipakai. Secret uji dibuat acak saat run di direktori sementara
-# runner (mode 0700 dan file 0444), tidak disimpan dan tidak dicetak.
+# Tidak ada secret repo yang dipakai. Secret uji dibuat acak saat run dan ditulis ke satu file env
+# sementara di runner (mode 0600, ADR-0013), tidak disimpan dan tidak dicetak. Karena secret kini
+# lewat environment container, ada step yang gagal bila nilainya muncul di keluaran harness.
 name: compose-portability
 
 on:
@@ -50,28 +51,25 @@ jobs:
       - name: Siapkan secret uji dan env sementara (di luar repo)
         run: |
           set -eu
-          dir="$RUNNER_TEMP/poolrouter-secrets"
-          mkdir -p "$dir"
-          # 0755 agar UID container non-root (postgres, rabbitmq, redis) bisa menelusuri direktori
-          # ini saat dibind-mount lewat Podman rootful. Isi tetap acak per run, file 0444,
-          # dan induknya ($RUNNER_TEMP) hanya milik user runner.
-          chmod 0755 "$dir"
-          # Daftar harus sama dengan blok `secrets:` di deploy/compose/compose.yaml.
-          for f in db_password redis_password rabbitmq_password poolrouter_owner \
-                   pr_api pr_admin_api pr_controller pr_webhook pr_worker \
-                   pr_job_balikan pr_job_arsip pr_restore pr_blend \
-                   poolrouter_kek poolrouter_jwt_signing_key poolrouter_nik_hmac_key \
-                   poolrouter_idempotency_hmac_key; do
-            # Nilai acak per run, hanya untuk smoke test. Tidak dicetak.
-            openssl rand -hex 24 > "$dir/$f"
-            chmod 0444 "$dir/$f"
-            # Sensor nilai di log job, jika kebetulan tercetak oleh tool di bawahnya.
-            echo "::add-mask::$(cat "$dir/$f")"
-          done
           env_file="$RUNNER_TEMP/poolrouter.env"
-          sed "s|^POOLROUTER_SECRETS_DIR=.*|POOLROUTER_SECRETS_DIR=$dir|" \
-            deploy/compose/env/staging.env.example > "$env_file"
-          chmod 0444 "$env_file"
+          ( umask 077; : > "$env_file" )
+          # Setiap kunci secret di templat (nama berakhir PASSWORD, _KEK, atau _KEY) diganti nilai acak per run,
+          # hanya untuk smoke test: daftar kunci mengikuti templat, tidak ditulis ulang di sini. Baris lain
+          # disalin apa adanya, jadi tidak ada kunci ganda. Nilai tidak dicetak.
+          # Pengecualian: POOLROUTER_ADMIN_LOGIN_PASSWORD bukan secret (nilainya semua, platform_admin atau mati),
+          # jadi disalin apa adanya; nilai acak membuat webserver menolak start.
+          while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+              POOLROUTER_ADMIN_LOGIN_PASSWORD=*) printf '%s\n' "$line" >> "$env_file" ;;
+              [A-Z]*PASSWORD=* | [A-Z]*_KEK=* | [A-Z]*_KEY=*)
+                val=$(openssl rand -hex 24)
+                # Sensor nilai di log job, jika kebetulan tercetak oleh tool di bawahnya.
+                echo "::add-mask::$val"
+                printf '%s=%s\n' "${line%%=*}" "$val" >> "$env_file" ;;
+              *) printf '%s\n' "$line" >> "$env_file" ;;
+            esac
+          done < deploy/compose/env/staging.env.example
+          chmod 0600 "$env_file"
           echo "ENV_FILE=$env_file" >> "$GITHUB_ENV"
 
       - name: V3 harness DinD (compose-test-dind)
@@ -86,8 +84,32 @@ jobs:
           cat "$out"
           exit "$rc"
 
+      - name: Gagal bila nilai secret muncul di keluaran harness
+        run: |
+          # Secret lewat environment container (ADR-0013): buktikan nilainya tidak tercetak oleh harness.
+          # Skrip yang sama dengan dind.sh dan pemindaian log di bawah: satu pola kunci, gagal bila polanya kosong.
+          sh deploy/compose/test/scan-secrets.sh "$ENV_FILE" "$RUNNER_TEMP/v3-harness.out"
+
+      - name: Pindai log harness untuk nilai secret (sebelum cetak dan unggah)
+        id: logscan
+        if: always()
+        run: |
+          # Log di deploy/compose/test/logs ikut diunggah sebagai artefak (retensi 14 hari, publik di repo publik)
+          # dan dicetak saat gagal, dan memuat keluaran container infra. Nilai secret dari file env tidak boleh
+          # ada di sana. Step ini gagal bila ada yang cocok atau bila pemeriksaannya tidak bermakna (tanpa nilai
+          # secret di file env); step cetak dan unggah di bawah dilewati saat step ini gagal. Log ditulis root
+          # oleh sudo, jadi dipindai dengan sudo. POOLROUTER_ADMIN_LOGIN_PASSWORD dikecualikan di scan-secrets.sh.
+          set -eu
+          dir=deploy/compose/test/logs
+          if ! sudo find "$dir" -type f 2>/dev/null | grep -q .; then
+            echo "tidak ada log harness: tidak ada yang dipindai"
+            exit 0
+          fi
+          [ -n "${ENV_FILE:-}" ] && [ -f "$ENV_FILE" ] || { echo "file env tidak ada: log tidak bisa dipindai dan tidak diunggah" >&2; exit 1; }
+          sudo sh deploy/compose/test/scan-secrets.sh "$ENV_FILE" "$dir"
+
       - name: Cetak log harness saat V3 gagal
-        if: failure()
+        if: failure() && steps.logscan.outcome != 'failure'
         run: |
           # Log ditulis root oleh sudo. Dibaca di sini, sebelum step pembersihan.
           for f in deploy/compose/test/logs/*.log; do
@@ -102,22 +124,23 @@ jobs:
           # secret dibuang. Hasilnya bisa dibaca publik lewat check-runs/{id}/annotations.
           # Batasan: redaksi hanya mencocokkan nilai literal (dan kata kunci), bukan bentuk
           # turunan (base64, URL-encoded, terpotong). Jangan menambah output yang memuat secret.
-          python3 - "$RUNNER_TEMP/v3-harness.out" "$RUNNER_TEMP/poolrouter-secrets" <<'PY'
-          import os, re, sys
-          src, sdir = sys.argv[1], sys.argv[2]
+          python3 - "$RUNNER_TEMP/v3-harness.out" "$ENV_FILE" <<'PY'
+          import re, sys
+          src, envf = sys.argv[1], sys.argv[2]
           try:
               lines = open(src, encoding="utf-8", errors="replace").read().splitlines()
           except OSError:
               lines = ["(output harness tidak tersedia)"]
           secrets = []
-          if os.path.isdir(sdir):
-              for name in os.listdir(sdir):
-                  try:
-                      val = open(os.path.join(sdir, name), encoding="utf-8").read().strip()
-                  except OSError:
-                      continue
-                  if len(val) >= 8:
-                      secrets.append(val)
+          secret_key = re.compile(r"^[A-Z0-9_]*(PASSWORD|KEK|_KEY)=(.+)$")
+          try:
+              for raw in open(envf, encoding="utf-8").read().splitlines():
+                  m = secret_key.match(raw)
+                  # POOLROUTER_ADMIN_LOGIN_PASSWORD bukan secret (nilainya kata pilihan): dilewati.
+                  if m and not raw.startswith("POOLROUTER_ADMIN_LOGIN_PASSWORD=") and len(m.group(2)) >= 8:
+                      secrets.append(m.group(2))
+          except OSError:
+              pass
           keyword = re.compile(r"PASSWORD|SECRET|TOKEN|PRIVATE|HMAC|KEK|JWT", re.IGNORECASE)
           kept = []
           for line in lines[-60:]:
@@ -144,10 +167,10 @@ jobs:
           sudo podman network prune -f --filter "label=arctiva.issue=$ARC_ISSUE" >/dev/null 2>&1 || true
           left=$(sudo podman ps -a --filter "label=arctiva.issue=$ARC_ISSUE" -q | wc -l | tr -d ' ')
           echo "CLEANUP left_containers=$left"
-          rm -rf "$RUNNER_TEMP/poolrouter-secrets" "$RUNNER_TEMP/poolrouter.env"
+          rm -rf "$RUNNER_TEMP/poolrouter.env" "$RUNNER_TEMP/secret-patterns"
 
       - name: Unggah log harness
-        if: always()
+        if: always() && steps.logscan.outcome != 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: compose-portability-logs

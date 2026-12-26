@@ -5,8 +5,8 @@ import { ScrollArea } from '../common/ScrollArea';
 import { tDynamic } from './MetadataFieldsEditor';
 import type { MetadataRowDraft } from './endpointForm';
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 /**
  * Ringkasan kontrak metadata (S07b): satu baris per field dengan nama, tipe, wajib atau opsional,
@@ -24,7 +24,7 @@ export function MetadataContractTable({ rows }: { rows: MetadataRowDraft[] }): R
         <table className="w-full border-collapse text-left">
           <caption className="sr-only">{t('endpoint.form.section.metadata')}</caption>
           <thead>
-            <tr className="typescale-title-small text-on-surface-variant">
+            <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
               <th scope="col" className={TH}>
                 {t('metadata.col.name')}
               </th>

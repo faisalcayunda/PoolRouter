@@ -11,7 +11,7 @@ import {
 import { Button } from '../../components/m3/Button';
 import { InlineAlert } from '../../components/m3/InlineAlert';
 import { Select, SelectItem } from '../../components/m3/Select';
-import { TextArea } from '../../components/m3/TextField';
+import { TextArea, TextField } from '../../components/m3/TextField';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
 import { useCrumbName } from '../common/CrumbName';
 import { errorMessage, LoadingState, PageHeader, QueryError } from '../common/page';
@@ -40,6 +40,7 @@ import {
 } from './endpointForm';
 import { MetadataContractTable } from './MetadataContractTable';
 import { issueMessage, MetadataFieldsEditor, tDynamic } from './MetadataFieldsEditor';
+import { useMfaSegar } from '../auth/useMfaSegar';
 
 /** Fokus ke kontrol pertama di pembungkus field (tombol select, input, atau textarea). */
 function focusField(field: TopField): void {
@@ -59,8 +60,9 @@ interface EndpointFormProps {
   initial: Endpoint | null;
 }
 
-function EndpointForm({ client, lookups, initial }: EndpointFormProps): ReactNode {
+function EndpointForm({ client: clientProp, lookups, initial }: EndpointFormProps): ReactNode {
   const { t, i18n } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const snackbar = useSnackbar();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
   const [current, setCurrent] = useState<Endpoint | null>(initial);
@@ -76,7 +78,7 @@ function EndpointForm({ client, lookups, initial }: EndpointFormProps): ReactNod
   useDocumentTitle(t('title.page.endpoint'));
 
   const provider = lookups.providers.find((p) => p.provider_id === draft.provider_id);
-  useCrumbName(current?.endpoint_id, provider?.nama);
+  useCrumbName(current?.endpoint_id, current?.nama ?? provider?.nama);
 
   function set<K extends keyof EndpointDraft>(field: K, value: EndpointDraft[K]) {
     setDraft((d) => ({ ...d, [field]: value }));
@@ -161,21 +163,16 @@ function EndpointForm({ client, lookups, initial }: EndpointFormProps): ReactNod
     const issue = errors.fields[field];
     return {
       isInvalid: issue !== undefined,
-      errorMessage: issue ? issueMessage(i18n, issue) : undefined,
+      errorMessage: issue ? issueMessage(i18n, issue, field) : undefined,
     };
   };
   const metadataIssue = errors.fields.metadata_fields;
 
   return (
     <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
+      {dialogMfa}
       <PageHeader
-        title={
-          current && provider
-            ? provider.nama
-            : current
-              ? t('endpoint.form.title_edit')
-              : t('endpoint.page.add')
-        }
+        title={current ? current.nama : t('endpoint.page.add')}
         subtitle={t('endpoint.form.subtitle')}
         titleRef={titleRef}
         actions={
@@ -219,6 +216,17 @@ function EndpointForm({ client, lookups, initial }: EndpointFormProps): ReactNod
       <div className="flex flex-col gap-6">
         <SectionCard title={t('endpoint.form.section.target')}>
           <FieldGrid>
+            <div data-field="nama">
+              <TextField
+                label={t('endpoint.form.nama.label')}
+                description={t('endpoint.form.nama.help')}
+                placeholder={t('endpoint.form.nama.placeholder')}
+                value={draft.nama}
+                onChange={(v) => set('nama', v)}
+                autoComplete="off"
+                {...err('nama')}
+              />
+            </div>
             <div data-field="provider_id">
               <Select
                 className={SELECT_FILL}

@@ -10,7 +10,7 @@ Versi ini menambahkan target dari PRD v0.4.7 §4a dan §9 (bagian Target), mempe
   - PRD v0.4.7 (lampiran SHAA-162, komentar `01a19fb0-e5b3…`, berkas `PRD-PRJ-2026-01-PoolRouter-v0.4.7.md`): §4a M-02 dan M-08; §9 NFR-01 dan NFR-02 (ditandai "usulan angka, perlu disetujui").
   - ADR-0001 rev 15 (`docs/adr/0001-arsitektur-poolrouter.md`): §1 (K-22 11,6/s rata-rata; K-10 porsi sync "mis. 20%"), §3a.4 (gerbang T-01), §4 (overhead sync p95 ≤ 50 ms, NFR-01), §4.1 (kode HTTP sync), §5a.1 (kuota efektif), §5a.4 (timeout).
   - ADR-0002 rev 5 D3 (bentuk respons Dukcapil "Verify By Element").
-  - Data contract v0.7.10 (lampiran SHAA-218, komentar `01a1a000-8767…`; tidak ada di repo): kode HTTP dan `failure_reason` sync, `retry_habis`.
+  - Data contract v0.7.10 (lampiran SHAA-218, komentar `01a1a000-8767…`; tidak ada di repo): kode HTTP dan `failure_reason` sync, `retries_exhausted`.
   - `backend/openapi/downstream-api.yaml` (endpoint sync dan async, `X-API-Key`).
 
 ## Gating (tidak boleh dilewati)
@@ -47,13 +47,13 @@ Angka dari PRD dan ADR dikutip apa adanya. Angka yang belum ada di acuan ditanda
 | Error 5xx dan timeout (di luar 429) | ≤ 0,1% per run | Usulan | belum ada di PRD atau ADR |
 | Throughput | 11,6/s tercapai, `dropped_iterations` = 0 | Usulan | belum ada di PRD atau ADR |
 | M-02: percobaan di atas `kuota_efektif` | 0 | Dari acuan | PRD §4a M-02 dan SHAA-205 AC |
-| 429 `kuota_habis` pada run latensi | 0 (run tidak boleh kena kuota) | Usulan | syarat validitas run, lihat Profil beban |
+| 429 `quota_exhausted` pada run latensi | 0 (run tidak boleh kena kuota) | Usulan | syarat validitas run, lihat Profil beban |
 
 Catatan untuk angka di atas:
 
 - **Target PRD/ADR** (NFR-01, NFR-02, M-02) dan **target usulan** (p99, error, throughput) dilaporkan di tabel terpisah. Pass/fail target usulan tidak boleh dilaporkan sebagai pass/fail NFR (keputusan Huan, 2026-11-03).
 - Overhead dihitung dengan latensi aktual mock dari run kontrol, bukan `LAT_MS` nominal. Definisinya ada di "Metode dan kebenaran angka".
-- Porsi sync 20% dari 11,6/s = 2,32/s, sama dengan beban sync pada S3. Pada batas ini jitter bucket bisa memunculkan 429 `porsi_sync_habis`. Angka itu dilaporkan terpisah, tidak disembunyikan.
+- Porsi sync 20% dari 11,6/s = 2,32/s, sama dengan beban sync pada S3. Pada batas ini jitter bucket bisa memunculkan 429 `sync_share_exhausted`. Angka itu dilaporkan terpisah, tidak disembunyikan.
 
 ## Profil beban
 
@@ -66,7 +66,7 @@ Catatan untuk angka di atas:
 | Konkurensi yang dibutuhkan | rate × latensi: ±6 (0,5 s), ±23 (2 s), ±58 (5 s) panggilan paralel | ADR-0001 rev 15 §1 (rumus), dihitung ulang |
 | Kuota K-22 | `kuota_harian` = 1.000.000; margin 0,01; `kuota_efektif = floor(1.000.000 × (1 − 0,01))` = **990.000**, dengan penegakan jendela bergulir 24 jam | ADR-0001 rev 15 §5a.1 (default margin 0,01 = 10.000/hari) |
 
-Syarat validitas run latensi: run tidak boleh kena batas kuota. 30 menit pada 11,6/s = 20.880 percobaan, jauh di bawah 990.000. Tetapi jumlah percobaan dalam 24 jam terakhir, termasuk semua run di hari yang sama, harus tetap di bawah 990.000. Karena itu `terpakai` di Redis dicatat sebelum dan sesudah tiap run. Run yang mendapat 429 `kuota_habis` tidak dipakai sebagai angka latensi.
+Syarat validitas run latensi: run tidak boleh kena batas kuota. 30 menit pada 11,6/s = 20.880 percobaan, jauh di bawah 990.000. Tetapi jumlah percobaan dalam 24 jam terakhir, termasuk semua run di hari yang sama, harus tetap di bawah 990.000. Karena itu `terpakai` di Redis dicatat sebelum dan sesudah tiap run. Run yang mendapat 429 `quota_exhausted` tidak dipakai sebagai angka latensi.
 
 Pembuktian M-02 memakai kuota yang diskalakan (lihat bagian Mock). Itu terpisah dari run latensi.
 
@@ -94,7 +94,7 @@ Terbuka untuk Huan: permintaan 2026-11-03 menyebut S2 dan S3 pada 2 s dan 5 s, t
 Setiap skenario mengukur:
 - Sync: `http_req_duration` p50, p95, p99, max; overhead dan throughput efektif (sukses per detik); `dropped_iterations`.
 - Async: `async_enqueue_ms` p50, p95, p99; `async_end_to_end_ms` pada sampel 10%; `async_poll_error_total` (poll non-200 atau respons bukan JSON).
-- Error: 429 (dipisah dari 5xx, per `alasan` dari body), 502 (`provider_error_permanen`, `retry_habis`), 504 (`timeout_sync`), 5xx lain, dan timeout. Counter per kode ada di harness (`http_502_total`, `http_504_total`, `http_5xx_lain_total`, `http_429_total`). Selftest pemisahan adalah prasyarat (lihat Gating).
+- Error: 429 (dipisah dari 5xx, per `alasan` dari body), 502 (`provider_error`, `retries_exhausted`), 504 (`sync_timeout`), 5xx lain, dan timeout. Counter per kode ada di harness (`http_502_total`, `http_504_total`, `http_5xx_lain_total`, `http_429_total`). Selftest pemisahan adalah prasyarat (lihat Gating).
 - M-02: `m02_over_kuota_total` dari mock.
 - Kuota gateway: `terpakai` awal dan akhir run dari Redis.
 - Diagnostik: `poolrouter_slot_kedaluwarsa_total` dan metrik konkurensi dari gateway, bila sudah ada (katalog metrik ADR-0001 rev 15 §5a.9).
@@ -111,7 +111,7 @@ Setiap skenario mengukur:
   3. Selisih dicatat di laporan per nilai latensi: `selisih_mock = LAT_AKTUAL_MEAN_MS(K0) − LAT_MS`. Pada smoke 2 s selisihnya +0,448 ms. Selisih per run S juga dicatat, sebagai pemeriksaan drift.
   4. Keterbatasan: p95 dari (e2e − rata-rata) tidak sama dengan p95 dari overhead per request, karena jitter `time.sleep` ada per request. Laporan juga memuat p95 dan max latensi aktual K0, supaya besar jitter terlihat.
 - **Lantai harness.** K0 juga memuat jarak k6 ke mock di loopback (proses Python, HTTP). Pada smoke 60 detik 2 s: p95 `sync_latency_ms` 2.027,1 ms dikurangi mean mock 2.000,4 ms = **26,7 ms**. Angka ini sudah mencakup lantai harness dan belum ada gateway. Dari anggaran 50 ms NFR-01, lebih dari separuh (26,7 ms) sudah terpakai oleh lantai itu sebelum ada gateway. Angka K0 wajib dilaporkan berdampingan dengan S-run. Ini satu run 60 detik, bukan ulangan. Angka ini belum dianggap representatif.
-- **Validitas run.** Run tidak valid (diulang, atau dilaporkan tidak valid dengan alasan) bila: `dropped_iterations` > 0, kena batas kuota (429 `kuota_habis`, atau `m02_over_kuota_total` > 0), atau exit code dari `run-uji-beban.sh` ≠ 0 selain M-02 gagal. Run tidak valid tidak masuk agregat p95/p99. Keputusan Huan, 2026-11-03.
+- **Validitas run.** Run tidak valid (diulang, atau dilaporkan tidak valid dengan alasan) bila: `dropped_iterations` > 0, kena batas kuota (429 `quota_exhausted`, atau `m02_over_kuota_total` > 0), atau exit code dari `run-uji-beban.sh` ≠ 0 selain M-02 gagal. Run tidak valid tidak masuk agregat p95/p99. Keputusan Huan, 2026-11-03.
 - **Dropped iterations.** Smoke K0 2 s (60 detik) dan positive control 20 detik sama-sama menunjukkan `dropped_iterations` = 1. Lihat "Yang belum diselidiki".
 
 ## Mock Dukcapil dan pembuktian M-02

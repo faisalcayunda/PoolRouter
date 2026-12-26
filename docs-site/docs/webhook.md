@@ -1,34 +1,42 @@
 ---
 title: Webhook
-sidebar_position: 5
+sidebar_position: 6
 ---
 
-Untuk permintaan asinkron, PoolRouter dapat mengirim status akhir ke `webhook_url` Anda (HTTPS) bila Anda punya webhook aktif. Satu pengiriman per permintaan yang mencapai `done`, `failed`, `expired`, atau `cancelled`. Spesifikasi event: [`requestTerminal`](/api/request-terminal).
+Untuk request async, PoolRouter dapat mengirim terminal status ke `webhook_url` Anda (HTTPS) jika Anda punya webhook aktif. PoolRouter mengirim satu webhook untuk setiap request yang mencapai `done`, `failed`, `expired`, atau `cancelled`, dan mengulangnya jika pengiriman gagal (lihat bagian retry di bawah). Spec event: [`requestTerminal`](/api/request-terminal).
+
+## Tujuan pengiriman
+
+URL webhook harus `https://` dan host-nya harus ada di allowlist yang dikelola administrator PoolRouter. Host yang resolve ke IP loopback atau privat ditolak. PoolRouter menunggu koneksi paling lama 5 detik dan seluruh pengiriman paling lama 10 detik, jadi balas 2xx dengan cepat dan kerjakan sisanya di luar request.
 
 ## Body
 
-Bentuknya sama dengan respons [`getRequest`](/api/get-request): `queue_id`, `status`, dan sesuai status `hasil`, `failure_reason`, atau `cancel_reason`. Tidak ada data input dan tidak ada NIK.
+Bentuknya sama dengan response [`getRequest`](/api/get-request): `queue_id`, `status`, dan, sesuai statusnya, `result`, `failure_reason`, atau `cancel_reason`. Body tidak memuat data input maupun NIK.
 
 ## Header
 
 Pengiriman mengikuti Standard Webhooks.
 
-| Header | Isi | Ikut ditandatangani |
+| Header | Isi | Signed |
 |---|---|---|
 | `webhook-id` | `request_id` (sama dengan `queue_id`) | Ya |
 | `webhook-timestamp` | Detik Unix | Ya |
 | `webhook-signature` | `v1,<base64(HMAC-SHA256(kunci, "{webhook-id}.{webhook-timestamp}.{body}"))>` | |
-| `poolrouter-secret-versi` | Versi secret yang dipakai (integer); informatif | Tidak |
+| `poolrouter-secret-version` | Versi secret yang dipakai (integer), hanya sebagai informasi | Tidak |
 
-## Verifikasi tanda tangan
+## Verifikasi signature
 
-1. Susun string `{webhook-id}.{webhook-timestamp}.{body}` memakai body mentah persis seperti diterima.
-2. Kunci adalah hasil decode base64 dari bagian secret setelah prefiks `whsec_` (secret berbentuk `whsec_` diikuti base64 dari 32 byte). Prefiks `whsec_` tidak ikut di-decode.
-3. Hitung HMAC-SHA256 dari string itu dengan kunci tersebut, lalu encode base64 dan beri prefiks `v1,`.
-4. Bandingkan dengan `webhook-signature` memakai pembanding waktu-konstan.
-5. Tolak bila selisih `webhook-timestamp` dengan waktu Anda lebih dari 5 menit.
+1. Susun string `{webhook-id}.{webhook-timestamp}.{body}` dari body mentah, persis seperti yang Anda terima.
+2. Ambil key dengan men-decode base64 bagian secret setelah prefix `whsec_`. Secret berbentuk `whsec_` diikuti base64 dari 32 byte, dan prefix `whsec_` tidak ikut di-decode.
+3. Hitung HMAC-SHA256 dari string itu dengan key tersebut, encode hasilnya ke base64, lalu beri prefix `v1,`.
+4. Bandingkan hasilnya dengan `webhook-signature` memakai pembanding constant-time.
+5. Tolak request jika `webhook-timestamp` berselisih lebih dari 5 menit dari waktu Anda.
 6. Buang duplikat berdasarkan `webhook-id`.
 
-## Respons dari server Anda
+## Response dari server Anda
 
-Balas dengan status 2xx. Selain itu (termasuk 3xx; redirect tidak diikuti) dianggap gagal, dan saat ini tidak ada pengiriman ulang. Karena itu, gunakan [`getRequest`](/api/get-request) bila Anda perlu memastikan status akhir.
+Balas dengan status 2xx. PoolRouter menganggap status lain gagal, termasuk 3xx (redirect tidak diikuti).
+
+PoolRouter mengulang pengiriman (retry) hanya untuk status 408, 429, dan 5xx, serta untuk kegagalan jaringan. Status lain, termasuk 3xx dan 4xx selain 408 dan 429, dianggap final dan tidak diulang. Secara bawaan ada sampai 6 percobaan. Jeda dasarnya 30 detik dan naik empat kali lipat tiap percobaan sampai batas 7200 detik, dengan jitter. Header `Retry-After` dari server Anda dihormati, juga dibatasi 7200 detik.
+
+`webhook-id` tetap sama pada setiap retry, sedangkan `webhook-timestamp` dibuat ulang pada setiap pengiriman. Karena ada retry, satu terminal status bisa tiba lebih dari sekali, jadi buang duplikat berdasarkan `webhook-id`. Jika Anda perlu memastikan terminal status, panggil [`getRequest`](/api/get-request).

@@ -15,20 +15,35 @@
 #
 # Variabel (wajib dari env file di luar repo): ENGINE (docker|podman), DRILL_IMAGE, DRILL_LABEL (mis. arctiva.issue=ARC-215),
 # DRILL_NETWORK (jaringan kosong, mis. none untuk restore), REPO_VOLUME (volume repo pgBackRest),
-# SECRETS_DIR (dir secret), POSTGRES_USER, POSTGRES_DB, PGBACKREST_STANZA.
+# PGBACKREST_REPO1_CIPHER_PASS (atau SECRETS_DIR berisi berkas passphrase), POSTGRES_USER, POSTGRES_DB, PGBACKREST_STANZA.
 set -eu
 
 ENGINE=${ENGINE:-docker}
 DRILL_IMAGE=${DRILL_IMAGE:-localhost/poolrouter-postgres:dev}
 : "${DRILL_LABEL:?isi DRILL_LABEL, mis. arctiva.issue=ARC-215}"
 : "${REPO_VOLUME:?isi REPO_VOLUME (volume repo pgBackRest)}"
-: "${SECRETS_DIR:?isi SECRETS_DIR}"
 POSTGRES_USER=${POSTGRES_USER:-poolrouter_admin}
 POSTGRES_DB=${POSTGRES_DB:-poolrouter}
 PGBACKREST_STANZA=${PGBACKREST_STANZA:-poolrouter}
 # REPO_PATH: path repo di dalam volume (repo baru setelah rotasi memakai subdirektori). CIPHER_SECRET: nama secret passphrase repo itu.
 REPO_PATH=${REPO_PATH:-/var/lib/pgbackrest}
 CIPHER_SECRET=${CIPHER_SECRET:-pgbackrest_repo1_cipher_pass}
+# Passphrase repo (ADR-0013): PGBACKREST_REPO1_CIPHER_PASS di environment pemanggil diteruskan ke kontainer
+# sebagai `-e NAMA` tanpa `=nilai`, jadi nilainya tidak masuk argv. Tanpa itu, berkas $CIPHER_SECRET di SECRETS_DIR.
+if [ -z "${PGBACKREST_REPO1_CIPHER_PASS:-}" ]; then
+	: "${SECRETS_DIR:?isi PGBACKREST_REPO1_CIPHER_PASS di environment, atau SECRETS_DIR berisi berkas $CIPHER_SECRET}"
+elif [ -n "${SECRETS_DIR:-}" ] && [ -s "$SECRETS_DIR/$CIPHER_SECRET" ]; then
+	# Dua sumber sekaligus: tolak, supaya nilai lama di salah satunya tidak diam-diam menang.
+	echo "pr-drill: PGBACKREST_REPO1_CIPHER_PASS terisi dan berkas $CIPHER_SECRET juga ada di SECRETS_DIR: pilih satu" >&2
+	exit 1
+fi
+cipher_arg() {
+	if [ -n "${PGBACKREST_REPO1_CIPHER_PASS:-}" ]; then
+		echo "-e PGBACKREST_REPO1_CIPHER_PASS"
+	else
+		echo "-v $SECRETS_DIR/$CIPHER_SECRET:/run/secrets/pgbackrest_repo1_cipher_pass:ro"
+	fi
+}
 PSQL="psql -X -q -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB"
 
 die() { echo "pr-drill: $*" >&2; exit 1; }
@@ -87,10 +102,10 @@ restore() { # restore <volume-data> <ts_target|->
 		--label "$DRILL_LABEL" --network "${DRILL_NETWORK:-none}" \
 		-v "$vol:/var/lib/postgresql/data" \
 		-v "$REPO_VOLUME:/var/lib/pgbackrest" \
-		-v "$SECRETS_DIR/$CIPHER_SECRET:/run/secrets/pgbackrest_repo1_cipher_pass:ro" \
+		$(cipher_arg) \
 		$(repo_env) \
 		--entrypoint /bin/sh "$DRILL_IMAGE" -c \
-		'set -eu; export PGBACKREST_REPO1_CIPHER_PASS="$(cat /run/secrets/pgbackrest_repo1_cipher_pass)"; pgbackrest --stanza="$PGBACKREST_STANZA" "$@" restore' \
+		'set -eu; export PGBACKREST_REPO1_CIPHER_PASS="${PGBACKREST_REPO1_CIPHER_PASS:-$(cat /run/secrets/pgbackrest_repo1_cipher_pass)}"; pgbackrest --stanza="$PGBACKREST_STANZA" "$@" restore' \
 		pr-drill "$@"
 	echo "restore $* selesai ke volume $vol"
 }
@@ -101,10 +116,10 @@ serve() { # serve <volume-data> <kontainer>
 	$ENGINE run -d --name "$name" --label "$DRILL_LABEL" --network "${DRILL_NETWORK:-none}" \
 		-v "$vol:/var/lib/postgresql/data" \
 		-v "$REPO_VOLUME:/var/lib/pgbackrest" \
-		-v "$SECRETS_DIR/$CIPHER_SECRET:/run/secrets/pgbackrest_repo1_cipher_pass:ro" \
+		$(cipher_arg) \
 		$(repo_env) \
 		--entrypoint /bin/sh "$DRILL_IMAGE" -c \
-		'set -eu; export PGBACKREST_REPO1_CIPHER_PASS="$(cat /run/secrets/pgbackrest_repo1_cipher_pass)"; exec /usr/lib/postgresql/17/bin/postgres -D /var/lib/postgresql/data -c archive_mode=off -c listen_addresses= -k /var/run/postgresql' >/dev/null
+		'set -eu; export PGBACKREST_REPO1_CIPHER_PASS="${PGBACKREST_REPO1_CIPHER_PASS:-$(cat /run/secrets/pgbackrest_repo1_cipher_pass)}"; exec /usr/lib/postgresql/17/bin/postgres -D /var/lib/postgresql/data -c archive_mode=off -c listen_addresses= -k /var/run/postgresql' >/dev/null
 	i=0
 	until $ENGINE exec "$name" pg_isready -q -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" 2>/dev/null; do
 		i=$((i + 1)); [ "$i" -lt 300 ] || die "postgres hasil restore tidak siap dalam 300 detik"; sleep 1

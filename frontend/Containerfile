@@ -28,7 +28,7 @@ RUN sed -i 's/^\(nginx[^=]*\)=.*/\1/' /etc/apk/world \
 ARG VERSION=0.1.0
 ARG REVISION=unknown
 ARG CREATED=unknown
-LABEL org.opencontainers.image.source="https://github.com/faisalcayunda/PoolRouter" \
+LABEL org.opencontainers.image.source="https://sipgn-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.created="${CREATED}" \

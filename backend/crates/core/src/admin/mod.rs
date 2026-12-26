@@ -23,6 +23,7 @@
 pub mod aman;
 pub mod kelola_pengguna;
 pub mod mfa;
+pub mod oidc;
 pub mod origin;
 pub mod password;
 pub mod pengguna;
@@ -31,6 +32,7 @@ pub mod secret;
 pub mod seed_dukcapil;
 pub mod sesi;
 pub mod sesi_store;
+pub mod sso;
 pub mod token;
 
 pub use aman::{Nik, NilaiAman, mengandung_potongan_nik, tersamar as tersamar_nik, tersamar_audit};

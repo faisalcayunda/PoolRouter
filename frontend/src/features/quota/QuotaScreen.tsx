@@ -1,7 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
-import { api, type ApiClient, type KuotaTracker, type UpstreamPool } from '../../api/client';
+import {
+  api,
+  type ApiClient,
+  type KuotaTracker,
+  type Provider,
+  type UpstreamPool,
+} from '../../api/client';
 import { Button } from '../../components/m3/Button';
 import { Card } from '../../components/m3/Card';
 import { Icon, icons, type IconComponent } from '../../icons';
@@ -25,7 +31,8 @@ type Level = 'ok' | 'low' | 'out';
 const HIGH_WATERMARK = 0.8;
 
 function levelOf(used: number, limit: number): Level {
-  if (!limit) return 'ok';
+  // A limit of 0 allows no sync request at all, so any sync use already exceeds it.
+  if (!limit) return used > 0 ? 'out' : 'ok';
   const fraction = used / limit;
   if (fraction >= 1) return 'out';
   return fraction >= HIGH_WATERMARK ? 'low' : 'ok';
@@ -46,7 +53,7 @@ function toPercent(fraction: number): number {
   return Math.min(100, Math.max(0, fraction * 100));
 }
 
-/** Kartu isi (spec ARC-363 §3): container, radius 16, padding 24. */
+/** Kartu isi: container, radius 12, padding 24. */
 const CARD = 'flex flex-col gap-3 p-6';
 
 /** Kartu metrik: ikon + judul, angka besar + "dari N", bilah 8 px, lalu satu baris keterangan. */
@@ -84,6 +91,8 @@ function PoolQuota({ row }: { row: KuotaTracker }) {
   const format = useFormatter();
   const used = row.kuota_efektif - row.sisa_periode;
   const usedFraction = row.kuota_efektif ? used / row.kuota_efektif : 0;
+  // `porsi_sync_maks` is an absolute count of sync requests per hour
+  // (floor(rate_limit_per_jam * porsi_sync_maks) on the server), not a fraction.
   const syncLimit = row.porsi_sync_maks;
   const syncFraction = syncLimit ? row.terpakai_sync_jam_berjalan / syncLimit : 0;
   const level = levelOf(row.terpakai_sync_jam_berjalan, syncLimit);
@@ -91,8 +100,10 @@ function PoolQuota({ row }: { row: KuotaTracker }) {
   const hourFraction = row.rate_limit_per_jam
     ? row.terpakai_jam_berjalan / row.rate_limit_per_jam
     : 0;
-  // The current hour is the one the row reports (`periode_mulai` is its start, WIB).
-  const startOfHour = new Date(row.periode_mulai);
+  // The hour counters are for the hour that contains `dihitung_pada`. `periode_mulai` is the start
+  // of the quota day, so using it showed 00.00-01.00 in the afternoon. Whole-hour zones (WIB is
+  // UTC+7) share their hour boundaries with UTC, so flooring the instant is enough.
+  const startOfHour = new Date(Math.floor(Date.parse(row.dihitung_pada) / 3600_000) * 3600_000);
   const endOfHour = new Date(startOfHour.getTime() + 3600_000);
 
   return (
@@ -120,7 +131,7 @@ function PoolQuota({ row }: { row: KuotaTracker }) {
         />
       </div>
 
-      <div className="grid grid-cols-1 items-stretch gap-6 expanded:grid-cols-2">
+      <div className="grid grid-cols-1 items-stretch gap-6">
         <Card variant="container" className={CARD}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="typescale-title-medium text-on-surface">
@@ -133,7 +144,9 @@ function PoolQuota({ row }: { row: KuotaTracker }) {
           <p className="typescale-body-medium text-on-surface-variant">
             {t('quota.page.sync_used', {
               terpakai: row.terpakai_sync_jam_berjalan,
-              persen: Math.round(syncFraction * 100),
+              batas: syncLimit,
+              // One decimal so a small share (6 of 1.800) reads 0,3% instead of a misleading 0%.
+              persen: Math.round(syncFraction * 1000) / 10,
             })}
           </p>
           <LinearProgress
@@ -142,26 +155,6 @@ function PoolQuota({ row }: { row: KuotaTracker }) {
             aria-label={t('quota.page.sync_heading')}
           />
           <p className="typescale-body-medium text-on-surface-variant">{t('quota.page.note')}</p>
-        </Card>
-
-        {/* Riwayat 7 hari belum ada di API (ADR-0008 2.6): placeholder seperti frame Penpot. */}
-        <Card variant="container" className={CARD}>
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="typescale-title-medium text-on-surface">
-              {t('quota.page.trend_heading')}
-            </h3>
-            <span className="typescale-body-medium text-on-surface-variant">
-              {t('quota.page.trend_unit')}
-            </span>
-          </div>
-          <div className="flex h-40 flex-col items-center justify-center gap-1 rounded-medium border border-dashed border-outline bg-surface-container-low px-6 text-center expanded:h-[200px]">
-            <p className="typescale-title-small text-on-surface">
-              {t('quota.page.trend_pending_title')}
-            </p>
-            <p className="typescale-body-medium max-w-[420px] text-on-surface-variant">
-              {t('quota.page.trend_pending_body')}
-            </p>
-          </div>
         </Card>
       </div>
     </div>
@@ -186,6 +179,23 @@ export function QuotaScreen({ client = api }: QuotaScreenProps): ReactNode {
   const [poolId, setPoolId] = useState<string>('semua');
 
   const pools = useQuery<UpstreamPool[]>((signal) => client.upstreamPools({ signal }), 'pools');
+  // The pool contract has no name; the provider it points at is the closest label (as
+  // DownstreamListScreen does for upstream names). A failed lookup falls back to the short id.
+  const providers = useQuery<Provider[]>(
+    async (signal) => client.listProviders({ signal }),
+    'quota-providers',
+  );
+  // Both lists only feed labels: anything but an array (failed load, odd body) means "no names".
+  const poolOptions = pools.status === 'success' && Array.isArray(pools.data) ? pools.data : [];
+  const providerNames = new Map(
+    (providers.status === 'success' && Array.isArray(providers.data) ? providers.data : []).map(
+      (p) => [p.provider_id, p.nama],
+    ),
+  );
+  const poolLabel = (poolId: string): string => {
+    const pool = poolOptions.find((p) => p.upstream_pool_id === poolId);
+    return (pool && providerNames.get(pool.provider_id)) || poolId.slice(0, 8);
+  };
   const quota = useQuery<KuotaTracker[]>(
     (signal) => client.kuota(poolId === 'semua' ? undefined : poolId, { signal }),
     `quota:${poolId}`,
@@ -204,7 +214,6 @@ export function QuotaScreen({ client = api }: QuotaScreenProps): ReactNode {
   }
   const staleSince = quota.status === 'error' && snapshot ? snapshot.at : null;
   const rows = liveRows.length > 0 ? liveRows : (snapshot?.rows ?? []);
-  const poolOptions = pools.status === 'success' ? pools.data : [];
 
   return (
     <section className="flex flex-col gap-6">
@@ -213,7 +222,7 @@ export function QuotaScreen({ client = api }: QuotaScreenProps): ReactNode {
         subtitle={
           rows.length === 1
             ? t('quota.page.meta', {
-                nama_pool: t('quota.page.pool_unknown'),
+                nama_pool: poolLabel(rows[0]!.upstream_pool_id),
                 waktu: format.tanggalWaktu(rows[0]!.dihitung_pada),
               })
             : undefined
@@ -245,11 +254,9 @@ export function QuotaScreen({ client = api }: QuotaScreenProps): ReactNode {
             }}
           >
             <SelectItem id="semua">{t('common.action.all')}</SelectItem>
-            {/* The pool contract has no display name yet (F0), so each option carries its short
-                id; the card heading uses the catalog's generic label instead. */}
             {poolOptions.map((pool) => (
               <SelectItem key={pool.upstream_pool_id} id={pool.upstream_pool_id}>
-                {pool.upstream_pool_id.slice(0, 8)}
+                {poolLabel(pool.upstream_pool_id)}
               </SelectItem>
             ))}
           </Select>
@@ -274,9 +281,9 @@ export function QuotaScreen({ client = api }: QuotaScreenProps): ReactNode {
               className="flex flex-col gap-4"
             >
               {rows.length > 1 ? (
-                <h2 className="typescale-title-large text-primary-text">
+                <h2 className="typescale-title-large text-brand-navy">
                   {t('quota.page.meta', {
-                    nama_pool: t('quota.page.pool_unknown'),
+                    nama_pool: poolLabel(row.upstream_pool_id),
                     waktu: format.tanggalWaktu(row.dihitung_pada),
                   })}
                 </h2>
@@ -292,7 +299,7 @@ export function QuotaScreen({ client = api }: QuotaScreenProps): ReactNode {
           <div>
             <Link
               href="/upstream"
-              className="m3-focus typescale-label-large rounded-small text-primary-text underline-offset-2 hover:underline"
+              className="m3-focus typescale-label-large rounded-small text-accent underline-offset-2 hover:underline m3-link-target"
             >
               {t('quota.page.empty_action')}
             </Link>

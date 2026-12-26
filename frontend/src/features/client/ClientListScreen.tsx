@@ -17,10 +17,8 @@ import { ClientAddDialog } from './ClientAddDialog';
 
 // Ukuran mengikuti frame Penpot S08: kepala 40 px berlatar surface, baris 56 px, garis pemisah
 // surface-container-high, padding horizontal 20 px.
-const TH = 'typescale-label-small h-10 whitespace-nowrap bg-surface px-5 font-medium';
-const TD =
-  'typescale-body-medium h-14 border-b border-surface-container-high px-5 py-2 align-middle';
-const KOSONG = '\u2014';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold whitespace-nowrap';
+const TD = 'typescale-body-medium border-b border-outline-variant px-4 py-1.5 align-middle';
 
 export interface ClientListScreenProps {
   client?: ApiClient;
@@ -85,18 +83,12 @@ export function ClientListScreen({ client = api }: ClientListScreenProps): React
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('client.page.title')}</caption>
                 <thead>
-                  <tr className="text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('client.col.client')}
                     </th>
                     <th scope="col" className={TH}>
-                      {t('client.col.type')}
-                    </th>
-                    <th scope="col" className={TH}>
                       {t('client.col.id')}
-                    </th>
-                    <th scope="col" className={TH}>
-                      {t('client.col.created')}
                     </th>
                     <th scope="col" className={TH}>
                       {t('client.col.status')}
@@ -112,24 +104,11 @@ export function ClientListScreen({ client = api }: ClientListScreenProps): React
                       <td data-label={t('client.col.client')} className={`${TD} font-medium`}>
                         {row.nama}
                       </td>
-                      {/* Belum ada di API: GET /clients tidak memuat jenis kredensial maupun waktu pembuatan. */}
-                      <td
-                        data-label={t('client.col.type')}
-                        className={`${TD} text-on-surface-variant`}
-                      >
-                        {KOSONG}
-                      </td>
                       <td data-label={t('client.col.id')} className={TD}>
                         {/* Satu baris; id lengkap ada di title dan di halaman detail. */}
                         <span title={row.client_id} className="block max-w-48 truncate font-code">
                           {row.client_id}
                         </span>
-                      </td>
-                      <td
-                        data-label={t('client.col.created')}
-                        className={`${TD} text-on-surface-variant`}
-                      >
-                        {KOSONG}
                       </td>
                       <td data-label={t('client.col.status')} className={TD}>
                         <StatusLabel tone={row.aktif ? 'success' : 'neutral'}>
@@ -137,7 +116,7 @@ export function ClientListScreen({ client = api }: ClientListScreenProps): React
                         </StatusLabel>
                       </td>
                       <td className={TD}>
-                        <div className="flex flex-nowrap items-center justify-end gap-1 whitespace-nowrap max-[599.98px]:justify-start">
+                        <div className="col-span-full flex flex-wrap items-center justify-end gap-x-2 gap-y-1 max-[599.98px]:-ml-3 max-[599.98px]:justify-start">
                           <LinkButton
                             href={clientPath(row.client_id, 'kredensial')}
                             variant="text"
@@ -167,10 +146,16 @@ export function ClientListScreen({ client = api }: ClientListScreenProps): React
         <ClientAddDialog
           client={client}
           onClose={() => setAdding(false)}
-          onSaved={(webhookGagal) => {
+          onSaved={({ webhookGagal, kredensialGagal }) => {
             setAdding(false);
             snackbar.notify(
-              t(webhookGagal ? 'client.snackbar.saved_webhook_failed' : 'client.snackbar.saved'),
+              t(
+                kredensialGagal
+                  ? 'client.snackbar.saved_credential_failed'
+                  : webhookGagal
+                    ? 'client.snackbar.saved_webhook_failed'
+                    : 'client.snackbar.saved',
+              ),
             );
             clients.reload();
           }}

@@ -104,6 +104,8 @@ aturan itu. Header "sementara, DV-2, diganti di SHAA-187" wajib tetap ada sampai
   (ADR-0003 §3.5) yang menggagalkan test saat ada pelanggaran CSP.
 - `e2e/visual.spec.ts` — bukti visual di lima lebar (1440/1024/768/375/320). Tangkapan layar
   ditulis ke `e2e/screenshots/<layar>@<lebar>.png`; nama berkas itu kontraknya, jadi reviewer bisa
-  membuka foldernya dan memeriksa satu layar sekilas. Suite ini memakai build `--mode playwright`
+  membuka foldernya dan memeriksa satu layar sekilas. Berkas ini bukti, bukan baseline: suite tidak
+  membandingkannya, jadi commit PNG yang berubah bersama perubahan UI-nya, dan kembalikan
+  (`git checkout`) PNG yang hanya berubah karena noise render. Suite ini memakai build `--mode playwright`
   (`make build-e2e`) karena peran di-pin lewat `?peran=`, dan seam itu tidak boleh ada di bundel
   produksi.

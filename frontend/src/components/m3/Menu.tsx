@@ -1,11 +1,14 @@
 import {
   Menu as RacMenu,
+  Header,
   MenuItem as RacMenuItem,
+  MenuSection as RacMenuSection,
   MenuTrigger as RacMenuTrigger,
   Popover,
   Separator,
   type MenuItemProps,
   type MenuProps as RacMenuProps,
+  type MenuSectionProps,
   type MenuTriggerProps,
 } from 'react-aria-components';
 import type { ReactNode } from 'react';
@@ -48,10 +51,32 @@ export function MenuItem({
       {...props}
       className={cx(
         'typescale-body-medium flex cursor-pointer items-center gap-3 rounded-small px-3 py-2 text-on-surface outline-none select-none',
-        'data-[focused]:bg-surface-container data-[disabled]:text-on-surface/38 data-[focus-visible]:outline-solid data-[focus-visible]:outline-3 data-[focus-visible]:-outline-offset-3 data-[focus-visible]:outline-secondary',
+        'data-[focused]:bg-surface-container data-[disabled]:text-on-surface/38 data-[focus-visible]:outline-solid data-[focus-visible]:outline-2 data-[focus-visible]:-outline-offset-2 data-[focus-visible]:outline-accent',
         className,
       )}
     />
+  );
+}
+
+/**
+ * A labelled group of items. Pass `selectionMode="single"` for a radio group (the language choice):
+ * the checked item reports `menuitemradio` + `aria-checked` to assistive technology.
+ */
+export function MenuSection<T extends object = object>({
+  title,
+  children,
+  ...props
+}: Omit<MenuSectionProps<T>, 'className' | 'children'> & {
+  title: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <RacMenuSection {...props}>
+      <Header className="typescale-label-medium px-3 pt-2 pb-1 text-on-surface-variant">
+        {title}
+      </Header>
+      {children}
+    </RacMenuSection>
   );
 }
 

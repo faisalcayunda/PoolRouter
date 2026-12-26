@@ -4,7 +4,7 @@
 //! The database never holds a secret value in the clear and never holds the key
 //! that could open it. Each value is sealed with its own data key (DEK), and the
 //! DEK is sealed with the key encryption key (KEK) that arrives from the
-//! environment as a file (`POOLROUTER_KEK_FILE`; production may move to KMS,
+//! environment (`POOLROUTER_KEK`, or a file through `POOLROUTER_KEK_FILE`; production may move to KMS,
 //! ADR-0004 T-5). The row keeps, per value: the ciphertext, the wrapped DEK, the
 //! nonce, and the `kek_id` that says which KEK opened it.
 //!
@@ -36,11 +36,17 @@ const PANJANG_TAG: usize = 16;
 /// Prefix of every `kek_id` this module writes.
 const PREFIX_KEK_ID: &str = "kek-";
 
+/// The associated data of a per-account override (ADR-0014 D2). The envelope is bound to the upstream pool as well as to the
+/// name, so a ciphertext copied onto another account's row, or onto the global name, does not open.
+pub fn aad_upstream_pool(upstream_pool_id: uuid::Uuid, nama: &str) -> String {
+    format!("upstream_pool:{upstream_pool_id}:{nama}")
+}
+
 /// One encrypted secret value, exactly as the row stores it.
 ///
 /// `dek_terbungkus` is `nonce || ciphertext || tag` for the DEK, so the wrapped
 /// key needs no second nonce column; `nonce` belongs to the value itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Amplop {
     /// Secret name; also the AES-GCM associated data, so the bytes only open
     /// under the name they were sealed for.
@@ -53,6 +59,17 @@ pub struct Amplop {
     pub nonce: [u8; NONCE_LEN],
     /// Which KEK sealed this envelope, e.g. `kek-1f2e3d4c5b6a7988`.
     pub kek_id: String,
+}
+
+/// The bytes of an envelope (ciphertext, wrapped DEK, nonce) are never printed: only the name, the KEK id and the lengths.
+impl std::fmt::Debug for Amplop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Amplop")
+            .field("nama", &self.nama)
+            .field("kek_id", &self.kek_id)
+            .field("ciphertext_len", &self.ciphertext.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why an envelope could not be produced or opened. The messages never carry a
@@ -109,7 +126,10 @@ impl Brankas {
     /// Build from the text of the KEK file. Three forms are accepted because the
     /// file is written by hand in dev and by a secret manager in deploy: 64 hex
     /// characters, standard base64 of 32 bytes, or the 32 raw bytes. Surrounding
-    /// whitespace (the trailing newline every secret file has) is ignored.
+    /// whitespace (the trailing newline every secret file has) is ignored. As an environment value
+    /// (`POOLROUTER_KEK`) only the hex and base64 forms are safe: raw bytes can hold a NUL, `#`, `$` or
+    /// quotes that an env file mangles, and the `trim()` above would eat leading or trailing space, so
+    /// the raw form belongs to `POOLROUTER_KEK_FILE` only (ADR-0013).
     pub fn dari_isi_kek(isi: &str) -> Result<Self, GalatBrankas> {
         let teks = isi.trim();
         let kek = if teks.len() == 2 * PANJANG_KEK && teks.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -147,6 +167,11 @@ impl Brankas {
 
     pub fn kek_id(&self) -> &str {
         &self.kek_id
+    }
+
+    /// The raw KEK, for the archive module's wrapper in this crate only.
+    pub(crate) fn kek_mentah(&self) -> &[u8; PANJANG_KEK] {
+        &self.kek
     }
 
     /// Seal `nilai` under `nama`: a fresh DEK, a fresh nonce, both wrapped.
@@ -238,6 +263,22 @@ fn id_dari_kek(kek: &[u8; PANJANG_KEK]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn debug_amplop_tidak_memuat_byte_ciphertext_dek_atau_nonce() {
+        let a = Amplop {
+            nama: "DUKCAPIL_PASSWORD".to_owned(),
+            ciphertext: vec![0xAB; 24],
+            dek_terbungkus: vec![0xCD; 60],
+            nonce: [0xEF; NONCE_LEN],
+            kek_id: "kek-1f2e3d4c5b6a7988".to_owned(),
+        };
+        let teks = format!("{a:?}");
+        assert!(teks.contains("DUKCAPIL_PASSWORD") && teks.contains("kek-1f2e3d4c5b6a7988"));
+        for byte in ["171", "205", "239", "ab", "cd", "ef"] {
+            assert!(!teks.to_lowercase().contains(byte), "{byte}: {teks}");
+        }
+    }
+
     /// Synthetic KEK, never a real one (ARC-35 decision: test data is synthetic).
     fn kek_hex(bita: u8) -> String {
         std::iter::repeat_n(format!("{bita:02x}"), PANJANG_KEK).collect()
@@ -293,6 +334,32 @@ mod tests {
                 .enkripsi("SAMA", &nilai("nilai"))
                 .unwrap_or_else(|e| panic!("tulis ke-{i}: {e:?}"));
             assert!(terpakai.insert(amplop.nonce), "nonce terpakai ulang di {i}");
+        }
+    }
+
+    #[test]
+    fn aad_upstream_pool_mengikat_pool_dan_nama() {
+        let a = uuid::Uuid::from_u128(1);
+        let b = uuid::Uuid::from_u128(2);
+        assert_eq!(
+            aad_upstream_pool(a, "KUNCI"),
+            "upstream_pool:00000000-0000-0000-0000-000000000001:KUNCI"
+        );
+        let brankas = brankas(0x11);
+        let amplop = brankas
+            .enkripsi(&aad_upstream_pool(a, "KUNCI"), &nilai("nilai"))
+            .expect("enkripsi");
+        assert_eq!(
+            brankas.dekripsi(&amplop).expect("dekripsi").expose(),
+            "nilai"
+        );
+        for lain in [aad_upstream_pool(b, "KUNCI"), "KUNCI".to_owned()] {
+            let mut tukar = amplop.clone();
+            tukar.nama = lain;
+            assert_eq!(
+                brankas.dekripsi(&tukar).expect_err("harus ditolak"),
+                GalatBrankas::TidakTerbuka
+            );
         }
     }
 

@@ -12,10 +12,30 @@ pub fn dlq_diukur(jumlah: u64) {
     gauge!(DLQ_PESAN).set(jumlah as f64);
 }
 
+/// Timpa `poolrouter_dlq_pesan` dengan NaN: dipanggil controller yang kehilangan
+/// leader lock, supaya angka terakhirnya tidak terbaca sebagai angka kini.
+pub fn dlq_dikosongkan() {
+    gauge!(DLQ_PESAN).set(f64::NAN);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use metrics_exporter_prometheus::PrometheusBuilder;
+
+    #[test]
+    fn dlq_dikosongkan_menimpa_angka_terakhir_dengan_nan() {
+        let rekaman = PrometheusBuilder::new().build_recorder();
+        metrics::with_local_recorder(&rekaman, || {
+            dlq_diukur(7);
+            dlq_dikosongkan();
+        });
+        let teks = rekaman.handle().render();
+        assert!(
+            teks.lines().any(|b| b == "poolrouter_dlq_pesan NaN"),
+            "{teks}"
+        );
+    }
 
     #[test]
     fn dlq_diukur_mengisi_gauge_tanpa_label() {

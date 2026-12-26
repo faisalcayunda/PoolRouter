@@ -23,9 +23,12 @@ import { errorMessage, LoadingState, PageHeader, QueryError } from '../common/pa
 import { useRole } from '../common/RoleContext';
 import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
+import { useMfaSegar } from '../auth/useMfaSegar';
 import { Forbidden } from '../provider/Forbidden';
 import { LinkButton } from '../provider/LinkButton';
+import { KesehatanAkun } from './KesehatanAkun';
 import { NonaktifkanDialog } from './NonaktifkanDialog';
+import { UpstreamSecretTab } from './UpstreamSecretTab';
 import {
   ALASAN_MAKS,
   draftFromPool,
@@ -57,7 +60,7 @@ function focusField(field: DraftField): void {
     ?.focus();
 }
 
-type TabId = 'quota' | 'antipattern';
+type TabId = 'quota' | 'antipattern' | 'secret';
 
 /** Field tab Kuota dan laju (S06), urutan sama dengan frame. */
 const QUOTA_FIELDS: NumberField[] = ['kuota_harian', 'rate_limit_per_jam', 'porsi_sync_persen'];
@@ -97,16 +100,16 @@ interface UpstreamFormProps {
   initial: UpstreamPool | null;
 }
 
-function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactNode {
+function UpstreamForm({ client: clientProp, providers, initial }: UpstreamFormProps): ReactNode {
   const { t, i18n } = useTranslation();
+  // Override secret butuh MFA segar; dialog kodenya dirender di luar `<form>` supaya submit-nya tidak naik.
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const statusLabelId = useId();
+  const healthLabelId = useId();
   const snackbar = useSnackbar();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
   const [current, setCurrent] = useState<UpstreamPool | null>(initial);
-  useCrumbName(
-    current?.upstream_pool_id,
-    providers.find((p) => p.provider_id === current?.provider_id)?.nama,
-  );
+  useCrumbName(current?.upstream_pool_id, current?.nama);
   const [draft, setDraft] = useState<UpstreamDraft>(() =>
     initial ? draftFromPool(initial) : emptyDraft(),
   );
@@ -114,6 +117,8 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
   const [lainnya, setLainnya] = useState(0);
   const [tab, setTab] = useState<TabId>('quota');
   const [deactivating, setDeactivating] = useState(false);
+  // Naik tiap override berubah: server mereset keadaan akun, jadi label kesehatan dibaca ulang.
+  const [kesehatanKey, setKesehatanKey] = useState(0);
   const [failure, setFailure] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
 
@@ -145,11 +150,18 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
     setDeactivating(false);
     setCurrent({ ...pool, aktif: false });
     snackbar.notify(
-      t('upstream.deactivate.done', {
-        nama: providerName(pool.provider_id),
-        dibatalkan: hasil.jumlah_cancelled,
-        gagal: hasil.jumlah_failed,
-      }),
+      (hasil.jumlah_dipindah ?? 0) > 0
+        ? t('upstream.deactivate.done_dipindah', {
+            nama: pool.nama,
+            dibatalkan: hasil.jumlah_cancelled,
+            gagal: hasil.jumlah_failed,
+            dipindah: hasil.jumlah_dipindah,
+          })
+        : t('upstream.deactivate.done', {
+            nama: pool.nama,
+            dibatalkan: hasil.jumlah_cancelled,
+            gagal: hasil.jumlah_failed,
+          }),
     );
   }
 
@@ -201,7 +213,6 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
       errorMessage: issue ? issueMessage(i18n, issue) : undefined,
     };
   };
-  const providerName = (id: string) => providers.find((p) => p.provider_id === id)?.nama ?? id;
   const alasanWajib = mode === 'update' || draft.jendela_kuota === 'kalender';
   const rateLimit = Number(draft.rate_limit_per_jam);
 
@@ -209,13 +220,12 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
     <section className="flex flex-col gap-6">
       <PageHeader
         title={
-          current
-            ? t('upstream.form.title_edit', { nama: providerName(current.provider_id) })
-            : t('upstream.page.add')
+          current ? t('upstream.form.title_edit', { nama: current.nama }) : t('upstream.page.add')
         }
         titleRef={titleRef}
       />
 
+      {dialogMfa}
       {invalidCount > 0 ? (
         <InlineAlert tone="error">
           {t('upstream.form.error.summary', { jumlah: invalidCount })}
@@ -233,16 +243,29 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
       <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
         <Tabs
           selectedKey={tab}
-          onSelectionChange={(key) => setTab(key === 'antipattern' ? 'antipattern' : 'quota')}
+          onSelectionChange={(key) =>
+            setTab(key === 'antipattern' || key === 'secret' ? key : 'quota')
+          }
         >
           <TabList aria-label={t('upstream.tab.aria')}>
             <Tab id="quota">{t('upstream.tab.quota')}</Tab>
             <Tab id="antipattern">{t('upstream.tab.antipattern')}</Tab>
+            {current ? <Tab id="secret">{t('upstream.tab.secret')}</Tab> : null}
           </TabList>
 
           <TabPanel id="quota" className="flex flex-col gap-6">
             <SectionCard>
               <FieldGrid>
+                <div data-field="nama">
+                  <TextField
+                    label={t('upstream.form.field.nama')}
+                    description={t('upstream.form.nama_help')}
+                    value={draft.nama}
+                    onChange={(v) => set('nama', v)}
+                    autoComplete="off"
+                    {...err('nama')}
+                  />
+                </div>
                 <div data-field="provider_id">
                   <Select
                     className={SELECT_FILL}
@@ -287,6 +310,28 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
                       <StatusLabel tone={current.aktif ? 'success' : 'neutral'}>
                         {current.aktif ? t('common.state.active') : t('upstream.status.inactive')}
                       </StatusLabel>
+                    </div>
+                  </div>
+                ) : null}
+                {current ? (
+                  <div className="flex flex-col gap-1">
+                    <span
+                      id={healthLabelId}
+                      className="typescale-body-small text-on-surface-variant"
+                    >
+                      {t('upstream.page.health')}
+                    </span>
+                    <div
+                      role="group"
+                      aria-labelledby={healthLabelId}
+                      className="flex min-h-14 items-center"
+                    >
+                      <KesehatanAkun
+                        client={client}
+                        poolId={current.upstream_pool_id}
+                        detail
+                        reloadKey={kesehatanKey}
+                      />
                     </div>
                   </div>
                 ) : null}
@@ -393,31 +438,50 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
               ) : null}
             </SectionCard>
           </TabPanel>
+
+          {current ? (
+            <TabPanel id="secret" className="flex flex-col gap-6">
+              <SectionCard title={t('upstream.secret.heading')}>
+                <UpstreamSecretTab
+                  client={client}
+                  poolId={current.upstream_pool_id}
+                  onChanged={(pesan) => {
+                    setKesehatanKey((n) => n + 1);
+                    snackbar.notify(pesan);
+                  }}
+                />
+              </SectionCard>
+            </TabPanel>
+          ) : null}
         </Tabs>
 
-        <SectionCard title={t('upstream.form.reason.heading')}>
-          <div data-field="alasan">
-            <TextArea
-              label={
-                alasanWajib ? t('upstream.form.reason.label') : t('upstream.form.reason.optional')
-              }
-              description={t('upstream.form.reason.help', {
-                jumlah: draft.alasan.trim().length,
-                batas: ALASAN_MAKS,
-              })}
-              value={draft.alasan}
-              onChange={(v) => set('alasan', v)}
-              autoComplete="off"
-              rows={3}
-              {...err('alasan')}
-            />
-          </div>
-        </SectionCard>
+        {tab === 'secret' ? null : (
+          <SectionCard title={t('upstream.form.reason.heading')}>
+            <div data-field="alasan">
+              <TextArea
+                label={
+                  alasanWajib ? t('upstream.form.reason.label') : t('upstream.form.reason.optional')
+                }
+                description={t('upstream.form.reason.help', {
+                  jumlah: draft.alasan.trim().length,
+                  batas: ALASAN_MAKS,
+                })}
+                value={draft.alasan}
+                onChange={(v) => set('alasan', v)}
+                autoComplete="off"
+                rows={3}
+                {...err('alasan')}
+              />
+            </div>
+          </SectionCard>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" isDisabled={saving}>
-            {saving ? t('provider.form.saving') : t('common.action.save')}
-          </Button>
+          {tab === 'secret' ? null : (
+            <Button type="submit" isDisabled={saving}>
+              {saving ? t('provider.form.saving') : t('common.action.save')}
+            </Button>
+          )}
           <LinkButton href="/upstream" variant="text">
             {t('common.action.cancel')}
           </LinkButton>
@@ -435,8 +499,8 @@ function UpstreamForm({ client, providers, initial }: UpstreamFormProps): ReactN
 
       {deactivating && current ? (
         <NonaktifkanDialog
+          kind="upstream"
           title={t('upstream.deactivate.title')}
-          tujuan={providerName(current.provider_id)}
           loadPreview={(signal) =>
             client.pratinjauNonaktifUpstreamPool(current.upstream_pool_id, { signal })
           }

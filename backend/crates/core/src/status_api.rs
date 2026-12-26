@@ -7,7 +7,10 @@
 //! ditentukan oleh status internal **dan** `attempt_count`, karena `queued`
 //! berarti "belum pernah dikirim ke provider dan masih bisa dibatalkan".
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Status internal baris `request` (`migrations/20261103000002_request_log.sql`,
 /// constraint `status`).
@@ -290,5 +293,217 @@ mod tests {
         }
         assert!("InFlight".parse::<StatusInternal>().is_err());
         assert!("unknown".parse::<StatusInternal>().is_err());
+    }
+}
+
+/// API name of a stored `failure_reason`. The database keeps its own
+/// identifiers; polling and the webhook both go through this one function so
+/// the API never shows a stored name. An unknown value passes through.
+pub fn failure_reason_api(simpan: &str) -> &str {
+    match simpan {
+        "retry_habis" => "retries_exhausted",
+        "provider_error_permanen" => "provider_error",
+        "timeout_sync" => "sync_timeout",
+        "objek_nonaktif" => "object_inactive",
+        lain => lain,
+    }
+}
+
+/// API name of a stored `cancel_reason`; see [`failure_reason_api`].
+pub fn cancel_reason_api(simpan: &str) -> &str {
+    match simpan {
+        "dibatalkan_client" => "cancelled_by_client",
+        "client_nonaktif" => "client_inactive",
+        "kredensial_nonaktif" => "credential_inactive",
+        "endpoint_nonaktif" => "endpoint_inactive",
+        "pool_nonaktif" => "pool_inactive",
+        "provider_nonaktif" => "provider_inactive",
+        lain => lain,
+    }
+}
+
+/// Stored and wire representation of a raw HTTP response from an upstream
+/// provider (passthrough mode).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderResponseStored {
+    pub http_status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    pub body: Value,
+}
+
+/// Sanitize an upstream `Content-Type` header: trim, reject control/CR/LF bytes
+/// or non-ASCII characters, require `type/subtype`, and cap at 128 bytes.
+pub fn sanitize_content_type(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed
+            .bytes()
+            .any(|b| !b.is_ascii() || b < 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    let media = trimmed.split(';').next()?.trim();
+    let (ty, sub) = media.split_once('/')?;
+    if ty.is_empty() || sub.is_empty() || ty.contains(' ') || sub.contains(' ') {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Replace every non-empty secret value in `body` with its `{{secret.<name>}}`
+/// placeholder using a single-pass leftmost-longest scan over the original
+/// bytes (also catching JSON-escaped variants without re-scanning emitted markers).
+pub fn scrub_secret_bytes(body: &[u8], secret: &BTreeMap<String, String>) -> Vec<u8> {
+    let mut pola: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for (nama, nilai) in secret {
+        if nilai.is_empty() {
+            continue;
+        }
+        let replacement = format!("{{{{secret.{nama}}}}}").into_bytes();
+        let raw = nilai.as_bytes().to_vec();
+        pola.push((raw.clone(), replacement.clone()));
+        if let Ok(json_str) = serde_json::to_string(nilai)
+            && json_str.len() >= 2
+        {
+            let escaped = &json_str.as_bytes()[1..json_str.len() - 1];
+            if escaped != raw.as_slice() {
+                pola.push((escaped.to_vec(), replacement));
+            }
+        }
+    }
+    if pola.is_empty() || body.is_empty() {
+        return body.to_vec();
+    }
+    // Longest needle first so prefix secrets never leak suffixes of longer secrets.
+    pola.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+    let mut out = Vec::with_capacity(body.len());
+    let mut pos = 0;
+    while pos < body.len() {
+        if let Some((needle, replacement)) = pola
+            .iter()
+            .find(|(needle, _)| body[pos..].starts_with(needle.as_slice()))
+        {
+            out.extend_from_slice(replacement);
+            pos += needle.len();
+        } else {
+            out.push(body[pos]);
+            pos += 1;
+        }
+    }
+    out
+}
+
+/// Convert scrubbed response bytes into a `serde_json::Value` safe for
+/// PostgreSQL `jsonb` storage (NUL characters stripped). Valid JSON is stored as
+/// its native JSON value; anything else is stored as a UTF-8 string.
+pub fn body_bytes_to_json(scrubbed: &[u8]) -> Value {
+    let teks = String::from_utf8_lossy(scrubbed);
+    let bersih = if teks.contains('\0') {
+        std::borrow::Cow::Owned(teks.replace('\0', ""))
+    } else {
+        teks
+    };
+    match serde_json::from_str::<Value>(&bersih) {
+        Ok(v) if !value_has_nul(&v) => v,
+        _ => Value::String(bersih.into_owned()),
+    }
+}
+
+fn value_has_nul(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(a) => a.iter().any(value_has_nul),
+        Value::Object(o) => o
+            .iter()
+            .any(|(k, val)| k.contains('\0') || value_has_nul(val)),
+        _ => false,
+    }
+}
+
+/// Parse a stored `request.output_payload` JSON value into [`ProviderResponseStored`].
+pub fn provider_response_from_value(simpan: &Value) -> Option<ProviderResponseStored> {
+    serde_json::from_value(simpan.clone()).ok()
+}
+
+#[cfg(test)]
+mod uji_passthrough {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sanitize_content_type_rejects_control_and_long_values() {
+        assert_eq!(
+            sanitize_content_type(Some(" application/json; charset=utf-8 ")),
+            Some("application/json; charset=utf-8".to_owned())
+        );
+        assert_eq!(sanitize_content_type(Some("")), None);
+        assert_eq!(
+            sanitize_content_type(Some("text/plain\r\nX-Inject: 1")),
+            None
+        );
+        assert_eq!(sanitize_content_type(Some(&"a".repeat(129))), None);
+    }
+
+    #[test]
+    fn scrub_secret_bytes_replaces_all_occurrences() {
+        let mut secret = BTreeMap::new();
+        secret.insert("PASS".to_owned(), "rahasia123".to_owned());
+        secret.insert("EMPTY".to_owned(), String::new());
+        let out = scrub_secret_bytes(b"a=rahasia123&b=rahasia123", &secret);
+        assert_eq!(out, b"a={{secret.PASS}}&b={{secret.PASS}}");
+    }
+
+    #[test]
+    fn scrub_secret_bytes_handles_overlapping_and_marker_safe_single_pass() {
+        let mut secret = BTreeMap::new();
+        secret.insert("A_SHORT".to_owned(), "abc".to_owned());
+        secret.insert("B_LONG".to_owned(), "abcdef".to_owned());
+        secret.insert("C_WORD".to_owned(), "secret".to_owned());
+        secret.insert("D_QUOTE".to_owned(), "a\"b".to_owned());
+        let out = scrub_secret_bytes(br#"{"v":"abcdef","q":"a\"b","w":"secret"}"#, &secret);
+        assert_eq!(
+            out,
+            br#"{"v":"{{secret.B_LONG}}","q":"{{secret.D_QUOTE}}","w":"{{secret.C_WORD}}"}"#
+        );
+    }
+
+    #[test]
+    fn sanitize_content_type_rejects_non_ascii_and_invalid_media_type() {
+        assert_eq!(
+            sanitize_content_type(Some("text/plain; charset=utf-8")).as_deref(),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(
+            sanitize_content_type(Some("application/json\u{0080}")),
+            None
+        );
+        assert_eq!(sanitize_content_type(Some("notslash")), None);
+    }
+
+    #[test]
+    fn body_bytes_to_json_handles_json_text_and_nul() {
+        assert_eq!(body_bytes_to_json(br#"{"ok":true}"#), json!({"ok": true}));
+        assert_eq!(
+            body_bytes_to_json(b"<html>504</html>"),
+            json!("<html>504</html>")
+        );
+        assert_eq!(body_bytes_to_json(b"a\0b"), json!("ab"));
+    }
+
+    #[test]
+    fn provider_response_round_trips() {
+        let val = json!({
+            "http_status": 400,
+            "content_type": "application/json",
+            "body": {"error": "bad"}
+        });
+        let parsed = provider_response_from_value(&val).unwrap();
+        assert_eq!(parsed.http_status, 400);
+        assert_eq!(parsed.content_type.as_deref(), Some("application/json"));
+        assert_eq!(parsed.body, json!({"error": "bad"}));
+        assert!(provider_response_from_value(&json!({"foo": "bar"})).is_none());
     }
 }

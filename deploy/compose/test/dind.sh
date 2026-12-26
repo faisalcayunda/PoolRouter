@@ -23,8 +23,6 @@ case "$ARC_ISSUE" in ARC-[0-9]*) ;; *) echo "ARC_ISSUE tidak valid: $ARC_ISSUE" 
 
 ENV_DIR=$(cd "$(dirname "$ENV_FILE")" && pwd -P)
 ENV_FILE_ABS="$ENV_DIR/$(basename "$ENV_FILE")"
-SECRETS_DIR=$(sed -n 's/^POOLROUTER_SECRETS_DIR=//p' "$ENV_FILE_ABS" | head -n 1)
-[ -d "$SECRETS_DIR" ] || { echo "POOLROUTER_SECRETS_DIR tidak ada: $SECRETS_DIR" >&2; exit 2; }
 
 ISSUE_LC=$(echo "$ARC_ISSUE" | tr 'A-Z' 'a-z')
 NAME="poolrouter-dind-$ISSUE_LC"
@@ -38,6 +36,32 @@ LOG="$LOG_DIR/dind-$ISSUE_LC.log"
 
 log() { echo "$*" | tee -a "$LOG"; }
 
+# Secret lewat environment container (ADR-0013): buktikan nilainya tidak tercetak ke log harness. Pemindaian ada
+# di scan-secrets.sh (satu pola kunci, dipakai juga workflow). Gagal bila file pola kosong, bukan "ok".
+scanned=0
+scan_secrets() {
+  scanned=1
+  rc_scan=0
+  out_scan=$(sh "$HERE/scan-secrets.sh" "$ENV_FILE_ABS" "$LOG" 2>&1) || rc_scan=$?
+  log "$out_scan"
+  return "$rc_scan"
+}
+
+# Log container infra di dalam DinD ikut ke log harness, supaya pemindaian di atas juga melihat keluaran
+# postgres, redis dan rabbitmq. Dipanggil sebelum `compose down -v` dan sebelum DinD dihapus.
+dump_infra_logs() {
+  command -v cli >/dev/null 2>&1 || return 0
+  n_dump=0
+  for svc in postgres redis rabbitmq; do
+    cid=$(cli docker ps -a --filter "label=com.docker.compose.service=$svc" -q 2>/dev/null | head -n 1) || cid=
+    [ -n "$cid" ] || continue
+    echo "== docker logs $svc" >> "$LOG"
+    cli docker logs "$cid" >> "$LOG" 2>&1 || true
+    n_dump=$((n_dump + 1))
+  done
+  log "infra_logs_dumped=$n_dump"
+}
+
 # Pembersihan: resource berlabel milik issue ini saja (arctiva-playbook §6).
 cleanup() {
   rc=$?
@@ -49,11 +73,14 @@ cleanup() {
       echo "== DIAG: podman logs $NAME (akhir)"
       podman logs --tail 200 "$NAME" 2>&1 || true
     } >> "$LOG" 2>&1
+    dump_infra_logs || true
   fi
   podman rm -f -v --filter "label=arctiva.issue=$ARC_ISSUE" >> "$LOG" 2>&1 || true
   podman volume prune -f --filter "label=arctiva.issue=$ARC_ISSUE" >> "$LOG" 2>&1 || true
   podman network prune -f --filter "label=arctiva.issue=$ARC_ISSUE" >> "$LOG" 2>&1 || true
   rm -f -- "$OVERLAY"
+  # Jalur gagal: pindai juga di sini (jalur lulus memindai sebelum V3_OK), sesudah semua yang ditulis ke LOG.
+  if [ "$rc" != 0 ]; then scan_secrets || true; fi
   left=$(podman ps -a --filter "label=arctiva.issue=$ARC_ISSUE" -q | wc -l | tr -d ' ')
   lv=$(podman volume ls --filter "label=arctiva.issue=$ARC_ISSUE" -q | wc -l | tr -d ' ')
   ln=$(podman network ls --filter "label=arctiva.issue=$ARC_ISSUE" -q | wc -l | tr -d ' ')
@@ -82,7 +109,6 @@ podman rm -f -v "$NAME" >/dev/null 2>&1 || true
 if podman run -d --name "$NAME" --privileged \
   --label "arctiva.issue=$ARC_ISSUE" \
   -e DOCKER_TLS_CERTDIR= \
-  -v "$SECRETS_DIR:$SECRETS_DIR:ro" \
   -v "$ENV_DIR:$ENV_DIR:ro" \
   "$DIND_IMAGE" >> "$LOG" 2>&1; then
   log "run_daemon_exit=0"
@@ -104,7 +130,7 @@ cli() {
   podman run --rm --network "container:$NAME" --security-opt label=disable \
     -e DOCKER_HOST=tcp://127.0.0.1:2375 \
     -v "$REPO:$REPO:ro" -w "$REPO" \
-    -v "$SECRETS_DIR:$SECRETS_DIR:ro" -v "$ENV_DIR:$ENV_DIR:ro" \
+    -v "$ENV_DIR:$ENV_DIR:ro" \
     "$CLI_IMAGE" "$@"
 }
 COMPOSE_ARGS="-p $PROJECT -f deploy/compose/compose.yaml -f deploy/compose/compose.staging.yaml -f $OVERLAY --env-file $ENV_FILE_ABS"
@@ -158,11 +184,13 @@ smoke() { # argumen: service, perintah
 }
 smoke_fail=0
 smoke postgres 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"' || smoke_fail=1
-smoke redis 'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" redis-cli --no-auth-warning ping | grep -q PONG' || smoke_fail=1
+smoke redis 'redis-cli --no-auth-warning ping | grep -q PONG' || smoke_fail=1
 smoke rabbitmq 'rabbitmq-diagnostics -q ping' || smoke_fail=1
 healthy=$(cli docker ps --filter "label=arctiva.issue=$ARC_ISSUE" --filter "health=healthy" -q | wc -l | tr -d ' ')
 total=$(cli docker ps --filter "label=arctiva.issue=$ARC_ISSUE" -q | wc -l | tr -d ' ')
 log "healthy_containers=$healthy total_containers=$total"
+
+dump_infra_logs
 
 log "== V3: bersihkan stack di dalam DinD =="
 # shellcheck disable=SC2086
@@ -171,4 +199,11 @@ cli compose $COMPOSE_ARGS $PROFILE_ARGS down -v >> "$LOG" 2>&1 || log "compose_d
 # Syarat lulus: tiga service bundled-infra semua healthy, smoke ketiganya lolos.
 [ "$total" -ge 3 ] && [ "$healthy" = "$total" ] || { log "SMOKE_GAGAL: healthy=$healthy total=$total"; exit 1; }
 [ "$smoke_fail" = 0 ] || { log "SMOKE_GAGAL: smoke tidak lolos"; exit 1; }
+
+# Secret datang lewat environment container (ADR-0013): log harness (termasuk log infra di atas) tidak boleh memuat
+# nilainya, dan file pola yang kosong dihitung gagal.
+if ! scan_secrets; then
+  log "SECRET_BOCOR_ATAU_PEMINDAIAN_GAGAL: lihat baris di atas"
+  exit 1
+fi
 log "V3_OK"

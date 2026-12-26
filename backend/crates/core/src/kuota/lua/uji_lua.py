@@ -71,6 +71,9 @@ NAMA_SKRIP = {
     "baca": "kuota_baca.lua",
     "tolak": "penolakan_ambil.lua",
     "antre": "antre_ubah.lua",
+    "sehat": "sehat_catat.lua",
+    "token_rute": "kuota_ambil_token_rute.lua",
+    "intake_rute": "kuota_intake_rute.lua",
 }
 
 JUMLAH_EMBER = 145
@@ -703,6 +706,10 @@ return { hasil.kode, table.concat(dipanggil, ','), redis.call('ZCARD', KEYS[4]),
     def k_tolak(client: str = "c1") -> str:
         return f"pr:tolak:{{{client}}}"
 
+    @staticmethod
+    def k_sehat(pool: str = "p1") -> str:
+        return f"pr:sehat:{{{pool}}}"
+
     # -- pemanggil per skrip ----------------------------------------------
 
     def tolak(self, *, client="c1", run="run-1", t=1_000_000, burst=20):
@@ -711,12 +718,14 @@ return { hasil.kode, table.concat(dipanggil, ','), redis.call('ZCARD', KEYS[4]),
                             [run, str(t), str(burst)])
 
     def intake(self, *, pool="p1", run="run-1", mode="bergulir", sync=False,
-               kuota=100, no_ember=1000, periode=0):
+               kuota=100, no_ember=1000, periode=0, skrip="intake"):
         keys = ["pr:siap", self.k_attempts(pool, periode), self.k_ember(pool),
                 self.k_antre(pool)]
+        if skrip == "intake_rute":
+            keys.append(self.k_sehat(pool))
         argv = [run, mode, "1" if sync else "0", "klien-1", str(kuota),
                 str(JUMLAH_EMBER), str(no_ember)]
-        return self.panggil("intake", keys, argv)
+        return self.panggil(skrip, keys, argv)
 
     def token(self, *, pool="p1", run="run-1", request_id="req-1", nomor=1,
               mode="bergulir", sync=False, kuota=100, no_ember=1000,
@@ -742,6 +751,10 @@ return { hasil.kode, table.concat(dipanggil, ','), redis.call('ZCARD', KEYS[4]),
             for sumber, batas in urutan:
                 argv += [str(sumber), str(batas)]
             argv.append(str(MENIT_EMBER_DETIK))
+        elif skrip == "token_rute":
+            # Kunci kesehatan akun ada di ekor, sesudah kunci jendela (ADR-0014 D4):
+            # bentuk KEYS dan ARGV F0 tidak bergeser.
+            keys.append(self.k_sehat(pool))
         return self.panggil(skrip, keys, argv)
 
     def tambah(self, *, member="req-1:1", pool="p1", run="run-1",
@@ -771,7 +784,80 @@ return { hasil.kode, table.concat(dipanggil, ','), redis.call('ZCARD', KEYS[4]),
         argv = [run, mode, str(kuota), str(JUMLAH_EMBER), str(no_ember)]
         return self.panggil("baca", keys, argv)
 
+    # Nilai bawaan ADR-0014 D3 butir 4, dalam detik.
+    KONF_SEHAT = {"bawaan": 30, "maks": 3600, "kuota": 3600, "ambang": 5,
+                  "dasar": 30, "auth": 300, "buka_maks": 1800}
+
+    def sehat(self, *, pool="p1", run="run-1", member="req-1:1", hasil="ok",
+              retry_after=-1, jitter=1000, **konf):
+        """Pencatat kesehatan akun (`sehat_catat.lua`); `retry_after` -1 = tanpa header."""
+        c = {**self.KONF_SEHAT, **konf}
+        argv = [run, member, hasil, str(retry_after), str(c["bawaan"]),
+                str(c["maks"]), str(c["kuota"]), str(c["ambang"]), str(c["dasar"]),
+                str(c["auth"]), str(c["buka_maks"]), str(jitter)]
+        return self.panggil("sehat", ["pr:siap", self.k_sehat(pool)], argv)
+
     # -- bantu ------------------------------------------------------------
+
+    def potret(self) -> dict:
+        """Seluruh ruang kunci: `{kunci: (tipe, isi, pttl_ms)}`, untuk membandingkan dua skrip."""
+        hasil = {}
+        for k in sorted(self.r.cmd("KEYS", "*") or []):
+            tipe = self.r.cmd("TYPE", k)
+            if tipe == "string":
+                isi = self.r.cmd("GET", k)
+            elif tipe == "hash":
+                data = self.r.cmd("HGETALL", k)
+                isi = {data[i]: data[i + 1] for i in range(0, len(data), 2)}
+            elif tipe == "zset":
+                data = self.r.cmd("ZRANGE", k, "0", "-1", "WITHSCORES")
+                isi = {data[i]: data[i + 1] for i in range(0, len(data), 2)}
+            else:
+                isi = None
+            hasil[k] = (tipe, isi, self.r.cmd("PTTL", k))
+        return hasil
+
+    @staticmethod
+    def _dekat(a, b, toleransi: int) -> bool:
+        """Sama persis, atau dua bilangan bulat yang berbeda paling jauh `toleransi`."""
+        if a == b:
+            return True
+        try:
+            return abs(int(float(a)) - int(float(b))) <= toleransi
+        except (TypeError, ValueError):
+            return False
+
+    def selisih_potret(self, a: dict, b: dict) -> str:
+        """Kosong bila dua potret sama selain jam: TAT, skor slot, dan TTL berbeda beberapa mikrodetik
+        karena Redis TIME bergerak di antara dua panggilan, dan bucket menit bisa bergeser satu."""
+        if a.keys() != b.keys():
+            return f"kunci berbeda: {sorted(a)} vs {sorted(b)}"
+        for k in a:
+            (ta, ia, pa), (tb, ib, pb) = a[k], b[k]
+            if ta != tb:
+                return f"{k}: tipe {ta} vs {tb}"
+            if ta == "string" and not self._dekat(ia, ib, 5_000_000):
+                return f"{k}: {ia} vs {ib}"
+            if ta == "hash":
+                na = sorted((("".join(c if not c.isdigit() else "#" for c in f)), v) for f, v in ia.items())
+                nb = sorted((("".join(c if not c.isdigit() else "#" for c in f)), v) for f, v in ib.items())
+                if na != nb:
+                    return f"{k}: {ia} vs {ib}"
+            if ta == "zset":
+                if ia.keys() != ib.keys() or any(not self._dekat(ia[m], ib[m], 5_000_000) for m in ia):
+                    return f"{k}: {ia} vs {ib}"
+            if not self._dekat(pa, pb, 5_000):
+                return f"{k}: PTTL {pa} vs {pb}"
+        return ""
+
+    def hash_sehat(self, pool="p1") -> dict[str, str]:
+        data = self.r.cmd("HGETALL", self.k_sehat(pool)) or []
+        return {data[i]: data[i + 1] for i in range(0, len(data), 2)}
+
+    def isi_sehat(self, pool="p1", **medan) -> None:
+        """Tanam keadaan awal: k, s (mikrodetik), g, b, a, p."""
+        self.r.cmd("DEL", self.k_sehat(pool))
+        self.r.cmd("HSET", self.k_sehat(pool), *[x for k, v in medan.items() for x in (k, str(v))])
 
     def isi_ember(self, fields: dict[int, int], pool="p1") -> None:
         for nomor, nilai in fields.items():
@@ -826,6 +912,527 @@ return { hasil.kode, table.concat(dipanggil, ','), redis.call('ZCARD', KEYS[4]),
         self.tambah()
         self.periksa("penolakan tidak menulis apa pun",
                      self.r.cmd("DBSIZE") == 0, str(self.r.cmd("DBSIZE")))
+
+    def _s_dalam(self, nama: str, pool: str, t0: int, t1: int, detik: float) -> None:
+        """`s` harus `now + detik`, dengan `now` di antara dua pembacaan jam Redis."""
+        s = int(self.hash_sehat(pool).get("s", "-1"))
+        awal, akhir = t0 + round(detik * 1e6), t1 + round(detik * 1e6)
+        self.periksa(nama, awal <= s <= akhir, f"s={s}, diharapkan {awal}..{akhir}")
+
+    def uji_sehat_catat(self) -> None:
+        print("sehat_catat: keadaan akun dari hasil panggilan (ADR-0014 D3)")
+        S = self.sehat
+
+        # Gerbang kesiapan dan argumen, tanpa tulis.
+        self.reset()
+        self.periksa("run_id berbeda: belum_siap", S(run="run-lain", hasil="auth") == ["belum_siap"])
+        self.r.cmd("DEL", "pr:siap")
+        self.periksa("tanpa pr:siap: belum_siap", S(hasil="auth") == ["belum_siap"])
+        self.siapkan_run("run-1")
+        self.periksa("hasil tak dikenal", S(hasil="meledak") == ["hasil_tidak_sah"])
+        self.periksa("member kosong", S(member="") == ["member_tidak_sah"])
+        self.periksa("jitter di bawah 800", S(hasil="auth", jitter=799) == ["jitter_tidak_sah"])
+        self.periksa("jitter di atas 1200", S(hasil="auth", jitter=1201) == ["jitter_tidak_sah"])
+        self.periksa("retry_after bukan angka", S(hasil="rate_limit", retry_after="7s") == ["retry_after_tidak_sah"])
+        self.periksa("ambang nol", S(hasil="gagal_sementara", ambang=0) == ["konfigurasi_tidak_sah"])
+        self.periksa("penolakan tidak menulis apa pun", self.r.cmd("EXISTS", self.k_sehat()) == 0)
+
+        # 429: istirahat selama Retry-After.
+        self.reset()
+        t0 = self.mikrodetik(); h = S(hasil="rate_limit", retry_after=7); t1 = self.mikrodetik()
+        self.periksa("429 + Retry-After 7: transisi istirahat/rate_limit", h == ["ok", "istirahat", "rate_limit"], str(h))
+        st = self.hash_sehat()
+        self.periksa("keadaan istirahat, alasan rate_limit, tanpa gagal beruntun",
+                     st.get("k") == "istirahat" and st.get("a") == "rate_limit" and st.get("g") == "0", str(st))
+        self._s_dalam("istirahat 7 detik", "p1", t0, t1, 7)
+        ttl = self.r.cmd("PTTL", self.k_sehat())
+        self.periksa("TTL = (s - now) + 1 jam", 7_000 + 3_600_000 - 3_000 <= ttl <= 7_000 + 3_600_000, str(ttl))
+
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="rate_limit"); t1 = self.mikrodetik()
+        self._s_dalam("429 tanpa Retry-After: istirahat bawaan 30 detik", "p1", t0, t1, 30)
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="rate_limit", retry_after=0); t1 = self.mikrodetik()
+        self._s_dalam("Retry-After 0 dijepit ke 1 detik", "p1", t0, t1, 1)
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="rate_limit", retry_after=999_999); t1 = self.mikrodetik()
+        self._s_dalam("Retry-After di atas maks dijepit ke maks (3600 detik)", "p1", t0, t1, 3600)
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="rate_limit", retry_after=999_999, maks=120); t1 = self.mikrodetik()
+        self._s_dalam("maks dapat diatur: 120 detik", "p1", t0, t1, 120)
+
+        # Dua 429 berturutan: s yang lebih lambat dipertahankan, tanpa transisi baru.
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="rate_limit", retry_after=100); t1 = self.mikrodetik()
+        h = S(hasil="rate_limit", retry_after=5)
+        self.periksa("429 kedua tidak melaporkan transisi", h == ["ok"], str(h))
+        self._s_dalam("s yang lebih lambat dipertahankan", "p1", t0, t1, 100)
+        t0 = self.mikrodetik(); S(hasil="rate_limit", retry_after=200); t1 = self.mikrodetik()
+        self._s_dalam("429 yang lebih lama memperpanjang", "p1", t0, t1, 200)
+
+        # Kuota provider habis.
+        self.reset()
+        t0 = self.mikrodetik(); h = S(hasil="kuota_provider"); t1 = self.mikrodetik()
+        self.periksa("kuota provider: istirahat/kuota_provider", h == ["ok", "istirahat", "kuota_provider"], str(h))
+        self._s_dalam("istirahat 3600 detik", "p1", t0, t1, 3600)
+        self.periksa("alasan kuota_provider", self.hash_sehat().get("a") == "kuota_provider")
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="kuota_provider", kuota=120); t1 = self.mikrodetik()
+        self._s_dalam("istirahat kuota provider dapat diatur", "p1", t0, t1, 120)
+
+        # 401/403 membuka seketika, dengan jitter.
+        self.reset()
+        t0 = self.mikrodetik(); h = S(hasil="auth"); t1 = self.mikrodetik()
+        self.periksa("auth: terbuka seketika", h == ["ok", "terbuka", "auth"], str(h))
+        st = self.hash_sehat()
+        self.periksa("b = 1, g = 0, alasan auth", st.get("k") == "terbuka" and st.get("b") == "1"
+                     and st.get("g") == "0" and st.get("a") == "auth", str(st))
+        self._s_dalam("buka 300 detik tanpa jitter", "p1", t0, t1, 300)
+        ttl = self.r.cmd("PTTL", self.k_sehat())
+        self.periksa("TTL terbuka = (s - now) + 1 jam", 300_000 + 3_600_000 - 3_000 <= ttl <= 300_000 + 3_600_000, str(ttl))
+        for jitter, detik in ((800, 240), (1200, 360)):
+            self.reset()
+            t0 = self.mikrodetik(); S(hasil="auth", jitter=jitter); t1 = self.mikrodetik()
+            self._s_dalam(f"jitter {jitter}/1000 -> {detik} detik", "p1", t0, t1, detik)
+
+        # Kegagalan sementara beruntun: empat tetap tertutup, yang kelima membuka.
+        self.reset()
+        for i in range(1, 5):
+            h = S(hasil="gagal_sementara", member=f"r{i}:1")
+            st = self.hash_sehat()
+            self.periksa(f"gagal ke-{i}: tetap tertutup, g = {i}", h == ["ok"] and st.get("k") == "tertutup"
+                         and st.get("g") == str(i), f"{h} {st}")
+        ttl = self.r.cmd("PTTL", self.k_sehat())
+        self.periksa("TTL tertutup dengan g > 0 = 1 jam", 3_600_000 - 3_000 <= ttl <= 3_600_000, str(ttl))
+        t0 = self.mikrodetik(); h = S(hasil="gagal_sementara", member="r5:1"); t1 = self.mikrodetik()
+        self.periksa("gagal ke-5: terbuka/gagal_beruntun", h == ["ok", "terbuka", "gagal_beruntun"], str(h))
+        st = self.hash_sehat()
+        self.periksa("b = 1, g = 0, alasan gagal_sementara", st.get("k") == "terbuka" and st.get("b") == "1"
+                     and st.get("g") == "0" and st.get("a") == "gagal_sementara", str(st))
+        self._s_dalam("buka dasar 30 detik", "p1", t0, t1, 30)
+        self.reset()
+        for i in range(2):
+            S(hasil="gagal_sementara", member=f"r{i}:1", ambang=2)
+        self.periksa("ambang dapat diatur (2)", self.hash_sehat().get("k") == "terbuka", str(self.hash_sehat()))
+
+        # Keberhasilan mengembalikan hitungan ke nol dan menghapus kunci.
+        self.reset()
+        for i in range(3):
+            S(hasil="gagal_sementara", member=f"r{i}:1")
+        h = S(hasil="ok", member="r9:1")
+        self.periksa("sukses: hitungan gagal dihapus, kunci dihapus",
+                     h == ["ok"] and self.r.cmd("EXISTS", self.k_sehat()) == 0, f"{h} {self.hash_sehat()}")
+        self.reset()
+        h = S(hasil="ok")
+        self.periksa("sukses tanpa kunci: tidak menulis", h == ["ok"] and self.r.cmd("EXISTS", self.k_sehat()) == 0)
+
+        # Probe yang gagal menggandakan durasi sampai maks.
+        self.reset()
+        for b in range(1, 9):
+            self.isi_sehat(k="setengah_terbuka", s=self.mikrodetik() - 1, g=0, b=b, a="gagal_sementara", p="probe:1")
+            t0 = self.mikrodetik(); h = S(hasil="gagal_sementara", member="probe:1"); t1 = self.mikrodetik()
+            st = self.hash_sehat()
+            self.periksa(f"probe gagal, b {b} -> {b + 1}: terbuka/probe_gagal",
+                         h == ["ok", "terbuka", "probe_gagal"] and st.get("b") == str(b + 1) and "p" not in st
+                         and st.get("k") == "terbuka" and st.get("g") == "0", f"{h} {st}")
+            self._s_dalam(f"durasi probe gagal b={b + 1}", "p1", t0, t1, min(1800, 30 * 2 ** b))
+        # probe gagal karena auth memakai dasar auth (300)
+        self.isi_sehat(k="setengah_terbuka", s=self.mikrodetik() - 1, g=0, b=1, a="gagal_sementara", p="probe:1")
+        t0 = self.mikrodetik(); h = S(hasil="auth", member="probe:1"); t1 = self.mikrodetik()
+        self.periksa("probe auth: probe_gagal", h == ["ok", "terbuka", "probe_gagal"], str(h))
+        self._s_dalam("durasi probe auth = 300 x 2", "p1", t0, t1, 600)
+        # sesudah dibuka oleh auth, probe yang gagal 5xx tidak memendekkan jedanya
+        self.isi_sehat(k="setengah_terbuka", s=self.mikrodetik() - 1, g=0, b=1, a="auth", p="probe:1")
+        t0 = self.mikrodetik(); S(hasil="gagal_sementara", member="probe:1"); t1 = self.mikrodetik()
+        self._s_dalam("breaker auth: probe 5xx tetap memakai dasar auth", "p1", t0, t1, 600)
+
+        # Probe berhasil: kunci dihapus. Netral dari probe: menutup juga.
+        for hasil in ("ok", "netral"):
+            self.reset()
+            self.isi_sehat(k="setengah_terbuka", s=self.mikrodetik() - 1, g=0, b=3, a="auth", p="probe:1")
+            h = S(hasil=hasil, member="probe:1")
+            self.periksa(f"probe {hasil}: tertutup/probe_berhasil, kunci dihapus",
+                         h == ["ok", "tertutup", "probe_berhasil"] and self.r.cmd("EXISTS", self.k_sehat()) == 0, f"{h}")
+        # Probe yang dijawab 429: akun hidup, jadi istirahat (bukan breaker), b kembali ke nol.
+        self.reset()
+        self.isi_sehat(k="setengah_terbuka", s=self.mikrodetik() - 1, g=0, b=3, a="auth", p="probe:1")
+        t0 = self.mikrodetik(); h = S(hasil="rate_limit", retry_after=9, member="probe:1"); t1 = self.mikrodetik()
+        st = self.hash_sehat()
+        self.periksa("probe 429: istirahat/rate_limit, b = 0, probe dilepas",
+                     h == ["ok", "istirahat", "rate_limit"] and st.get("k") == "istirahat" and st.get("b") == "0"
+                     and "p" not in st, f"{h} {st}")
+        self._s_dalam("istirahat 9 detik sesudah probe 429", "p1", t0, t1, 9)
+
+        # Hasil terlambat dari sebelum breaker terbuka tidak mengubah apa pun (D3 butir 3).
+        for k in ("terbuka", "setengah_terbuka"):
+            for hasil in ("ok", "netral", "gagal_sementara", "auth", "rate_limit", "kuota_provider"):
+                self.reset()
+                self.isi_sehat(k=k, s=self.mikrodetik() + 60_000_000, g=0, b=2, a="gagal_sementara", p="lain:1")
+                sebelum = self.hash_sehat()
+                h = S(hasil=hasil, member="telat:1")
+                self.periksa(f"hasil terlambat {hasil} saat {k}: tidak berubah",
+                             h == ["ok"] and self.hash_sehat() == sebelum, f"{h} {sebelum} {self.hash_sehat()}")
+        # Probe lain (member berbeda) bukan probe: gagal dari member lain tidak menaikkan b.
+        self.reset()
+        self.isi_sehat(k="setengah_terbuka", s=self.mikrodetik() - 1, g=0, b=1, a="gagal_sementara", p="probe:1")
+        S(hasil="gagal_sementara", member="probe:2")
+        self.periksa("member lain bukan probe", self.hash_sehat().get("b") == "1" and self.hash_sehat().get("p") == "probe:1")
+
+        # Istirahat yang sudah lewat dianggap tertutup: sukses menghapus, kegagalan mulai dihitung dari nol.
+        self.reset()
+        self.isi_sehat(k="istirahat", s=self.mikrodetik() - 5_000_000, g=0, b=0, a="rate_limit")
+        h = S(hasil="ok")
+        self.periksa("sukses sesudah istirahat selesai: kunci dihapus",
+                     h == ["ok"] and self.r.cmd("EXISTS", self.k_sehat()) == 0, f"{h} {self.hash_sehat()}")
+        self.isi_sehat(k="istirahat", s=self.mikrodetik() - 5_000_000, g=0, b=0, a="rate_limit")
+        h = S(hasil="gagal_sementara")
+        st = self.hash_sehat()
+        self.periksa("gagal sesudah istirahat selesai: tertutup, g = 1",
+                     h == ["ok"] and st.get("k") == "tertutup" and st.get("g") == "1", f"{h} {st}")
+        # Selama istirahat, kegagalan tetap dihitung; ambang melewati istirahat.
+        self.reset()
+        t0 = self.mikrodetik(); S(hasil="rate_limit", retry_after=60); t1 = self.mikrodetik()
+        h = S(hasil="gagal_sementara", member="a:1")
+        st = self.hash_sehat()
+        self.periksa("gagal saat istirahat: tetap istirahat, g = 1",
+                     h == ["ok"] and st.get("k") == "istirahat" and st.get("g") == "1", f"{h} {st}")
+        self._s_dalam("istirahat tidak dipendekkan", "p1", t0, t1, 60)
+        # Istirahat 429 yang lebih panjang tidak dipendekkan oleh breaker: 401 dan rentetan 5xx yang membuka dari `istirahat`
+        # memakai max(sisa istirahat, durasi buka).
+        self.reset()
+        S(hasil="rate_limit", retry_after=3000)
+        h = S(hasil="auth", member="a:1")
+        st = self.hash_sehat()
+        self.periksa("401 saat istirahat 3000 detik: terbuka/auth", h == ["ok", "terbuka", "auth"] and st.get("k") == "terbuka", f"{h} {st}")
+        self.periksa("... s tetap di istirahat yang lebih panjang (3000 detik, bukan 300)",
+                     int(st.get("s", "0")) - self.mikrodetik() > 2_900_000_000, str(st))
+        self.reset()
+        S(hasil="rate_limit", retry_after=3000)
+        for i in range(5):
+            h = S(hasil="gagal_sementara", member=f"a:{i}")
+        st = self.hash_sehat()
+        self.periksa("rentetan 5xx saat istirahat 3000 detik: terbuka/gagal_beruntun",
+                     h == ["ok", "terbuka", "gagal_beruntun"] and st.get("k") == "terbuka", f"{h} {st}")
+        self.periksa("... s tetap di istirahat yang lebih panjang (3000 detik, bukan 30)",
+                     int(st.get("s", "0")) - self.mikrodetik() > 2_900_000_000, str(st))
+        # Istirahat yang lebih pendek dari durasi buka: durasi buka menang.
+        self.reset()
+        S(hasil="rate_limit", retry_after=5)
+        t0 = self.mikrodetik(); S(hasil="auth", member="a:1"); t1 = self.mikrodetik()
+        self._s_dalam("istirahat 5 detik lalu 401: s = durasi buka auth (300 detik)", "p1", t0, t1, 300)
+        # 429 saat tertutup dengan g > 0 tidak menghapus hitungan.
+        self.reset()
+        S(hasil="gagal_sementara", member="a:1"); S(hasil="gagal_sementara", member="a:2")
+        S(hasil="rate_limit", retry_after=5)
+        self.periksa("429 tidak menghapus gagal beruntun", self.hash_sehat().get("g") == "2", str(self.hash_sehat()))
+        # Netral di luar probe tidak mengubah apa pun.
+        self.reset()
+        S(hasil="gagal_sementara", member="a:1")
+        sebelum = self.hash_sehat()
+        h = S(hasil="netral", member="a:2")
+        self.periksa("netral di luar probe: tidak berubah", h == ["ok"] and self.hash_sehat() == sebelum)
+
+        # Kunci tidak sah.
+        self.reset()
+        h = self.panggil("sehat", ["pr:siap", ""], ["run-1", "m:1", "ok", "-1", "30", "3600", "3600", "5", "30", "300", "1800", "1000"])
+        self.periksa("kunci sehat kosong: kunci_tidak_sah", h == ["kunci_tidak_sah"], str(h))
+
+    # -- skrip _rute: gerbang kesehatan akun (ADR-0014 D4) ------------------
+
+    @staticmethod
+    def _balasan_sama(a: list, b: list) -> bool:
+        """Balasan skrip sama, dengan jam Redis yang bergerak di antara dua panggilan:
+        `tunggu` (indeks 4) boleh beda 50 ms dan `isi`/`isi_porsi` (5, 6) satu token."""
+        if len(a) != len(b):
+            return False
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x == y:
+                continue
+            if i == 4 and isinstance(x, int) and isinstance(y, int) and abs(x - y) <= 50_000:
+                continue
+            if i in (5, 6) and isinstance(x, int) and isinstance(y, int) and abs(x - y) <= 1:
+                continue
+            return False
+        return True
+
+    def _pasangan_rute(self, f0: str, rute: str, kasus, panggil) -> None:
+        """Setiap kasus dijalankan pada F0 lalu pada skrip `_rute`, dari keadaan yang di-seed identik,
+        TANPA kunci kesehatan: balasan dan seluruh tulisan kunci harus sama (R-1, R-2)."""
+        for label, siap, kw in kasus:
+            self.reset()
+            if siap:
+                siap()
+            a = panggil(skrip=f0, **kw)
+            potret_a = self.potret()
+            self.reset()
+            if siap:
+                siap()
+            b = panggil(skrip=rute, **kw)
+            potret_b = self.potret()
+            selisih = self.selisih_potret(potret_a, potret_b)
+            self.periksa(f"{rute} = {f0}, {label}: balasan sama", self._balasan_sama(a, b), f"{a} vs {b}")
+            self.periksa(f"{rute} = {f0}, {label}: tulisan kunci sama", selisih == "", selisih)
+            self.periksa(f"{rute} = {f0}, {label}: tidak membuat kunci kesehatan",
+                         self.r.cmd("EXISTS", self.k_sehat(kw.get("pool", "p1"))) == 0)
+
+    def uji_pasangan_rute(self) -> None:
+        print("pasangan _rute: tanpa kunci pr:sehat, identik dengan F0 (R-1, R-2)")
+
+        def tanpa_siap():
+            self.r.cmd("DEL", "pr:siap")
+
+        def run_lain():
+            self.siapkan_run("run-lain")
+
+        def slot_tiga():
+            skor = self.mikrodetik() + 7_200_000_000
+            for i in range(3):
+                self.r.cmd("ZADD", self.k_slot("p3"), skor, f"m{i}:1")
+
+        def rl_penuh():
+            self.r.cmd("SET", self.k_rl("w0", "p4"), str(self.mikrodetik() + 1_000_000))
+
+        def slot_ganda():
+            self.r.cmd("ZADD", self.k_slot(), self.mikrodetik() + 7_200_000_000, "req-1:1")
+
+        def slot_lama():
+            self.r.cmd("ZADD", self.k_slot(), self.mikrodetik() - 1_000_000, "lama:1")
+
+        kasus_token = [
+            ("lolos async", None, {}),
+            ("lolos sync", None, {"sync": True}),
+            ("lolos kalender", None, {"mode": "kalender"}),
+            ("lolos dua jendela", None, {"jendela": ((200_000, 5), (1_000_000, 3))}),
+            ("lolos retry", None, {"nomor": 2}),
+            ("retry_budget_habis", None, {"nomor": 2, "rasio": "0", "retry_min": 0}),
+            ("belum_siap tanpa pr:siap", tanpa_siap, {}),
+            ("belum_siap run lain", run_lain, {}),
+            ("kuota_habis", lambda: self.isi_attempts(5, "p2"), {"pool": "p2", "mode": "kalender", "kuota": 5}),
+            ("konkurensi_penuh", slot_tiga, {"pool": "p3", "maks": 3}),
+            ("rate_limit", rl_penuh, {"pool": "p4", "kuota": 1000}),
+            ("porsi_sync_habis", None, {"sync": True, "share": "0"}),
+            ("slot_ganda", slot_ganda, {}),
+            ("slot kedaluwarsa dibersihkan", slot_lama, {}),
+            ("request_id tidak sah", None, {"request_id": "a:b"}),
+            ("nomor 0 tidak sah", None, {"nomor": 0}),
+            ("kuota 0 tidak sah", None, {"kuota": 0}),
+        ]
+        self._pasangan_rute("token", "token_rute", kasus_token, self.token)
+
+        def antre_penuh():
+            self.r.cmd("SET", self.k_antre("p3"), "100")
+
+        kasus_intake = [
+            ("lolos async (INCR antre)", None, {}),
+            ("lolos sync", None, {"sync": True}),
+            ("lolos kalender", None, {"mode": "kalender"}),
+            ("kuota_habis", lambda: self.isi_attempts(5, "p2"), {"pool": "p2", "mode": "kalender", "kuota": 5}),
+            ("antrean_penuh", antre_penuh, {"pool": "p3"}),
+            ("sync ditolak antrean", antre_penuh, {"pool": "p3", "sync": True}),
+            ("belum_siap", tanpa_siap, {}),
+            ("mode tidak sah", None, {"mode": "harian"}),
+            ("kuota 0 tidak sah", None, {"kuota": 0}),
+        ]
+        self._pasangan_rute("intake", "intake_rute", kasus_intake, self.intake)
+
+    def uji_gerbang_sehat_token(self) -> None:
+        print("kuota_ambil_token_rute: gerbang kesehatan sebelum gerbang F0 (ADR-0014 D4 butir 2-3)")
+        T = lambda **kw: self.token(skrip="token_rute", **kw)  # noqa: E731
+
+        def tolak_tanpa_sentuh(nama, medan, tunggu_dari):
+            """Keadaan yang menolak: `akun_istirahat` dengan tunggu = s - now, tanpa menyentuh apa pun."""
+            self.reset()
+            self.isi_sehat(**medan)
+            # Slot kedaluwarsa dibiarkan: gerbang jalan sebelum pembersihan slot F0.
+            self.r.cmd("ZADD", self.k_slot(), self.mikrodetik() - 1_000_000, "lama:1")
+            sebelum = self.potret()
+            t0 = self.mikrodetik(); h = T(); t1 = self.mikrodetik()
+            sampai = tunggu_dari(medan)
+            self.periksa(f"{nama}: akun_istirahat dengan tunggu = s - now",
+                         h[0] == "akun_istirahat" and len(h) == 7 and sampai - t1 <= h[4] <= sampai - t0, f"{h} s={sampai}")
+            self.periksa(f"{nama}: tidak ada TAT, slot, attempts, atau kunci lain yang disentuh",
+                         sebelum == self.potret(), "")
+
+        now = self.mikrodetik()
+        tolak_tanpa_sentuh("istirahat sebelum s", {"k": "istirahat", "s": now + 30_000_000, "g": 0, "b": 0, "a": "rate_limit"},
+                           lambda m: int(m["s"]))
+        tolak_tanpa_sentuh("terbuka sebelum s", {"k": "terbuka", "s": now + 45_000_000, "g": 0, "b": 1, "a": "auth"},
+                           lambda m: int(m["s"]))
+        # setengah_terbuka: probe masih memegang slot, tunggu = sisa umur slot itu.
+        self.reset()
+        skor = self.mikrodetik() + 20_000_000
+        self.isi_sehat(k="setengah_terbuka", s=1, g=0, b=1, a="auth", p="probe:1")
+        self.r.cmd("ZADD", self.k_slot(), skor, "probe:1")
+        sebelum = self.potret()
+        t0 = self.mikrodetik(); h = T(); t1 = self.mikrodetik()
+        self.periksa("setengah_terbuka dengan slot probe hidup: akun_istirahat, tunggu = sisa umur slot",
+                     h[0] == "akun_istirahat" and skor - t1 <= h[4] <= skor - t0, str(h))
+        self.periksa("... tanpa menyentuh apa pun", sebelum == self.potret())
+
+        # Sesudah s: istirahat meloloskan tanpa menjadi probe; terbuka meloloskan SATU sebagai probe.
+        self.reset()
+        self.isi_sehat(k="istirahat", s=self.mikrodetik() - 1, g=0, b=0, a="rate_limit")
+        sebelum = self.hash_sehat()
+        h = T()
+        self.periksa("istirahat sesudah s: token diberikan, bukan probe", h[0] == "ok" and len(h) == 7, str(h))
+        self.periksa("... keadaan tidak berubah", self.hash_sehat() == sebelum)
+
+        self.reset()
+        self.isi_sehat(k="terbuka", s=self.mikrodetik() - 1, g=0, b=3, a="auth")
+        h = T(request_id="req-p", nomor=2)
+        self.periksa("terbuka sesudah s: token diberikan sebagai probe (indeks 8 = 1)",
+                     h[0] == "ok" and len(h) == 8 and h[7] == 1, str(h))
+        st = self.hash_sehat()
+        self.periksa("probe dicatat di EVAL yang sama: setengah_terbuka, p = member",
+                     st.get("k") == "setengah_terbuka" and st.get("p") == "req-p:2", str(st))
+        self.periksa("b, a, dan s tetap utuh untuk menggandakan jeda bila probe gagal",
+                     st.get("b") == "3" and st.get("a") == "auth" and int(st.get("s", "0")) > 0, str(st))
+        ttl = self.r.cmd("PTTL", self.k_sehat())
+        self.periksa("kunci hidup lebih lama dari slot probe (TTL 1 jam)", 3_590_000 <= ttl <= 3_600_000, str(ttl))
+        self.periksa("slot probe tertulis", [m for m, _ in self.slot()] == ["req-p:2"], str(self.slot()))
+        # Selagi probe berjalan, pemanggil lain ditolak dengan sisa umur slot.
+        h2 = T(request_id="req-q")
+        self.periksa("pemanggil kedua selagi probe berjalan: akun_istirahat", h2[0] == "akun_istirahat", str(h2))
+        # Probe sukses lewat sehat_catat: kunci dihapus, panggilan berikutnya biasa.
+        self.sehat(member="req-p:2", hasil="ok")
+        h3 = T(request_id="req-r")
+        self.periksa("probe sukses menutup: panggilan berikutnya diberikan, bukan probe",
+                     h3[0] == "ok" and len(h3) == 7 and self.r.cmd("EXISTS", self.k_sehat()) == 0, str(h3))
+
+        # Probe mati: skor slotnya sudah lewat, pemanggil berikutnya menjadi probe.
+        self.reset()
+        self.isi_sehat(k="setengah_terbuka", s=1, g=0, b=2, a="gagal_sementara", p="mati:1")
+        self.r.cmd("ZADD", self.k_slot(), self.mikrodetik() - 1_000_000, "mati:1")
+        h = T(request_id="req-baru")
+        st = self.hash_sehat()
+        self.periksa("slot probe sudah lewat: pemanggil berikutnya menjadi probe",
+                     h[0] == "ok" and len(h) == 8 and h[7] == 1 and st.get("p") == "req-baru:1", f"{h} {st}")
+        # Slot probe hilang sama sekali (misalnya dibersihkan): sama.
+        self.reset()
+        self.isi_sehat(k="setengah_terbuka", s=1, g=0, b=2, a="gagal_sementara", p="hilang:1")
+        h = T(request_id="req-baru")
+        self.periksa("slot probe hilang: pemanggil berikutnya menjadi probe", h[0] == "ok" and h[7:] == [1], str(h))
+
+        # R-2: kesehatan hanya menolak. Calon probe yang ditolak gerbang F0 tidak menjadi probe.
+        self.reset()
+        self.isi_attempts(5, "p1")
+        self.isi_sehat(k="terbuka", s=self.mikrodetik() - 1, g=0, b=1, a="auth")
+        sebelum = self.hash_sehat()
+        h = T(mode="kalender", kuota=5)
+        self.periksa("calon probe dengan kuota habis: kuota_habis, probe tidak dicatat",
+                     h[0] == "kuota_habis" and self.hash_sehat() == sebelum, f"{h} {self.hash_sehat()}")
+        # tertutup dengan g > 0 (gagal beruntun yang belum membuka): pasangan F0 -> _rute dari keadaan seed yang sama; balasan dan
+        # seluruh tulisan kunci sama dengan F0, hash kesehatan tidak disentuh (bukan probe).
+        self.reset()
+        a = self.token()
+        potret_a = self.potret()
+        self.reset()
+        self.isi_sehat(k="tertutup", s=0, g=3, b=0)
+        sebelum = self.hash_sehat()
+        h = T()
+        potret_b = self.potret()
+        hash_sehat_b = potret_b.pop(self.k_sehat(), None)
+        self.periksa("tertutup dengan g = 3: balasan sama dengan F0, 7 elemen (bukan probe)",
+                     h[0] == "ok" and len(h) == 7 and self._balasan_sama(a, h), f"{h} vs F0 {a}")
+        selisih = self.selisih_potret(potret_a, potret_b)
+        self.periksa("... tulisan kunci sama dengan F0 (attempts, ember, slot, TAT), selain kunci kesehatan", selisih == "", selisih)
+        self.periksa("... hash kesehatan tidak berubah", hash_sehat_b is not None and self.hash_sehat() == sebelum,
+                     f"{self.hash_sehat()} vs {sebelum}")
+        # Keadaan rusak tidak pernah menjadi alasan menolak (dan tidak menjadi probe).
+        self.reset()
+        self.isi_sehat(k="meledak", s="x", g=0)
+        h = T()
+        self.periksa("keadaan tak dikenal diperlakukan tertutup", h[0] == "ok" and len(h) == 7, str(h))
+        # Bentuk KEYS: kunci kesehatan wajib ada di ekor.
+        self.reset()
+        sha = self.skrip["token_rute"].sha  # bentuk F0 dikirim ke skrip _rute
+        keys = ["pr:siap", self.k_attempts(), self.k_ember(), self.k_slot(), self.k_retry(),
+                self.k_rl("w0"), self.k_rl("w0", sync=True)]
+        argv = ["run-1", "req-1", "1", "bergulir", "0", "100", str(JUMLAH_EMBER), "1000", "8",
+                "80000000", "0.1", "20", "0.2", "1", "200000", "5"]
+        h = self.r.evalsha(sha, keys, argv)
+        self.periksa("tanpa kunci kesehatan: kunci_tidak_sah", h == ["kunci_tidak_sah"], str(h))
+        h = self.r.evalsha(sha, keys + [""], argv)
+        self.periksa("kunci kesehatan kosong: kunci_tidak_sah", h == ["kunci_tidak_sah"], str(h))
+
+    def uji_gerbang_sehat_intake(self) -> None:
+        print("kuota_intake_rute: hanya `terbuka` yang ditolak, tanpa INCR antre (ADR-0014 D4 butir 4)")
+        I = lambda **kw: self.intake(skrip="intake_rute", **kw)  # noqa: E731
+        for sync in (False, True):
+            self.reset()
+            s_ = self.mikrodetik() + 30_000_000
+            self.isi_sehat(k="terbuka", s=s_, g=0, b=1, a="auth")
+            sebelum = self.potret()
+            t0 = self.mikrodetik(); h = I(sync=sync); t1 = self.mikrodetik()
+            self.periksa(f"terbuka sebelum s ({'sync' if sync else 'async'}): akun_terbuka dengan tunggu = s - now",
+                         h[0] == "akun_terbuka" and len(h) == 2 and s_ - t1 <= h[1] <= s_ - t0, str(h))
+            self.periksa("... tanpa INCR antre dan tanpa tulisan apa pun",
+                         self.r.cmd("EXISTS", self.k_antre()) == 0 and sebelum == self.potret())
+        # Yang bukan `terbuka` sebelum s lolos seperti F0 (async menaikkan antre).
+        for nama, medan in (
+            ("istirahat sebelum s", {"k": "istirahat", "s": self.mikrodetik() + 30_000_000, "g": 0, "b": 0, "a": "rate_limit"}),
+            ("terbuka sesudah s", {"k": "terbuka", "s": 1, "g": 0, "b": 1, "a": "auth"}),
+            ("setengah_terbuka", {"k": "setengah_terbuka", "s": 1, "g": 0, "b": 1, "a": "auth", "p": "x:1"}),
+            ("tertutup dengan gagal", {"k": "tertutup", "s": 0, "g": 3, "b": 0}),
+        ):
+            self.reset()
+            self.isi_sehat(**medan)
+            h = I()
+            self.periksa(f"{nama}: intake lolos dan INCR antre",
+                         h == ["lolos", 0, 1] and self.r.cmd("GET", self.k_antre()) == "1", str(h))
+        # Urutan: kesiapan dan argumen dulu, lalu kesehatan, lalu gerbang kuota F0.
+        self.reset()
+        self.isi_sehat(k="terbuka", s=self.mikrodetik() + 30_000_000, g=0, b=1, a="auth")
+        h = I(run="run-lain")
+        self.periksa("belum_siap menang atas kesehatan", h == ["belum_siap"], str(h))
+        h = I(mode="harian")
+        self.periksa("argumen tidak sah menang atas kesehatan", h == ["mode_tidak_sah"], str(h))
+        self.isi_attempts(100)
+        self.r.cmd("DEL", self.k_ember())
+        h = I(mode="kalender", kuota=100)
+        self.periksa("terbuka dan kuota habis: kesehatan dijawab lebih dulu", h[0] == "akun_terbuka", str(h))
+        # Bentuk KEYS.
+        keys = ["pr:siap", self.k_attempts(), self.k_ember(), self.k_antre()]
+        argv = ["run-1", "bergulir", "0", "klien-1", "100", str(JUMLAH_EMBER), "1000"]
+        sha = self.skrip["intake_rute"].sha
+        self.periksa("tanpa kunci kesehatan: kunci_tidak_sah", self.r.evalsha(sha, keys, argv) == ["kunci_tidak_sah"])
+        self.periksa("kunci kesehatan kosong: kunci_tidak_sah", self.r.evalsha(sha, keys + [""], argv) == ["kunci_tidak_sah"])
+
+    def uji_probe_konkuren(self, klien: int = 50) -> None:
+        print(f"probe tunggal: {klien} EVALSHA serentak sesudah s, tepat satu probe (ADR-0014 D4 butir 3)")
+        self.reset()
+        self.isi_sehat(k="terbuka", s=self.mikrodetik() - 1, g=0, b=2, a="gagal_sementara")
+        hasil: list = []
+        galat: list = []
+        awal = threading.Barrier(klien)
+
+        def kerja(i: int) -> None:
+            r = Redis(*self.alamat)
+            u = Uji.__new__(Uji)
+            u.r = r
+            u.skrip = self.skrip
+            try:
+                awal.wait(timeout=10)
+                hasil.append(u.token(skrip="token_rute", request_id=f"c{i}", kuota=10_000, maks=10_000,
+                                     jendela=((1, 10_000),)))
+            except Exception as e:  # noqa: BLE001 - dilaporkan ke uji
+                galat.append(repr(e))
+            finally:
+                r.close()
+
+        benang = [threading.Thread(target=kerja, args=(i,)) for i in range(klien)]
+        for b in benang:
+            b.start()
+        for b in benang:
+            b.join()
+        probe = [h for h in hasil if h[0] == "ok" and len(h) == 8 and h[7] == 1]
+        lain = [h for h in hasil if h[0] == "akun_istirahat"]
+        self.periksa("tanpa galat", not galat and len(hasil) == klien, str(galat[:2]))
+        self.periksa("tepat satu probe", len(probe) == 1, f"{len(probe)} probe")
+        self.periksa(f"sisanya ({klien - 1}) akun_istirahat", len(lain) == klien - 1, f"{len(lain)} akun_istirahat")
+        self.periksa("hanya satu slot dipesan", len(self.slot()) == 1, str(self.slot()))
+        st = self.hash_sehat()
+        self.periksa("p menunjuk pemenang", len(self.slot()) == 1 and st.get("p") == self.slot()[0][0], f"{st} {self.slot()}")
 
     def uji_penolakan(self) -> None:
         print("limiter penolakan per client: burst 20, 1 token/detik, 429 bila habis (L-03…L-07)")
@@ -1451,6 +2058,11 @@ return { hasil.kode, table.concat(dipanggil, ','), redis.call('ZCARD', KEYS[4]),
         self.uji_anggaran_beban()
         self.uji_properti_anggaran(iterasi)
         self.uji_gerbang_siap()
+        self.uji_sehat_catat()
+        self.uji_pasangan_rute()
+        self.uji_gerbang_sehat_token()
+        self.uji_gerbang_sehat_intake()
+        self.uji_probe_konkuren()
         self.uji_penolakan()
         self.uji_argumen_tidak_sah()
         self.uji_batas_kuota()

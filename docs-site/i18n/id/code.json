@@ -1,0 +1,42 @@
+{
+  "theme.SearchBar.label": {
+    "message": "Cari",
+    "description": "The ARIA label and placeholder for search button"
+  },
+  "theme.SearchBar.noResultsText": {
+    "message": "Tidak ada hasil",
+    "description": "Text shown when there are no results"
+  },
+  "theme.SearchBar.seeAll": {
+    "message": "Lihat semua hasil",
+    "description": "See all results link"
+  },
+  "theme.SearchBar.seeAllOutsideContext": {
+    "message": "Lihat semua hasil di luar \"{context}\"",
+    "description": "See all results outside the search context"
+  },
+  "theme.SearchBar.searchInContext": {
+    "message": "Lihat semua hasil di \"{context}\"",
+    "description": "See all results within the search context"
+  },
+  "theme.SearchPage.existingResultsTitle": {
+    "message": "Hasil pencarian untuk \"{query}\"",
+    "description": "The search page title for non-empty query"
+  },
+  "theme.SearchPage.emptyResultsTitle": {
+    "message": "Cari di dokumentasi",
+    "description": "The search page title for empty query"
+  },
+  "theme.SearchPage.searchContext.everywhere": {
+    "message": "Semua bagian",
+    "description": "The search context that covers the whole site"
+  },
+  "theme.SearchPage.documentsFound.plurals": {
+    "message": "{count} dokumen ditemukan",
+    "description": "Pluralized count of found documents; Indonesian has a single form"
+  },
+  "theme.SearchPage.noResultsText": {
+    "message": "Tidak ada dokumen yang cocok",
+    "description": "The paragraph for empty search result"
+  }
+}

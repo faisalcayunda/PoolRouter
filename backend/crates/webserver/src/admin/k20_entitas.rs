@@ -17,7 +17,7 @@ use chrono::Utc;
 use poolrouter_core::audit::Peran;
 use uuid::Uuid;
 
-use super::gerbang::{galat_validasi, masuk, periksa_guard_mfa};
+use super::gerbang::{galat_validasi, masuk};
 use super::k20::{self, GalatK20, JenisEntitas};
 use super::sesi::{AdminState, Galat};
 use crate::api::admin::{AlasanK20, FieldError, HasilK20, PratinjauK20, UpstreamAktifTerakhir};
@@ -76,8 +76,7 @@ async fn pratinjau(
     j: &Jenis,
     id: Uuid,
 ) -> Result<PratinjauK20, Galat> {
-    let peminta = masuk(s, method, headers, peer, &PERAN_PA, j.op_pratinjau).await?;
-    periksa_guard_mfa(&peminta)?;
+    masuk(s, method, headers, peer, &PERAN_PA, j.op_pratinjau).await?;
     ada(s, j, id).await?;
     let hasil = s
         .k20
@@ -87,6 +86,8 @@ async fn pratinjau(
     Ok(PratinjauK20 {
         akan_cancelled: i64::from(hasil.akan_cancelled),
         akan_failed: i64::from(hasil.akan_failed),
+        akan_dipindah: matches!(j.jenis, JenisEntitas::UpstreamPool)
+            .then(|| i64::from(hasil.akan_dipindah)),
         dihitung_pada: hasil.dihitung_at,
         upstream_aktif_terakhir_untuk: None,
         dipakai_oleh_downstream_pool_count: None,
@@ -102,10 +103,10 @@ async fn nonaktifkan(
     peer: SocketAddr,
     j: &Jenis,
     id: Uuid,
-    body: &AlasanK20,
+    body: super::gerbang::JsonGerbang<AlasanK20>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(s, method, headers, peer, &PERAN_PA, j.op_nonaktifkan).await?;
-    periksa_guard_mfa(&peminta)?;
+    let body = body.ambil()?;
     ada(s, j, id).await?;
     let hasil = s
         .k20
@@ -117,6 +118,8 @@ async fn nonaktifkan(
         Json(HasilK20 {
             jumlah_cancelled: i64::from(hasil.jumlah_cancelled),
             jumlah_failed: i64::from(hasil.jumlah_failed),
+            jumlah_dipindah: matches!(j.jenis, JenisEntitas::UpstreamPool)
+                .then(|| i64::from(hasil.jumlah_dipindah)),
             dilakukan_pada: Utc::now(),
         }),
     )
@@ -134,7 +137,6 @@ async fn aktifkan(
     id: Uuid,
 ) -> Result<(), Galat> {
     let peminta = masuk(s, method, headers, peer, &PERAN_PA, j.op_aktifkan).await?;
-    periksa_guard_mfa(&peminta)?;
     ada(s, j, id).await?;
     s.k20
         .aktifkan(j.jenis, id, peminta.pengguna_id, ALASAN_AKTIFKAN)
@@ -176,7 +178,9 @@ fn galat_db(e: &sqlx::Error) -> Galat {
 
 /// Downstream pool yang upstream aktif terakhirnya adalah pool ini, dihitung
 /// dari konfigurasi (ADR-0001 §3a.10): pool ini aktif, downstream pool aktif,
-/// dan tidak ada upstream pool aktif lain di rutenya.
+/// dan tidak ada upstream pool aktif lain di rutenya. Rute aktif berarti
+/// `r.aktif AND u.aktif` (ADR-0014 D1 butir 4): rute yang dimatikan lewat sakelar
+/// tidak melayani downstream pool, jadi tidak dihitung, di kedua sisi.
 async fn upstream_aktif_terakhir(
     s: &AdminState,
     id: Uuid,
@@ -186,12 +190,12 @@ async fn upstream_aktif_terakhir(
            FROM downstream_pool d \
            JOIN downstream_pool_rute r ON r.downstream_pool_id = d.downstream_pool_id \
            JOIN upstream_pool u ON u.upstream_pool_id = r.upstream_pool_id \
-          WHERE r.upstream_pool_id = $1 AND u.aktif AND d.aktif \
+          WHERE r.upstream_pool_id = $1 AND r.aktif AND u.aktif AND d.aktif \
             AND NOT EXISTS ( \
                 SELECT 1 FROM downstream_pool_rute r2 \
                   JOIN upstream_pool u2 ON u2.upstream_pool_id = r2.upstream_pool_id \
                  WHERE r2.downstream_pool_id = d.downstream_pool_id \
-                   AND r2.upstream_pool_id <> $1 AND u2.aktif) \
+                   AND r2.upstream_pool_id <> $1 AND r2.aktif AND u2.aktif) \
           ORDER BY d.nama, d.downstream_pool_id",
     )
     .bind(id)
@@ -236,9 +240,9 @@ pub(super) async fn nonaktifkan_endpoint(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<Uuid>,
-    Json(body): Json<AlasanK20>,
+    body: super::gerbang::JsonGerbang<AlasanK20>,
 ) -> Result<Response, Galat> {
-    nonaktifkan(&s, &method, &headers, peer, &ENDPOINT, id, &body).await
+    nonaktifkan(&s, &method, &headers, peer, &ENDPOINT, id, body).await
 }
 
 pub(super) async fn aktifkan_endpoint(
@@ -277,9 +281,9 @@ pub(super) async fn nonaktifkan_downstream_pool(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<Uuid>,
-    Json(body): Json<AlasanK20>,
+    body: super::gerbang::JsonGerbang<AlasanK20>,
 ) -> Result<Response, Galat> {
-    nonaktifkan(&s, &method, &headers, peer, &DOWNSTREAM, id, &body).await
+    nonaktifkan(&s, &method, &headers, peer, &DOWNSTREAM, id, body).await
 }
 
 pub(super) async fn aktifkan_downstream_pool(
@@ -321,9 +325,9 @@ pub(super) async fn nonaktifkan_upstream_pool(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<Uuid>,
-    Json(body): Json<AlasanK20>,
+    body: super::gerbang::JsonGerbang<AlasanK20>,
 ) -> Result<Response, Galat> {
-    nonaktifkan(&s, &method, &headers, peer, &UPSTREAM, id, &body).await
+    nonaktifkan(&s, &method, &headers, peer, &UPSTREAM, id, body).await
 }
 
 pub(super) async fn aktifkan_upstream_pool(
@@ -361,9 +365,9 @@ pub(super) async fn nonaktifkan_provider(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<Uuid>,
-    Json(body): Json<AlasanK20>,
+    body: super::gerbang::JsonGerbang<AlasanK20>,
 ) -> Result<Response, Galat> {
-    nonaktifkan(&s, &method, &headers, peer, &PROVIDER, id, &body).await
+    nonaktifkan(&s, &method, &headers, peer, &PROVIDER, id, body).await
 }
 
 pub(super) async fn aktifkan_provider(

@@ -1,0 +1,5 @@
+# expect: env_file
+# `env_file:` mengirim semua secret ke semua container; secret hanya lewat `${NAMA:?}` per service.
+services:
+  backend-worker:
+    env_file: [.env]

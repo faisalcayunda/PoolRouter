@@ -4,11 +4,13 @@ import {
   draftFromEndpoint,
   emptyDraft,
   emptyRow,
+  endpointLabel,
   parseParameterLiteral,
   serverErrors,
   toEndpointConfig,
   type EndpointDraft,
 } from '../src/features/endpoint/endpointForm';
+import { galatItem } from './galat-helper';
 
 /** Model form endpoint dan kontrak metadata (ARC-103). Data sintetis. */
 const PROVIDER_ID = '00000000-0000-4000-8000-0000000000a1';
@@ -16,6 +18,7 @@ const POOL_ID = '00000000-0000-4000-8000-0000000000b1';
 
 const ENDPOINT: Endpoint = {
   endpoint_id: '00000000-0000-4000-8000-0000000000c1',
+  nama: 'Verifikasi NIK MPM',
   provider_id: PROVIDER_ID,
   downstream_pool_id: POOL_ID,
   parameter_literal: { TRESHOLD: '90', USER_ID: 'a=b' },
@@ -192,6 +195,7 @@ describe('toEndpointConfig', () => {
     const built = toEndpointConfig(draftFromEndpoint(ENDPOINT), 'create');
     if (!built.ok) throw new Error('expected ok');
     expect(built.body).toEqual({
+      nama: ENDPOINT.nama,
       provider_id: ENDPOINT.provider_id,
       downstream_pool_id: ENDPOINT.downstream_pool_id,
       parameter_literal: ENDPOINT.parameter_literal,
@@ -202,13 +206,72 @@ describe('toEndpointConfig', () => {
   });
 });
 
+describe('nama endpoint', () => {
+  it('is optional: an empty nama is not sent, so the server names it or keeps the old name', () => {
+    const built = toEndpointConfig(draftWith({ nama: '   ' }), 'create');
+    expect(built.ok).toBe(true);
+    if (built.ok) expect('nama' in built.body).toBe(false);
+  });
+
+  it('trims the nama before sending it', () => {
+    const built = toEndpointConfig(draftWith({ nama: '  Verifikasi NIK MPM  ' }), 'create');
+    expect(built.ok && built.body.nama).toBe('Verifikasi NIK MPM');
+  });
+
+  it('rejects more than 80 characters after trimming, but accepts exactly 80', () => {
+    const pas = toEndpointConfig(draftWith({ nama: 'a'.repeat(80) }), 'create');
+    expect(pas.ok).toBe(true);
+    const lebih = toEndpointConfig(draftWith({ nama: `  ${'a'.repeat(81)}  ` }), 'create');
+    expect(lebih.ok).toBe(false);
+    if (!lebih.ok) expect(lebih.errors.fields.nama).toEqual({ kode: 'rentang', batas: 80 });
+  });
+
+  it('rejects control characters', () => {
+    const built = toEndpointConfig(draftWith({ nama: 'a\u0007b' }), 'create');
+    expect(built.ok).toBe(false);
+    if (!built.ok) expect(built.errors.fields.nama).toEqual({ kode: 'format' });
+  });
+
+  it('fills the draft from the endpoint and keeps nama on an update', () => {
+    const draft = draftFromEndpoint(ENDPOINT);
+    expect(draft.nama).toBe('Verifikasi NIK MPM');
+    const built = toEndpointConfig({ ...draft, alasan: 'Alasan perubahan yang cukup' }, 'update');
+    expect(built.ok && built.body.nama).toBe('Verifikasi NIK MPM');
+  });
+
+  it('maps the server errors[] for nama (sudah_dipakai, rentang, format) onto the nama field', () => {
+    for (const kode of ['sudah_dipakai', 'rentang', 'format']) {
+      const mapped = serverErrors(
+        { code: 'validation_error', errors: [galatItem('/nama', kode)] },
+        [],
+      );
+      expect(mapped?.errors.fields.nama).toMatchObject({ kode });
+      expect(mapped?.lainnya).toEqual([]);
+    }
+  });
+
+  it('labels an endpoint by nama first and the provider second', () => {
+    expect(endpointLabel(ENDPOINT, () => 'Dukcapil')).toEqual({
+      utama: 'Verifikasi NIK MPM',
+      sekunder: 'Dukcapil',
+    });
+  });
+});
+
 describe('serverErrors', () => {
   it('puts a pointer under metadata_fields/<n>/<field> on that row', () => {
     const rows = [emptyRow(), emptyRow()];
     const mapped = serverErrors(
       {
-        kode: 'validasi_gagal',
-        errors: [{ field: '/metadata_fields/1/nama_field', kode: 'format', batas: 64 }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['metadata_fields', 1, 'nama_field'],
+            type: 'string_pattern_mismatch',
+            msg: 'metadata_fields.1.nama_field: string_pattern_mismatch',
+            ctx: { limit: 64 },
+          },
+        ],
       },
       rows,
     );
@@ -219,12 +282,13 @@ describe('serverErrors', () => {
   it('maps the M-R1 error exactly as the server sends it', () => {
     const mapped = serverErrors(
       {
-        kode: 'metadata_wajib_hilang',
+        code: 'required_metadata_missing',
         errors: [
           {
-            field: 'metadata_fields',
-            kode: 'metadata_wajib_hilang',
-            nama: 'status_penerima_manfaat',
+            loc: ['metadata_fields'],
+            type: 'required_metadata_missing',
+            msg: 'metadata_fields: required_metadata_missing',
+            ctx: { name: 'status_penerima_manfaat' },
           },
         ],
       },
@@ -237,8 +301,14 @@ describe('serverErrors', () => {
     const rows = [emptyRow(), emptyRow()];
     const mapped = serverErrors(
       {
-        kode: 'validasi_gagal',
-        errors: [{ field: 'metadata_fields/1/deskripsi', kode: 'wajib' }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['metadata_fields', 1, 'deskripsi'],
+            type: 'missing',
+            msg: 'metadata_fields.1.deskripsi: missing',
+          },
+        ],
       },
       rows,
     );
@@ -248,10 +318,14 @@ describe('serverErrors', () => {
   it('keeps top-level fields and sends unknown pointers to lainnya', () => {
     const mapped = serverErrors(
       {
-        kode: 'validasi_gagal',
+        code: 'validation_error',
         errors: [
-          { field: '/log_mode', kode: 'lebih_longgar' },
-          { field: '/config_schema_version', kode: 'tidak_didukung' },
+          { loc: ['log_mode'], type: 'lebih_longgar', msg: 'log_mode: lebih_longgar' },
+          {
+            loc: ['config_schema_version'],
+            type: 'tidak_didukung',
+            msg: 'config_schema_version: tidak_didukung',
+          },
         ],
       },
       [],
@@ -261,7 +335,7 @@ describe('serverErrors', () => {
   });
 
   it('returns null for a problem with neither errors nor the M-R1 code', () => {
-    expect(serverErrors({ kode: 'tidak_ditemukan' }, [])).toBeNull();
+    expect(serverErrors({ code: 'not_found' }, [])).toBeNull();
     expect(serverErrors(null, [])).toBeNull();
   });
 });

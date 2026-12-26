@@ -1,24 +1,19 @@
-/* eslint-disable no-restricted-syntax -- salinan hex spec §3 khusus test, di src/styles/m3/ sesuai pesan aturan; eslint.config.js di luar Scope ARC-366. */
+/* eslint-disable no-restricted-syntax -- salinan hex DESIGN.md khusus test, di src/styles/m3/ sesuai pesan aturan. */
 /**
- * Nilai UI v3 dari spec `products/poolrouter/specs/ui-v3-figma/spec.md` §3 (KB `main`, ARC-364 dan
- * lanjutan ARC-369) dan `design/tokens.json` (ARC-365). Hanya dipakai test: sumber kebenaran runtime
- * tetap `color.css` dan `tokens.css`; berkas ini yang dibandingkan dengan keduanya.
+ * Nilai dari `DESIGN.md` (sistem desain PoolRouter, navy dan biru interaksi). Hanya dipakai test:
+ * sumber kebenaran runtime tetap `color.css` dan `tokens.css`; berkas ini yang dibandingkan dengan keduanya.
  */
 
-/** 49 role warna: 48 role lama plus ekstensi `primary-text`. */
+/** 48 role warna menurut DESIGN.md: peran M3 tanpa tertiary dan primary-text, plus accent-hover, accent-pressed, brand-navy dan placeholder. */
 export const FIGMA_COLOR_ROLES: Record<string, string> = {
-  primary: '#a7c513',
-  'on-primary': '#101928',
-  'primary-container': '#eff9be',
-  'on-primary-container': '#101928',
-  secondary: '#0d5eba',
+  primary: '#0968f6',
+  'on-primary': '#ffffff',
+  'primary-container': '#e7efff',
+  'on-primary-container': '#071e49',
+  secondary: '#0968f6',
   'on-secondary': '#ffffff',
-  'secondary-container': '#ebf8ab',
-  'on-secondary-container': '#101928',
-  tertiary: '#802f00',
-  'on-tertiary': '#ffffff',
-  'tertiary-container': '#a74000',
-  'on-tertiary-container': '#ffd3c1',
+  'secondary-container': '#e7efff',
+  'on-secondary-container': '#071e49',
   error: '#cb1a14',
   'on-error': '#ffffff',
   'error-container': '#fbeae9',
@@ -31,14 +26,14 @@ export const FIGMA_COLOR_ROLES: Record<string, string> = {
   'on-warning': '#ffffff',
   'warning-container': '#f5b546',
   'on-warning-container': '#101928',
-  info: '#0d5eba',
+  info: '#0968f6',
   'on-info': '#ffffff',
-  'info-container': '#ebeef5',
-  'on-info-container': '#052243',
+  'info-container': '#e7efff',
+  'on-info-container': '#071e49',
   surface: '#ffffff',
   'surface-bright': '#ffffff',
   'surface-container-lowest': '#ffffff',
-  'surface-container-low': '#f9fafb',
+  'surface-container-low': '#f5f7fb',
   'surface-container': '#f0f2f5',
   'surface-container-high': '#e4e7ec',
   'surface-container-highest': '#d0d5dd',
@@ -46,16 +41,19 @@ export const FIGMA_COLOR_ROLES: Record<string, string> = {
   'on-surface': '#101928',
   'on-surface-variant': '#475367',
   'inverse-surface': '#101928',
-  'inverse-on-surface': '#f9fafb',
-  'inverse-primary': '#d0ee3c',
+  'inverse-on-surface': '#f5f7fb',
+  'inverse-primary': '#3a86f8',
   outline: '#7e8899',
   'outline-variant': '#e4e7ec',
   'outline-soft': '#d0d5dd',
   scrim: '#101928',
   shadow: '#101928',
-  'primary-text': '#5a6b0a',
-  accent: '#5a6b0a',
-  'accent-container': '#eff9be',
+  accent: '#0968f6',
+  'accent-hover': '#085cd8',
+  'accent-pressed': '#074eb8',
+  'accent-container': '#e7efff',
+  'brand-navy': '#071e49',
+  placeholder: '#667085',
 };
 
 /** Typescale yang diubah spec §3: [ukuran, line-height, weight]; typeface `brand` atau `plain`. */
@@ -64,6 +62,7 @@ export const FIGMA_TYPESCALE: Record<
   { size: string; lineHeight: string; weight: string; font: 'brand' | 'plain' }
 > = {
   'headline-large': { size: '25px', lineHeight: '32px', weight: '600', font: 'brand' },
+  'headline-medium': { size: '25px', lineHeight: '32px', weight: '600', font: 'brand' },
   'headline-small': { size: '20px', lineHeight: '28px', weight: '700', font: 'brand' },
   'title-large': { size: '20px', lineHeight: '28px', weight: '600', font: 'brand' },
   'title-medium': { size: '18px', lineHeight: '24px', weight: '700', font: 'brand' },
@@ -74,79 +73,88 @@ export const FIGMA_TYPESCALE: Record<
   'label-medium': { size: '14px', lineHeight: '20px', weight: '500', font: 'brand' },
 };
 
-/** Shape spec §3: hanya large 16 dan extra-large 20 berubah; extra-small tetap 6 (Input radius 6). */
+/** Shape spec §3: skala DESIGN.md 6 / 8 / 12 / full: large dan extra-large dilipat ke 12. */
 export const FIGMA_SHAPE: Record<string, string> = {
   none: '0px',
   'extra-small': '6px',
   small: '8px',
   medium: '12px',
-  large: '16px',
-  'extra-large': '20px',
+  large: '12px',
+  'extra-large': '12px',
   full: '9999px',
 };
 
 /** Elevation level1 = Figma Shadow/xs `2:19626` (`tokens.json`). */
 export const FIGMA_ELEVATION_LEVEL1 = '0px 1px 2px 0px rgba(16, 24, 40, 0.05)';
 
-/** Pasangan §3.1: [depan, latar, ambang]. 4,5 untuk teks, 3 untuk kontrol dan fokus. */
+/** Pasangan terverifikasi DESIGN.md (tabel kontras): [depan, latar, ambang]. 4,5 untuk teks, 3 untuk kontrol dan fokus. */
 export const CONTRAST_PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   // Teks
   ['on-primary', 'primary', 4.5],
+  ['brand-navy', 'surface', 4.5],
+  ['brand-navy', 'accent-container', 4.5],
+  ['brand-navy', 'surface-container-low', 4.5],
+  ['brand-navy', 'surface-container', 4.5],
   ['on-primary-container', 'primary-container', 4.5],
   ['on-secondary-container', 'secondary-container', 4.5],
-  ['primary-text', 'surface', 4.5],
-  ['primary-text', 'primary-container', 4.5],
+  ['accent', 'surface', 4.5],
+  ['accent', 'surface-container-low', 4.5],
+  ['on-primary', 'accent-hover', 4.5],
+  ['on-primary', 'accent-pressed', 4.5],
+  ['on-surface-variant', 'surface', 4.5],
   ['on-surface-variant', 'surface-container-low', 4.5],
+  ['on-surface-variant', 'surface-container', 4.5],
+  ['on-surface-variant', 'surface-container-high', 4.5],
+  ['placeholder', 'surface', 4.5],
+  ['placeholder', 'surface-container-low', 4.5],
   ['on-error-container', 'error-container', 4.5],
   ['on-success-container', 'success-container', 4.5],
   ['on-warning-container', 'warning-container', 4.5],
   ['on-info-container', 'info-container', 4.5],
   ['on-error', 'error', 4.5],
   ['on-success', 'success', 4.5],
-  ['on-secondary', 'secondary', 4.5],
   ['inverse-on-surface', 'inverse-surface', 4.5],
-  ['error-container', 'inverse-surface', 4.5],
   ['error', 'surface-container-low', 4.5],
   // Kontrol dan fokus
   ['outline', 'surface', 3],
   ['outline', 'surface-container-low', 3],
-  ['secondary', 'surface', 3],
-  ['secondary', 'surface-container-low', 3],
-  ['secondary', 'primary-container', 3],
-  ['secondary', 'primary', 3],
+  ['accent', 'accent-container', 3],
+  ['accent', 'brand-navy', 3],
   ['inverse-primary', 'inverse-surface', 3],
-  ['accent', 'surface-container', 3],
-  ['primary-text', 'surface', 3],
   ['warning', 'warning-container', 3],
-  ['on-surface-variant', 'surface-container-highest', 3],
 ];
 
-/** Rasio yang ditulis spec §3.1, dibulatkan dua desimal; test memastikan nilai kode sama. */
+/** Rasio yang ditulis DESIGN.md, dibulatkan dua desimal; test memastikan nilai kode sama. */
 export const CONTRAST_CLAIMS: Record<string, number> = {
-  'on-primary/primary': 8.93,
-  'on-primary-container/primary-container': 15.91,
-  'on-secondary-container/secondary-container': 15.56,
-  'primary-text/surface': 5.93,
-  'primary-text/primary-container': 5.35,
-  'on-surface-variant/surface-container-low': 7.44,
+  'on-primary/primary': 4.86,
+  'brand-navy/surface': 16.27,
+  'brand-navy/accent-container': 14.09,
+  'brand-navy/surface-container-low': 15.17,
+  'brand-navy/surface-container': 14.5,
+  'on-primary-container/primary-container': 14.09,
+  'on-secondary-container/secondary-container': 14.09,
+  'accent/surface': 4.86,
+  'accent/surface-container-low': 4.53,
+  'on-primary/accent-hover': 5.94,
+  'on-primary/accent-pressed': 7.52,
+  'on-surface-variant/surface': 7.77,
+  'on-surface-variant/surface-container-low': 7.25,
+  'on-surface-variant/surface-container': 6.93,
+  'on-surface-variant/surface-container-high': 6.27,
+  'placeholder/surface': 4.97,
+  'placeholder/surface-container-low': 4.64,
   'on-error-container/error-container': 7.22,
   'on-success-container/success-container': 5.99,
   'on-warning-container/warning-container': 9.72,
-  'on-info-container/info-container': 13.74,
+  'on-info-container/info-container': 14.09,
   'on-error/error': 5.68,
   'on-success/success': 5.08,
-  'on-secondary/secondary': 6.31,
-  'inverse-on-surface/inverse-surface': 16.86,
-  'error-container/inverse-surface': 15.14,
-  'error/surface-container-low': 5.44,
+  'inverse-on-surface/inverse-surface': 16.43,
+  'error/surface-container-low': 5.3,
   'outline/surface': 3.58,
-  'outline/surface-container-low': 3.42,
-  'secondary/surface': 6.31,
-  'secondary/surface-container-low': 6.04,
-  'secondary/primary-container': 5.7,
-  'secondary/primary': 3.2,
-  'inverse-primary/inverse-surface': 13.41,
-  'accent/surface-container': 5.29,
+  'outline/surface-container-low': 3.34,
+  'accent/accent-container': 4.21,
+  'accent/brand-navy': 3.35,
+  'inverse-primary/inverse-surface': 4.99,
   'warning/warning-container': 3.27,
-  'on-surface-variant/surface-container-highest': 5.27,
 };

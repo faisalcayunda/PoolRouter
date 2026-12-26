@@ -667,3 +667,140 @@ async fn service_aktifkan_menulis_baris_audit() {
     assert_eq!(alasan_tersimpan.as_deref(), Some(alasan_aktif));
     assert_eq!(nilai_baru_aktif, Some(true));
 }
+
+/// Akun kedua di bawah provider dan downstream pool yang sama (multi rute lewat SQL; admin API masih satu rute).
+async fn akun_kedua(su: &PgPool, rute: &Rute, tag: &str) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO upstream_pool (upstream_pool_id, provider_id, nama, kuota_harian, batas_percobaan, retry_backoff_base_detik) \
+         VALUES ($1, $2, $3, 1000, 3, 1)",
+    )
+    .bind(id)
+    .bind(rute.provider)
+    .bind(format!("up2-k20-{tag}"))
+    .execute(su)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id) VALUES ($1, $2)",
+    )
+    .bind(rute.dpool)
+    .bind(id)
+    .execute(su)
+    .await
+    .unwrap();
+    id
+}
+
+/// ADR-0014 D14: menonaktifkan satu akun yang downstream pool-nya punya rute aktif lain memindahkan request yang menunggu
+/// (queued retry dibiarkan, dispatched kembali ke queued) dan tidak menutupnya. Pratinjau sama dengan aksi, audit memuat
+/// `jumlah_dipindah`, dan history mencatat `dispatched -> queued` dengan alasan `pool_nonaktif`.
+#[tokio::test]
+#[ignore = "jalankan dengan make -C backend uji-pg"]
+async fn service_nonaktifkan_upstream_memindahkan_request_ke_rute_aktif_lain() {
+    let su = kolam(&db_su()).await;
+    let pool = kolam(&db_ujian()).await;
+    let service = K20Service::baru(pool.clone());
+    let rute = klien_dengan_kredensial(&su, "pindah").await;
+    let _b = akun_kedua(&su, &rute, "pindah").await;
+    let antre_retry = request_menunggu_retry(&su, &rute, "0000000000000051").await;
+    let dikirim = request_dispatched(&su, &rute, "0000000000000052").await;
+    sqlx::query("UPDATE request SET upstream_pool_id = $2 WHERE request_id = $1")
+        .bind(dikirim)
+        .bind(rute.upstream)
+        .execute(&su)
+        .await
+        .unwrap();
+
+    let operator = admin_platform(&su).await;
+    let pratinjau = service
+        .pratinjau(JenisEntitas::UpstreamPool, rute.upstream)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            pratinjau.akan_cancelled,
+            pratinjau.akan_failed,
+            pratinjau.akan_dipindah
+        ),
+        (0, 0, 2)
+    );
+    let hasil = service
+        .nonaktifkan(
+            JenisEntitas::UpstreamPool,
+            rute.upstream,
+            operator,
+            "uji pindah akun K-20 sintetis",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            hasil.jumlah_cancelled,
+            hasil.jumlah_failed,
+            hasil.jumlah_dipindah
+        ),
+        (0, 0, 2),
+        "aksi sama dengan pratinjau"
+    );
+    for id in [antre_retry, dikirim] {
+        let status: String = sqlx::query_scalar("SELECT status FROM request WHERE request_id = $1")
+            .bind(id)
+            .fetch_one(&su)
+            .await
+            .unwrap();
+        assert_eq!(status, "queued", "tidak ditutup");
+    }
+    let history: Vec<(String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT status_dari, status_ke, alasan, objek_pemicu_id FROM request_status_history
+          WHERE request_id = $1 AND seq > 2",
+    )
+    .bind(dikirim)
+    .fetch_all(&su)
+    .await
+    .unwrap();
+    assert_eq!(
+        history,
+        vec![(
+            "dispatched".to_owned(),
+            "queued".to_owned(),
+            Some("pool_nonaktif".to_owned()),
+            Some(rute.upstream)
+        )]
+    );
+    let dipindah: Option<i32> = sqlx::query_scalar(
+        "SELECT jumlah_dipindah FROM audit_konfigurasi WHERE entitas_jenis = 'upstream_pool' AND entitas_id = $1",
+    )
+    .bind(rute.upstream)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dipindah, Some(2));
+
+    // Satu rute: perilaku HEAD, dan jumlah_dipindah 0.
+    let sendiri = klien_dengan_kredensial(&su, "pindah-sendiri").await;
+    let retry = request_menunggu_retry(&su, &sendiri, "0000000000000053").await;
+    let hasil = service
+        .nonaktifkan(
+            JenisEntitas::UpstreamPool,
+            sendiri.upstream,
+            operator,
+            "uji satu rute K-20 sintetis",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            hasil.jumlah_cancelled,
+            hasil.jumlah_failed,
+            hasil.jumlah_dipindah
+        ),
+        (0, 1, 0)
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM request WHERE request_id = $1")
+        .bind(retry)
+        .fetch_one(&su)
+        .await
+        .unwrap();
+    assert_eq!(status, "failed");
+}

@@ -292,6 +292,39 @@ pub async fn buat_endpoint(su: &PgPool, g: &Graf, endpoint_id: Uuid) {
     .expect("downstream_endpoint");
 }
 
+/// Akun lain (upstream pool) di bawah provider dan downstream pool yang sama dengan `g` (rute multi lewat SQL; admin API
+/// masih satu rute). `g.upool_id` tetap akun pertama; akun baru berid lebih besar, jadi `urutan` menanyakan `g` dulu.
+pub async fn tambah_akun(su: &PgPool, g: &Graf, opsi: &OpsiGraf) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO upstream_pool
+                (upstream_pool_id, provider_id, nama, kuota_harian, margin_kuota,
+                 parameter_dispatch, retry_rasio, retry_min_per_jam,
+                 reset_kuota_jam, reset_kuota_zona)
+         VALUES ($1, $2, $3, $4, $5::numeric, $6, $7::numeric, $8, '00:00', 'Asia/Jakarta')",
+    )
+    .bind(id)
+    .bind(g.provider_id)
+    .bind(nama(id))
+    .bind(opsi.kuota_harian)
+    .bind(opsi.margin)
+    .bind(&opsi.parameter)
+    .bind(opsi.retry_rasio)
+    .bind(opsi.retry_min)
+    .execute(su)
+    .await
+    .expect("upstream_pool akun tambahan");
+    sqlx::query(
+        "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id) VALUES ($1, $2)",
+    )
+    .bind(g.dpool_id)
+    .bind(id)
+    .execute(su)
+    .await
+    .expect("downstream_pool_rute akun tambahan");
+    id
+}
+
 /// Spesifikasi satu request fixture.
 #[derive(Debug, Clone)]
 pub struct Req {
@@ -310,6 +343,11 @@ pub struct Req {
     /// `completed_at` untuk `done`.
     pub selesai: Option<DateTime<Utc>>,
     pub webhook_status_done: &'static str,
+    /// Akun yang dibooking intake async (`antre_upstream_pool_id`); hanya untuk request async.
+    pub antre_upstream_pool_id: Option<Uuid>,
+    /// `upstream_pool_id` yang diisi paksa (akun percobaan sebelumnya); bawaannya `g.upool_id` untuk request yang
+    /// sudah pernah dicoba atau di-dispatch, dan NULL untuk request `queued` baru.
+    pub upstream_pool_id: Option<Uuid>,
 }
 
 impl Req {
@@ -326,6 +364,8 @@ impl Req {
             umur_log: Duration::minutes(10),
             selesai: None,
             webhook_status_done: "terkirim",
+            antre_upstream_pool_id: None,
+            upstream_pool_id: None,
         }
     }
 }
@@ -398,7 +438,9 @@ pub async fn buat_request(su: &PgPool, g: &Graf, r: &Req) -> Uuid {
     } else {
         r.attempt
     };
-    let upstream = (r.attempt > 0 || r.status != "queued").then_some(g.upool_id);
+    let upstream = r
+        .upstream_pool_id
+        .or((r.attempt > 0 || r.status != "queued").then_some(g.upool_id));
     let payload = r
         .nik
         .as_ref()
@@ -411,9 +453,9 @@ pub async fn buat_request(su: &PgPool, g: &Graf, r: &Req) -> Uuid {
                 (request_id, client_id, credential_id, downstream_endpoint_id, downstream_pool_id,
                  provider_id, upstream_pool_id, provider_config_version, endpoint_config_version,
                  mode, prioritas, prioritas_efektif, status, metadata, input_payload, received_at,
-                 attempt_count, ttl_expires_at, dispatch_key)
+                 attempt_count, ttl_expires_at, dispatch_key, antre_upstream_pool_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 1, $8, $9, $9, $10, '{}'::jsonb, $11, now(),
-                 $12, $13, CASE WHEN $8 = 'async' THEN gen_random_uuid() END)",
+                 $12, $13, CASE WHEN $8 = 'async' THEN gen_random_uuid() END, $14)",
     )
     .bind(id)
     .bind(g.client_id)
@@ -428,6 +470,7 @@ pub async fn buat_request(su: &PgPool, g: &Graf, r: &Req) -> Uuid {
     .bind(payload)
     .bind(if async_ { attempt_awal } else { r.attempt })
     .bind(if async_ { r.ttl } else { None })
+    .bind(r.antre_upstream_pool_id)
     .execute(&mut *tx)
     .await
     .expect("request fixture");

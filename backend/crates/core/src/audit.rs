@@ -46,13 +46,6 @@ impl Peran {
         }
     }
 
-    /// Whether holding this role makes the TOTP step compulsory
-    /// (ADR-0006 §9, AC-9): `auditor` and `platform_admin`.
-    #[must_use]
-    pub const fn wajib_mfa(self) -> bool {
-        matches!(self, Self::PlatformAdmin | Self::Auditor)
-    }
-
     /// Every role, in contract order. Used by the CLI to validate `--peran`
     /// and by tests to prove the list matches the database check constraint.
     pub const SEMUA: [Self; 4] = [
@@ -61,14 +54,6 @@ impl Peran {
         Self::Operator,
         Self::ClientOwner,
     ];
-
-    /// Roles whose grant needs a named approver outside the requester
-    /// (ADR-0003 section 3.6c, C-07 / SPTJM): `auditor` and `operator`. The approver is another
-    /// active `platform_admin`; the SPTJM signer is an organisational role evidenced in `alasan`,
-    /// not a database status (Operator decision 2026-11-10, ARC-238).
-    pub const fn butuh_persetujuan(self) -> bool {
-        matches!(self, Self::Auditor | Self::Operator)
-    }
 }
 
 impl fmt::Display for Peran {
@@ -108,8 +93,10 @@ impl fmt::Display for PeranTidakDikenal {
 impl std::error::Error for PeranTidakDikenal {}
 
 /// What the caller was looking at. Matches `aksi` in the check constraint of
-/// `audit_akses`. Only the actions F0 can produce are listed; adding one means
-/// a migration, not a string here.
+/// `audit_akses`. Only the actions the application writes are listed; adding one
+/// means a migration, not a string here. The constraint also still allows
+/// `terbit_kode_daftar`, `bootstrap_mfa` and `reset_mfa_darurat`
+/// (rows of the first two exist from before ADR-0011).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Aksi {
     LihatLog,
@@ -117,13 +104,32 @@ pub enum Aksi {
     CariNik,
     LihatPayload,
     Ekspor,
+    /// Operational CSV log export (`POST /admin/v1/log/ekspor`), masked NIK.
+    EksporLog,
     LihatAudit,
     RestoreArsip,
+    /// An auditor asked for a restore of archived rows (ADR-0006 section 8 item 1).
+    MintaRestore,
     UbahPeran,
     AksesDitolak,
     PakaiKodePemulihan,
-    /// Enrollment started or confirmed (AC-12, AC-13).
+    /// MFA enrolment confirmed by the user, or refused (AC-12, AC-13).
     DaftarMfa,
+    /// A platform admin issued an MFA registration code for another user (MF-10).
+    /// No longer written since ADR-0011; kept for the rows that exist.
+    TerbitKodeDaftar,
+    /// A platform admin cleared another user's MFA (`mfa reset`, CLI).
+    ResetMfa,
+    /// The user removed their own MFA.
+    NonaktifkanMfa,
+    /// The user replaced their recovery codes.
+    GantiKodePemulihan,
+    /// Step-up: the session proved a fresh TOTP code (success and failure).
+    VerifikasiMfa,
+    /// An SSO identity was linked to an account.
+    TautkanSso,
+    /// An SSO identity was unlinked from an account.
+    LepasSso,
 }
 
 impl Aksi {
@@ -134,27 +140,45 @@ impl Aksi {
             Self::CariNik => "cari_nik",
             Self::LihatPayload => "lihat_payload",
             Self::Ekspor => "ekspor",
+            Self::EksporLog => "ekspor_log",
             Self::LihatAudit => "lihat_audit",
             Self::RestoreArsip => "restore_arsip",
+            Self::MintaRestore => "minta_restore",
             Self::UbahPeran => "ubah_peran",
             Self::AksesDitolak => "akses_ditolak",
             Self::PakaiKodePemulihan => "pakai_kode_pemulihan",
             Self::DaftarMfa => "daftar_mfa",
+            Self::TerbitKodeDaftar => "terbit_kode_daftar",
+            Self::ResetMfa => "reset_mfa",
+            Self::NonaktifkanMfa => "nonaktifkan_mfa",
+            Self::GantiKodePemulihan => "ganti_kode_pemulihan",
+            Self::VerifikasiMfa => "verifikasi_mfa",
+            Self::TautkanSso => "tautkan_sso",
+            Self::LepasSso => "lepas_sso",
         }
     }
 
-    pub const SEMUA: [Self; 11] = [
+    pub const SEMUA: [Self; 20] = [
         Self::LihatLog,
         Self::CariLog,
         Self::CariNik,
         Self::LihatPayload,
         Self::Ekspor,
+        Self::EksporLog,
         Self::LihatAudit,
         Self::RestoreArsip,
+        Self::MintaRestore,
         Self::UbahPeran,
         Self::AksesDitolak,
         Self::PakaiKodePemulihan,
         Self::DaftarMfa,
+        Self::TerbitKodeDaftar,
+        Self::ResetMfa,
+        Self::NonaktifkanMfa,
+        Self::GantiKodePemulihan,
+        Self::VerifikasiMfa,
+        Self::TautkanSso,
+        Self::LepasSso,
     ];
 }
 
@@ -331,6 +355,13 @@ pub struct AksesBaru {
     /// Required by the `chk_audit_target_pengguna` constraint for the account
     /// actions (`daftar_mfa`, `terbit_kode_daftar`, `reset_mfa*`, ...).
     pub target_pengguna_id: Option<Uuid>,
+    /// The restore a `minta_restore` / `restore_arsip` row is about, or the restore whose rows a `cari_nik` row
+    /// with `sumber_arsip` consulted (`chk_audit_target_restore`, `chk_audit_sumber_arsip`).
+    pub target_restore_id: Option<Uuid>,
+    /// The row describes data read from the archive (`sumber = 'arsip'`); needs `target_restore_id`.
+    pub sumber_arsip: bool,
+    /// Version of the HMAC key `nik_hmac` was made with. `None` marks the unkeyed digest of before BE-4.
+    pub kunci_hmac_versi: Option<i32>,
 }
 
 impl AksesBaru {
@@ -349,6 +380,9 @@ impl AksesBaru {
             sumber_ip: None,
             sesi_id: None,
             target_pengguna_id: None,
+            target_restore_id: None,
+            sumber_arsip: false,
+            kunci_hmac_versi: None,
         }
     }
 
@@ -369,6 +403,25 @@ impl AksesBaru {
     /// `chk_audit_target_pengguna` constraint requires for `daftar_mfa`.
     pub const fn dengan_target_pengguna(mut self, target: Uuid) -> Self {
         self.target_pengguna_id = Some(target);
+        self
+    }
+
+    /// Point the row at the restore it is about (`minta_restore`, `restore_arsip`).
+    pub const fn dengan_target_restore(mut self, restore_id: Uuid) -> Self {
+        self.target_restore_id = Some(restore_id);
+        self
+    }
+
+    /// Mark the row as describing archived data of `restore_id` (`sumber = 'arsip'`).
+    pub const fn dari_arsip(mut self, restore_id: Uuid) -> Self {
+        self.target_restore_id = Some(restore_id);
+        self.sumber_arsip = true;
+        self
+    }
+
+    /// Record the version of the HMAC key `nik_hmac` was computed with.
+    pub const fn dengan_kunci_hmac_versi(mut self, versi: i32) -> Self {
+        self.kunci_hmac_versi = Some(versi);
         self
     }
 
@@ -419,7 +472,12 @@ impl AksesBaru {
     pub fn wajib_alasan(&self) -> bool {
         matches!(
             self.aksi,
-            Aksi::CariNik | Aksi::LihatPayload | Aksi::Ekspor | Aksi::LihatAudit
+            Aksi::CariNik
+                | Aksi::LihatPayload
+                | Aksi::Ekspor
+                | Aksi::LihatAudit
+                | Aksi::ResetMfa
+                | Aksi::MintaRestore
         )
     }
 }
@@ -477,6 +535,8 @@ pub enum EntitasKonfigurasi {
     AdminUser,
     /// One entry of the global provider secret store (ARC-48, AD1).
     ProviderSecret,
+    /// One account's override of a global secret (ADR-0014 D2); `entitas_id` is the upstream pool.
+    UpstreamPoolSecret,
 }
 
 impl EntitasKonfigurasi {
@@ -496,6 +556,7 @@ impl EntitasKonfigurasi {
             Self::KonfigurasiPlatform => "konfigurasi_platform",
             Self::AdminUser => "admin_user",
             Self::ProviderSecret => "provider_secret",
+            Self::UpstreamPoolSecret => "upstream_pool_secret",
         }
     }
 }
@@ -566,8 +627,9 @@ impl<'tx> Penulis<'tx> {
         sqlx::query(
             "INSERT INTO audit_akses \
              (audit_id, pengguna_id, peran, aksi, tampilan_nik, filter_kueri, nik_hmac, nik_tersamar, \
-              jumlah_record, alasan, hasil, sumber_ip, sesi_id, target_pengguna_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+              jumlah_record, alasan, hasil, sumber_ip, sesi_id, target_pengguna_id, \
+              target_restore_id, sumber, kunci_hmac_versi) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         )
         .bind(audit_id)
         .bind(baris.pelaku.pengguna_id)
@@ -583,6 +645,9 @@ impl<'tx> Penulis<'tx> {
         .bind(baris.sumber_ip)
         .bind(baris.sesi_id)
         .bind(baris.target_pengguna_id)
+        .bind(baris.target_restore_id)
+        .bind(if baris.sumber_arsip { "arsip" } else { "online" })
+        .bind(baris.kunci_hmac_versi)
         .execute(&mut **self.tx)
         .await?;
 
@@ -678,6 +743,38 @@ impl fmt::Display for HasilLogin {
     }
 }
 
+/// How the first factor was proven; stored in `audit_login.metode` and
+/// `admin_session.metode_login`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MetodeLogin {
+    Password,
+    Sso,
+}
+
+impl MetodeLogin {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Sso => "sso",
+        }
+    }
+
+    /// `None` for a value the database check would refuse.
+    pub fn dari_teks(teks: &str) -> Option<Self> {
+        match teks {
+            "password" => Some(Self::Password),
+            "sso" => Some(Self::Sso),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for MetodeLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One login/logout event. `pengguna_id` is `Option` on purpose: a failure for
 /// an unknown username has none (module docs, Klaus round 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -690,6 +787,7 @@ pub struct LoginBaru {
     pub sesi_id: Option<String>,
     pub sumber_ip: Option<String>,
     pub user_agent: Option<String>,
+    pub metode: MetodeLogin,
 }
 
 /// Record a login event through `fn_catat_login` (SECURITY DEFINER), which is
@@ -698,13 +796,14 @@ pub struct LoginBaru {
 /// This runs on the caller's transaction as well: a successful login must not
 /// leave a `berhasil` row if issuing the session then fails.
 pub async fn catat_login(conn: &mut PgConnection, kejadian: &LoginBaru) -> Result<(), GalatAudit> {
-    sqlx::query("SELECT fn_catat_login($1, $2, $3, $4, $5, $6)")
+    sqlx::query("SELECT fn_catat_login($1, $2, $3, $4, $5, $6, $7)")
         .bind(kejadian.pengguna_id)
         .bind(kejadian.aksi.as_str())
         .bind(kejadian.hasil.as_str())
         .bind(kejadian.sesi_id.as_deref())
         .bind(kejadian.sumber_ip.as_deref())
         .bind(kejadian.user_agent.as_deref())
+        .bind(kejadian.metode.as_str())
         .execute(conn)
         .await?;
     Ok(())
@@ -742,17 +841,9 @@ mod tests {
     }
 
     #[test]
-    fn only_auditor_and_operator_need_an_approver() {
-        assert!(Peran::Auditor.butuh_persetujuan());
-        assert!(Peran::Operator.butuh_persetujuan());
-        assert!(!Peran::PlatformAdmin.butuh_persetujuan());
-        assert!(!Peran::ClientOwner.butuh_persetujuan());
-    }
-
-    #[test]
     fn aksi_values_are_the_column_check_constraint() {
-        // Mirrors migrations/20261103000002_request_log.sql and the F1 additions
-        // in 20261104000002_f1_audit_balikan_arsip.sql. If this list and the
+        // Mirrors migrations/20261103000002_request_log.sql, the F1 additions
+        // in 20261104000002_f1_audit_balikan_arsip.sql and 20261118000001_admin_auth_sso_mfa.sql. If this list and the
         // constraint drift, every write of the new value fails at runtime in
         // production only, so pin it here.
         assert_eq!(
@@ -763,12 +854,21 @@ mod tests {
                 "cari_nik",
                 "lihat_payload",
                 "ekspor",
+                "ekspor_log",
                 "lihat_audit",
                 "restore_arsip",
+                "minta_restore",
                 "ubah_peran",
                 "akses_ditolak",
                 "pakai_kode_pemulihan",
-                "daftar_mfa"
+                "daftar_mfa",
+                "terbit_kode_daftar",
+                "reset_mfa",
+                "nonaktifkan_mfa",
+                "ganti_kode_pemulihan",
+                "verifikasi_mfa",
+                "tautkan_sso",
+                "lepas_sso"
             ]
         );
     }
@@ -837,6 +937,8 @@ mod tests {
             Aksi::LihatPayload,
             Aksi::Ekspor,
             Aksi::LihatAudit,
+            Aksi::ResetMfa,
+            Aksi::MintaRestore,
         ] {
             assert!(
                 AksesBaru::berhasil(p.clone(), aksi).wajib_alasan(),
@@ -848,6 +950,9 @@ mod tests {
             Aksi::CariLog,
             Aksi::UbahPeran,
             Aksi::RestoreArsip,
+            Aksi::NonaktifkanMfa,
+            Aksi::GantiKodePemulihan,
+            Aksi::VerifikasiMfa,
         ] {
             assert!(
                 !AksesBaru::berhasil(p.clone(), aksi).wajib_alasan(),
@@ -876,6 +981,14 @@ mod tests {
         assert_eq!(baris.jumlah_record, Some(3));
         assert_eq!(baris.sumber_ip.as_deref(), Some("10.0.0.7"));
         assert!(baris.filter_kueri.is_some());
+    }
+
+    #[test]
+    fn metode_login_round_trips_and_refuses_unknown() {
+        for m in [MetodeLogin::Password, MetodeLogin::Sso] {
+            assert_eq!(MetodeLogin::dari_teks(m.as_str()), Some(m));
+        }
+        assert_eq!(MetodeLogin::dari_teks("ldap"), None);
     }
 
     #[test]

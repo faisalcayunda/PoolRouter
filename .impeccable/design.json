@@ -1,0 +1,447 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-16T10:59:28+00:00",
+  "title": "Design System: PoolRouter",
+  "extensions": {
+    "colorMeta": {
+      "brand-navy": {
+        "role": "primary",
+        "displayName": "BGN Navy",
+        "tonalRamp": [
+          "#041028",
+          "#06183a",
+          "#071e49",
+          "#394b6d",
+          "#6a7892",
+          "#9ca5b6",
+          "#cdd2db",
+          "#ebedf0"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "SIPGN Interaction Blue",
+        "tonalRamp": [
+          "#053987",
+          "#074eb8",
+          "#085cd8",
+          "#0968f6",
+          "#3a86f8",
+          "#6ba4fa",
+          "#9dc3fb",
+          "#e7efff"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Blue Hover"
+      },
+      "accent-pressed": {
+        "role": "primary",
+        "displayName": "Blue Pressed"
+      },
+      "accent-container": {
+        "role": "primary",
+        "displayName": "Pale Blue"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "tonalRamp": [
+          "#090e16",
+          "#0d1420",
+          "#101928",
+          "#475367",
+          "#667085",
+          "#7e8899",
+          "#e4e7ec",
+          "#f5f7fb"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Slate"
+      },
+      "placeholder": {
+        "role": "neutral",
+        "displayName": "Placeholder Grey"
+      },
+      "outline": {
+        "role": "neutral",
+        "displayName": "Control Outline"
+      },
+      "outline-variant": {
+        "role": "neutral",
+        "displayName": "Hairline"
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Paper"
+      },
+      "surface-container-low": {
+        "role": "neutral",
+        "displayName": "Mist"
+      },
+      "surface-container": {
+        "role": "neutral",
+        "displayName": "Fog"
+      },
+      "surface-container-high": {
+        "role": "neutral",
+        "displayName": "Cloud"
+      },
+      "success": {
+        "role": "status",
+        "displayName": "Success Green",
+        "tonalRamp": [
+          "#024619",
+          "#036625",
+          "#04802e",
+          "#369958",
+          "#68b382",
+          "#9bccab",
+          "#cde6d5",
+          "#e7f6ec"
+        ]
+      },
+      "warning": {
+        "role": "status",
+        "displayName": "Warning Ochre",
+        "tonalRamp": [
+          "#4c3200",
+          "#6e4800",
+          "#8a5a00",
+          "#a17b33",
+          "#b99c66",
+          "#f5b546",
+          "#e8decc",
+          "#f6f2eb"
+        ]
+      },
+      "error": {
+        "role": "status",
+        "displayName": "Error Red",
+        "tonalRamp": [
+          "#700e0b",
+          "#9e0a05",
+          "#cb1a14",
+          "#d54843",
+          "#e07672",
+          "#eaa3a1",
+          "#f5d1d0",
+          "#fbeae9"
+        ]
+      },
+      "info": {
+        "role": "status",
+        "displayName": "Info Blue"
+      },
+      "dark-background": {
+        "role": "neutral",
+        "displayName": "Night"
+      },
+      "dark-surface": {
+        "role": "neutral",
+        "displayName": "Night Surface"
+      },
+      "dark-surface-raised": {
+        "role": "neutral",
+        "displayName": "Night Raised"
+      },
+      "dark-ink": {
+        "role": "neutral",
+        "displayName": "Night Ink"
+      },
+      "dark-accent": {
+        "role": "primary",
+        "displayName": "Night Blue"
+      },
+      "dark-accent-on-raised": {
+        "role": "primary",
+        "displayName": "Night Blue on Raised"
+      }
+    },
+    "typographyMeta": {
+      "headline-large": {
+        "displayName": "Page title",
+        "purpose": "One per admin screen."
+      },
+      "headline-small": {
+        "displayName": "Section title",
+        "purpose": "Sections inside an admin page."
+      },
+      "title-medium": {
+        "displayName": "Card and dialog title",
+        "purpose": "Card, dialog and side sheet titles."
+      },
+      "body-medium": {
+        "displayName": "UI body",
+        "purpose": "Table cells, form values, default admin text."
+      },
+      "label-large": {
+        "displayName": "Control label",
+        "purpose": "Buttons, tabs, table headers, nav items."
+      },
+      "label-small": {
+        "displayName": "Status label",
+        "purpose": "Status pills only."
+      },
+      "docs-h1": {
+        "displayName": "Docs H1",
+        "purpose": "Docs page title and landing hero."
+      },
+      "docs-body": {
+        "displayName": "Docs body",
+        "purpose": "Guide and reference prose in a 720 px article."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Anything a developer copies: kode, paths, headers, payloads, IDs."
+      }
+    },
+    "shadows": [
+      {
+        "name": "level1",
+        "value": "0 1px 2px 0 rgba(16, 24, 40, 0.05)",
+        "purpose": "Optional resting edge for a card on surface-container-low."
+      },
+      {
+        "name": "level2",
+        "value": "0 4px 16px -4px color-mix(in srgb, #101928 14%, transparent)",
+        "purpose": "Menus, selects, tooltips, popovers."
+      },
+      {
+        "name": "level3",
+        "value": "0 8px 24px -6px color-mix(in srgb, #101928 16%, transparent)",
+        "purpose": "Dialogs and side sheets."
+      }
+    ],
+    "focusRing": {
+      "value": "outline: 2px solid #0968f6; outline-offset: 2px",
+      "dark": "outline: 2px solid #3a86f8; outline-offset: 2px",
+      "contrast": {
+        "white": 4.86,
+        "surface-container-low": 4.53,
+        "brand-navy": 3.35,
+        "accent-container": 4.21,
+        "dark-background": 5.3,
+        "dark-surface": 4.87,
+        "dark-surface-raised": 4.43
+      },
+      "status": "Width 2px is a PROPOSAL; admin ships 3px, docs 2px."
+    },
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "The only curve for UI motion (owner decision)."
+      },
+      {
+        "name": "duration-fast",
+        "value": "120ms",
+        "purpose": "Press feedback, tooltip fade."
+      },
+      {
+        "name": "duration-base",
+        "value": "200ms",
+        "purpose": "Dialog, menu and snackbar enter."
+      },
+      {
+        "name": "duration-slow",
+        "value": "280ms",
+        "purpose": "Side sheet enter; the ceiling for UI motion."
+      },
+      {
+        "name": "duration-exit",
+        "value": "150ms",
+        "purpose": "Every exit."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "@media (prefers-reduced-motion: reduce) { all durations 0ms }",
+        "purpose": "Applies to every component, including Checkbox, Radio and Switch."
+      },
+      {
+        "name": "hover-gate",
+        "value": "@media (hover: hover) and (pointer: fine)",
+        "purpose": "Wraps every :hover rule on both surfaces."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "medium",
+        "value": "600px"
+      },
+      {
+        "name": "expanded",
+        "value": "840px"
+      },
+      {
+        "name": "docs-desktop",
+        "value": "997px"
+      },
+      {
+        "name": "large",
+        "value": "1200px"
+      },
+      {
+        "name": "xlarge",
+        "value": "1600px"
+      }
+    ],
+    "touchTarget": {
+      "value": "44px",
+      "media": "(pointer: coarse)",
+      "purpose": "Minimum hit area for every interactive element; fine-pointer density unchanged."
+    }
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one filled action per form or dialog.",
+      "html": "<button class=\"ds-btn-primary\">Simpan endpoint</button>",
+      "css": ".ds-btn-primary{background:#0968f6;color:#fff;font:600 14px/20px 'Hanken Grotesk Variable',system-ui,sans-serif;height:36px;padding:0 16px;border:0;border-radius:8px;cursor:pointer;transition:transform 120ms cubic-bezier(0.23,1,0.32,1)}@media (hover:hover) and (pointer:fine){.ds-btn-primary:hover{background:#085cd8}}.ds-btn-primary:active{background:#074eb8;transform:scale(0.98)}.ds-btn-primary:focus-visible{outline:2px solid #0968f6;outline-offset:2px}@media (pointer:coarse){.ds-btn-primary{min-height:44px}}@media (prefers-reduced-motion:reduce){.ds-btn-primary{transition:none}}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Cancel, back, export.",
+      "html": "<button class=\"ds-btn-secondary\">Batal</button>",
+      "css": ".ds-btn-secondary{background:#fff;color:#071e49;font:600 14px/20px 'Hanken Grotesk Variable',system-ui,sans-serif;height:36px;padding:0 16px;border:1px solid #7e8899;border-radius:8px;cursor:pointer}@media (hover:hover) and (pointer:fine){.ds-btn-secondary:hover{background:#f0f2f5}}.ds-btn-secondary:focus-visible{outline:2px solid #0968f6;outline-offset:2px}@media (pointer:coarse){.ds-btn-secondary{min-height:44px}}"
+    },
+    {
+      "name": "Destructive Button",
+      "kind": "button",
+      "refersTo": "button-destructive",
+      "description": "Names the act it performs.",
+      "html": "<button class=\"ds-btn-danger\">Cabut kredensial</button>",
+      "css": ".ds-btn-danger{background:#cb1a14;color:#fff;font:600 14px/20px 'Hanken Grotesk Variable',system-ui,sans-serif;height:36px;padding:0 16px;border:0;border-radius:8px;cursor:pointer}.ds-btn-danger:focus-visible{outline:2px solid #0968f6;outline-offset:2px}@media (pointer:coarse){.ds-btn-danger{min-height:44px}}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "text-field",
+      "description": "Label above, outline border, accent on focus.",
+      "html": "<label class=\"ds-field\"><span>Nama endpoint</span><input placeholder=\"Contoh: Verifikasi NIK MPM\"></label>",
+      "css": ".ds-field{display:grid;gap:4px;font:600 14px/20px 'Hanken Grotesk Variable',system-ui,sans-serif;color:#101928}.ds-field input{font:400 14px/20px 'Inter Variable',system-ui,sans-serif;color:#101928;background:#fff;height:40px;padding:8px 12px;border:1px solid #7e8899;border-radius:6px}.ds-field input::placeholder{color:#667085}.ds-field input:focus-visible{border-color:#0968f6;outline:2px solid #0968f6;outline-offset:2px}@media (pointer:coarse){.ds-field input{min-height:44px}}"
+    },
+    {
+      "name": "Status Label",
+      "kind": "chip",
+      "refersTo": "status-label-success",
+      "description": "Pill with icon and text; colour is never the only signal.",
+      "html": "<span class=\"ds-status ds-status-ok\">&#10003; Berhasil</span> <span class=\"ds-status ds-status-err\">&#10005; Gagal</span>",
+      "css": ".ds-status{display:inline-flex;gap:4px;align-items:center;font:600 11px/16px 'Inter Variable',system-ui,sans-serif;padding:2px 8px;border-radius:9999px}.ds-status-ok{background:#e7f6ec;color:#036b26}.ds-status-err{background:#fbeae9;color:#9e0a05}"
+    },
+    {
+      "name": "Navigation Item",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Active item is navy on pale blue, no side stripe.",
+      "html": "<nav class=\"ds-nav\"><a aria-current=\"page\" href=\"#\">Log</a><a href=\"#\">Kuota</a><a href=\"#\">Client</a></nav>",
+      "css": ".ds-nav{display:grid;gap:2px;width:220px}.ds-nav a{font:600 14px/20px 'Hanken Grotesk Variable',system-ui,sans-serif;color:#475367;text-decoration:none;padding:8px 12px;border-radius:8px}.ds-nav a[aria-current=page]{background:#e7efff;color:#071e49}@media (hover:hover) and (pointer:fine){.ds-nav a:not([aria-current]):hover{background:#f0f2f5}}.ds-nav a:focus-visible{outline:2px solid #0968f6;outline-offset:2px}@media (pointer:coarse){.ds-nav a{min-height:44px;display:flex;align-items:center}}"
+    },
+    {
+      "name": "Table Row with Endpoint Name",
+      "kind": "custom",
+      "refersTo": "table-header",
+      "description": "nama first, provider second; mono path.",
+      "html": "<table class=\"ds-table\"><thead><tr><th>Endpoint</th><th>Path</th><th>Status</th></tr></thead><tbody><tr><td>Verifikasi NIK MPM<small>Dukcapil</small></td><td><code>/v1/verify</code></td><td>Aktif</td></tr></tbody></table>",
+      "css": ".ds-table{border-collapse:collapse;font:400 14px/20px 'Inter Variable',system-ui,sans-serif;color:#101928}.ds-table th{background:#f5f7fb;color:#071e49;font:600 14px/20px 'Hanken Grotesk Variable',system-ui,sans-serif;text-align:left;padding:6px 16px}.ds-table td{padding:6px 16px;border-top:1px solid #e4e7ec}.ds-table small{display:block;font-size:12px;line-height:16px;color:#475367}.ds-table code{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:0.875em}"
+    },
+    {
+      "name": "Callout",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Status container, full 1px border, no side stripe.",
+      "html": "<div class=\"ds-callout\"><strong>Token berlaku 900 detik</strong><p>Tidak ada refresh token. Minta token baru sebelum kedaluwarsa.</p></div>",
+      "css": ".ds-callout{background:#e7efff;color:#071e49;border:1px solid #9dc3fb;border-radius:8px;padding:12px 16px;font:400 14px/20px 'Inter Variable',system-ui,sans-serif}.ds-callout p{margin:4px 0 0}"
+    },
+    {
+      "name": "Code Block",
+      "kind": "custom",
+      "refersTo": "code-block",
+      "description": "Mist surface, mono, 4.5:1+ token colours.",
+      "html": "<pre class=\"ds-code\"><span class=\"k\">curl</span> -H <span class=\"s\">\"X-API-Key: $KEY\"</span> <span class=\"c\"># kunci dari admin</span></pre>",
+      "css": ".ds-code{background:#f5f7fb;color:#101928;border:1px solid #e4e7ec;border-radius:8px;padding:12px 16px;font:400 13px/1.6 'JetBrains Mono',ui-monospace,monospace}.ds-code .k{color:#0753c4}.ds-code .s{color:#04702a}.ds-code .c{color:#5b6577}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Guarded Ledger",
+    "overview": "PoolRouter is the single door BGN applications pass through to reach Dukcapil, so every surface reads like a ledger kept by a careful clerk: each request, quota count and failure is written down plainly, in one navy-and-blue hand, with nothing decorative between the reader and the fact. The admin UI and the docs site are two books of the same ledger. They share colour, type, radius, focus and motion, and differ only in mode and density.\n\nSurface modes:\n\n- **Admin UI, mode Operate.** Roles `platform_admin`, `operator`, `auditor`, `client_owner`. Dense, scannable, keyboard-first. Tables and forms carry the screen. Almost no motion. WCAG 2.2 AA.\n- **Docs landing, mode Persuade-lite.** One hero that says what PoolRouter does and where to start, then routes into guides. No marketing claims, no invented numbers (PRODUCT.md: no customers or benchmarks exist).\n- **Docs guides and API reference, mode Read.** The docs.strapi.io layout and function stay as they are (sidebar, 720 px article, TOC, API Explorer). Only colour, type and shared tokens converge with the admin UI.\n\nThe look is a serious internal government tool, neutral and restrained (PRODUCT.md, Positioning). Brand navy carries identity, the interaction blue marks only what can be clicked or is focused, and status colours appear only where a state exists.",
+    "keyCharacteristics": [
+      "Two colours of intent: navy for identity and headings, blue for interaction. Nothing else is \"brand\".",
+      "Flat surfaces separated by 1 px lines and tonal steps; shadows only on layers that float.",
+      "One heading face (Hanken Grotesk), one body face (Inter), one mono (JetBrains Mono) on both surfaces.",
+      "One radius scale (6 / 8 / 12 / full) and one focus ring on both surfaces.",
+      "Light theme only in the admin UI; the docs keep a dark theme re-derived from the same brand.",
+      "A card, chart or figure exists only when real data backs it."
+    ],
+    "rules": [
+      {
+        "name": "The Navy on Pale Rule",
+        "body": "Text on `accent-container` is navy, never blue. Blue on pale blue is 4.21:1 and fails body text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Blue Means Clickable Rule",
+        "body": "`accent` appears only on things that respond to input or show focus or selection. A heading, a stat, an icon tile or a decorative bar is never blue.",
+        "section": "colors"
+      },
+      {
+        "name": "The Light End Is Decoration Rule",
+        "body": "Tints of the accent lighter than `accent` (`#3a86f8` and up) never carry text or control boundaries on white.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Face per Role Rule",
+        "body": "Headings are Hanken Grotesk, text and data are Inter, anything a developer would copy is JetBrains Mono, on both surfaces. No fourth face.",
+        "section": "typography"
+      },
+      {
+        "name": "The Identifier Is Mono Rule",
+        "body": "`kode` values, endpoint paths, header names, client IDs and request IDs render in mono in tables, logs and prose alike.",
+        "section": "typography"
+      },
+      {
+        "name": "The Floating Only Rule",
+        "body": "A shadow means \"this layer covers the page and will go away\". Resting cards and panels use a hairline, not a shadow. No coloured shadows, no glow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** use `brand-navy` for headings, navigation and brand surfaces, and `accent` only for interaction, focus and selection.",
+      "**Do** put navy, not blue, on `accent-container` (14.09:1 versus 4.21:1).",
+      "**Do** draw one focus ring everywhere: `outline: 2px solid accent; outline-offset: 2px` (dark docs: `dark-accent`). Measured ring contrast: 4.86:1 on white, 4.53:1 on `surface-container-low`, 3.35:1 on navy, 4.21:1 on `accent-container`, 5.30:1 on `dark-background`, 4.43:1 on `dark-surface-raised`; all at or above the 3:1 non-text minimum. Thickness 2 px is a **PROPOSAL** (admin ships 3 px, docs 2 px).",
+      "**Do** give every interactive element a 44 × 44 px hit area under `(pointer: coarse)` and leave fine-pointer density as shipped.",
+      "**Do** show loading as a skeleton shaped like the data (table rows, field blocks), static under reduced motion; show empty as one sentence saying what is empty and why plus the next action the role may take; show errors with their `kode` and a retry; confirm success inline for forms and with a snackbar for list actions.",
+      "**Do** remove any card, KPI or chart that has no data source. The Log screen's four KPI cards are removed until the backend exposes an aggregate.",
+      "**Do** show an endpoint's `nama` first and its provider name as secondary text.",
+      "**Do** write Indonesian prose with English technical terms, in sentence case, with commas, colons or full stops instead of em or en dashes.",
+      "**Do** animate only `transform` and `opacity`, with `cubic-bezier(0.23, 1, 0.32, 1)`, under 300 ms (tokens: fast 120 ms, base 200 ms, slow 280 ms, exit 150 ms), and set every duration to 0 under `prefers-reduced-motion: reduce`, including Checkbox, Radio and Switch.",
+      "**Do** wrap every `:hover` rule in `@media (hover: hover) and (pointer: fine)` on both surfaces.",
+      "**Do** keep docs code tokens at 4.5:1 or more in both themes."
+    ],
+    "donts": [
+      "**Don't** show a placeholder card (\"Menunggu API\", \"Segera hadir\", dashes in place of numbers).",
+      "**Don't** use the retired colours: admin lime `#a7c513` and its family (`#5a6b0a`, `#eff9be`, `#ebf8ab`, `#d0ee3c`), docs indigo `#4945ff` and its family (`#271fe0`, `#7b79ff`, `#d9d8ff`, `#f0f0ff`), the violet gradient end `#7c3aed`, or tertiary `#802f00`.",
+      "**Don't** use gradient text, including the docs hero word (detector `gradient-text`); set it in solid navy.",
+      "**Don't** use glows, halos or coloured shadows (`dark-glow`, `radial-halo`, `radial-spotlight-glow`).",
+      "**Don't** mark an active or selected item with a thick coloured side stripe (`side-tab`, `border-accent-on-rounded`).",
+      "**Don't** put a card inside a card (`nested-cards`).",
+      "**Don't** use decorative blur or frosted glass; there is no `backdrop-filter` in this system.",
+      "**Don't** put a grid-line background or a radial wash behind the docs hero (`codex-grid-background`, `radial-halo`); the hero sits on plain `surface`. **PROPOSAL** (both ship today on the docs landing).",
+      "**Don't** set uppercase mono kickers or section labels with wide tracking above headings (\"DOKUMENTASI API DOWNSTREAM\", \"MULAI CEPAT\", \"NAVIGASI\"; detectors `kicker-above-heading`, `hero-eyebrow-chip`, `wide-tracking`). Use a sentence-case title-small label in `ink-muted`, or nothing. **PROPOSAL**.",
+      "**Don't** colour section titles inside admin forms with the interaction or brand-accent colour (today they are lime-olive `#5a6b0a`); section titles are navy.",
+      "**Don't** animate width, height, flex-basis, margin, colour or shadow; the docs sidebar and TOC collapse switch instantly.",
+      "**Don't** animate frequent or keyboard-initiated actions: tab switches, row selection, menu opening from a shortcut, sort, filter, pagination.",
+      "**Don't** use bounce or elastic easing (`bounce-easing`).",
+      "**Don't** put `accent` text on `accent-container`, `surface-container`, or navy; don't put white text on `dark-accent`.",
+      "**Don't** add a dark theme to the admin UI in this round (see Dark mode decision).",
+      "**Don't** invent figures, customers or benchmarks on the docs landing."
+    ]
+  }
+}

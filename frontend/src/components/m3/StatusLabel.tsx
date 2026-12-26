@@ -10,15 +10,15 @@ import { Icon, icons } from '../../icons';
 export type StatusLabelTone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
 
 /**
- * Pill acuan ARC-261: latar tint, border tipis dari warna status, teks gelap supaya kontras AA.
+ * Pill (DESIGN.md): isi container status dengan teks on-container, ikon 12 px, label small. Hanya `warning` berborder (isi amber).
  * Teks selalu menyebut statusnya (§7.5), jadi warna bukan satu-satunya penanda.
  */
 const TONE: Record<StatusLabelTone, string> = {
-  neutral: 'border border-outline-variant bg-surface-container text-on-surface',
-  info: 'border border-info/30 bg-info-container text-on-info-container',
-  success: 'border border-success/40 bg-success-container text-on-success-container',
+  neutral: 'bg-surface-container text-on-surface-variant',
+  info: 'bg-info-container text-on-info-container',
+  success: 'bg-success-container text-on-success-container',
   warning: 'border border-warning bg-warning-container text-on-warning-container',
-  error: 'border border-error/30 bg-error-container text-on-error-container',
+  error: 'bg-error-container text-on-error-container',
 };
 
 /** Tone → catalogued icon key; `Icon` resolves the component (icons stay in one place). */
@@ -46,12 +46,12 @@ export function StatusLabel({
   return (
     <span
       className={cx(
-        'typescale-label-medium inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2.5',
+        'typescale-label-small inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-2',
         TONE[tone],
         className,
       )}
     >
-      {glyph ? <Icon icon={icons[glyph]} className="h-3.5 w-3.5" /> : null}
+      {glyph ? <Icon icon={icons[glyph]} className="h-3 w-3" /> : null}
       {children}
     </span>
   );

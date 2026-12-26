@@ -2,7 +2,7 @@ import type { ReactNode, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { i18n, TFunction } from 'i18next';
 import { ApiError } from '../../api/client';
-import { labelOr } from '../../i18n/labelOr';
+import type { MessageId } from '../../i18n/types';
 import { Button } from '../../components/m3/Button';
 import { InlineAlert } from '../../components/m3/InlineAlert';
 import { LinearProgress } from '../../components/m3/LinearProgress';
@@ -11,7 +11,7 @@ import { cx } from '../../components/m3/cx';
 import { Icon, icons } from '../../icons';
 
 /**
- * Copy for a failed read, keyed by the server's stable `kode` (section 7: "Error + coba lagi").
+ * Copy for a failed read, keyed by the server's stable `code` (section 7: "Error + coba lagi").
  * A specific line wins when the catalog has one; otherwise the generic load line. A transport
  * failure always reads as "check the connection".
  */
@@ -19,21 +19,34 @@ export function errorMessage(
   t: TFunction,
   instance: i18n,
   error: unknown,
-): { message: string; kode: string } {
-  const kode = error instanceof ApiError ? error.kode : 'jaringan';
-  // A transport failure always reads as "check the connection".
-  if (kode === 'jaringan') return { message: t('error.network'), kode };
+): { message: string; code: string } {
+  // Only a real transport failure (a fetch exception, or status 0) reads as "check the connection".
+  // An answer from the server never does, even when the catalog has no line for its `code`.
+  if (!(error instanceof ApiError) || error.status === 0) {
+    return { message: t('error.network'), code: 'jaringan' };
+  }
+  const code = error.code;
   // A 401 means the session is gone (S16); the client has already announced it to the shell.
-  if (error instanceof ApiError && error.status === 401) {
-    return { message: t('error.http.401.body'), kode };
+  if (error.status === 401) return { message: t('error.http.401.body'), code };
+  // Step-up that the user cancelled, or a second 403 after verifying: say what the action needs.
+  if (error.status === 403 && error.code === 'mfa_required') {
+    return { message: t('error.mfa_required'), code };
   }
   // A 403 is the one HTTP status the catalog words per se.
-  if (error instanceof ApiError && error.status === 403) {
-    return { message: t('error.http.403.title'), kode };
+  if (error.status === 403) return { message: t('error.http.403.title'), code };
+  // 400 (malformed JSON) and 415 (wrong Content-Type) carry `validation_error` and no `errors[]`, so
+  // there is no field to point at: one generic "request not valid" line, never a crash.
+  if (error.status === 400 || error.status === 415) {
+    return { message: t('error.http.bad_request'), code };
   }
-  // A catalogued `error.<kode>` line wins when one exists; otherwise the generic load line.
-  const message = labelOr(instance, `error.${kode}`, t('error.network'));
-  return { message, kode };
+  // A catalogued `error.<code>` line wins when one exists.
+  if (instance.exists(`error.${code}`)) {
+    return { message: instance.t(`error.${code}` as MessageId), code };
+  }
+  // 422 with a code the catalog does not know yet (or with field errors): the data was not valid.
+  if (error.status === 422) return { message: t('error.http.invalid'), code };
+  // Any other answer from the server (404, 409, 5xx) without a catalogued code.
+  return { message: t('error.http.server'), code };
 }
 
 /**
@@ -153,12 +166,17 @@ export function EmptyState({
 
 /**
  * Loading state (Penpot S16 frame 1): four skeleton lines, a progress bar and a polite status
- * line, never a spinner-only screen. The skeleton and the bar are hidden from assistive tech; the
+ * line, never a spinner-only screen. It fades in after 150 ms (`m3-muat-tunda`) so a fast response
+ * never flashes it, and keeps a minimum height so the content swap does not jump. The skeleton and the bar are hidden from assistive tech; the
  * status line carries the meaning.
  */
 export function LoadingState({ label }: { label: string }) {
   return (
-    <div role="status" aria-live="polite" className="flex flex-col gap-3.5 p-6">
+    <div
+      role="status"
+      aria-live="polite"
+      className="m3-muat-tunda flex min-h-64 flex-col gap-3.5 p-6"
+    >
       <div aria-hidden="true" className="flex flex-col gap-3">
         <Skeleton className="h-3.5 w-[70%]" />
         <Skeleton className="h-3.5 w-full" />

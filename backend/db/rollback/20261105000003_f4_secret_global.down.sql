@@ -27,11 +27,6 @@ CREATE TABLE provider_secret (
 );
 
 -- F0 grants (migrations/20261103000004_grants.sql).
-GRANT SELECT ON provider_secret TO pr_api, pr_worker;
-GRANT SELECT (provider_id, nama_secret, secret_versi, diubah_at, diubah_oleh) ON provider_secret TO pr_admin_api;
-GRANT INSERT ON provider_secret TO pr_admin_api;
-GRANT UPDATE (secret_versi, secret_ciphertext, secret_dek_terbungkus, secret_nonce, kek_id, diubah_at, diubah_oleh)
-  ON provider_secret TO pr_admin_api;
 
 ALTER TABLE audit_konfigurasi DROP CONSTRAINT audit_konfigurasi_entitas_jenis_check;
 ALTER TABLE audit_konfigurasi ADD CONSTRAINT audit_konfigurasi_entitas_jenis_check CHECK (entitas_jenis IN (

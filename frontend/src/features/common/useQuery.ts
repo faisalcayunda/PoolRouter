@@ -69,5 +69,5 @@ export function useQuery<T>(
 
 /** Map an unknown failure to the problem code the copy layer keys off. */
 export function problemCode(error: unknown): string {
-  return error instanceof ApiError ? error.kode : 'jaringan';
+  return error instanceof ApiError ? error.code : 'jaringan';
 }

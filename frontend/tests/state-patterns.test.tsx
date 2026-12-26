@@ -37,11 +37,17 @@ describe('S16 state patterns', () => {
   it('error: the alert has a title and a cause, and "Coba lagi" is a filled button below it', async () => {
     const onRetry = vi.fn();
     const { container } = renderWithI18n(
-      <QueryError error={new ApiError(500, { status: 500, kode: 'boom' })} onRetry={onRetry} />,
+      <QueryError error={new ApiError(500, { status: 500, code: 'boom' })} onRetry={onRetry} />,
     );
     const alert = within(screen.getByRole('alert'));
     expect(alert.getByText('Data belum bisa dimuat')).toBeInTheDocument();
-    expect(alert.getByText('Periksa koneksi jaringan dan coba lagi.')).toBeInTheDocument();
+    // A server answer with an uncatalogued code is not a connection problem (B3): the cause line is
+    // the generic server line, not "Periksa koneksi jaringan".
+    expect(
+      alert.getByText(
+        'Permintaan belum berhasil. Coba lagi, atau hubungi platform admin bila berulang.',
+      ),
+    ).toBeInTheDocument();
     expect(alert.queryByRole('button')).toBeNull();
 
     const coba = within(container).getByRole('button', { name: 'Coba lagi' });

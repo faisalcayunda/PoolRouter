@@ -2,20 +2,24 @@
 //!
 //! Satu-satunya pemakai `rustls`/`aws-lc-rs` di crate ini: [`build_provider_client`]
 //! merakit `rustls::ClientConfig` sesuai mode trust per provider dan memasangnya ke
-//! reqwest lewat `tls_backend_preconfigured`. Tidak ada mode yang mematikan
-//! verifikasi (D5).
+//! reqwest lewat `tls_backend_preconfigured`. Mode `tanpa_verifikasi` (keputusan
+//! pemilik 2026-11-20, amandemen D5) tetap memakai TLS tetapi tidak memeriksa
+//! rantai maupun nama sertifikat.
 //!
 //! - `system`: root store sistem (rustls-native-certs). Root kosong = gagal, bukan
 //!   fallback diam-diam.
 //! - `ca_kustom`: CA kustom per provider (rantai dan nama tetap diverifikasi).
 //! - `pin_spki`: pin SHA-256 SPKI; masa berlaku sertifikat tidak memblokir.
+//! - `tanpa_verifikasi`: sertifikat apa pun diterima (hanya tanda tangan
+//!   handshake yang diperiksa). Untuk jaringan privat; dicatat WARN saat klien
+//!   dirakit.
 //!
 //! Redirect tidak diikuti (`Policy::none()`), timeout connect 5 s / total 20 s
 //! (ADR-0001 §5a.4, R-04). [`Allowlist`] membatasi tujuan egress ke host:port
 //! provider (D4); pemanggil memeriksanya sebelum mengirim request.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use poolrouter_core::kuota::sumber_pg::TIMEOUT_UPSTREAM_BAWAAN_DETIK;
 use reqwest::{Client, Url};
@@ -35,6 +39,9 @@ pub enum TlsTrust {
     CaKustom { ca_pem: Vec<u8> },
     /// Pin SHA-256 SPKI (satu atau lebih). Masa berlaku sertifikat tidak memblokir.
     PinSpki { pins: Vec<[u8; 32]> },
+    /// TLS dipakai, tetapi rantai sertifikat dan nama host TIDAK diverifikasi
+    /// (amandemen D5, 2026-11-20). Tidak membawa bahan.
+    TanpaVerifikasi,
 }
 
 impl TlsTrust {
@@ -45,6 +52,7 @@ impl TlsTrust {
             "system" | "sistem" => Some(Self::System),
             "ca_kustom" | "ca_custom" | "ca-custom" => Some(Self::CaKustom { ca_pem: Vec::new() }),
             "pin_spki" | "pin-spki" | "pin" => Some(Self::PinSpki { pins: Vec::new() }),
+            "tanpa_verifikasi" | "tanpa-verifikasi" => Some(Self::TanpaVerifikasi),
             _ => None,
         }
     }
@@ -83,6 +91,9 @@ pub const BATAS_BODY_RESPONS: usize = 1 << 20;
 pub struct ProviderClientConfig {
     pub connect_timeout: Duration,
     pub total_timeout: Duration,
+    /// Izinkan skema `http` (base URL provider `http://`). Bawaan `false`:
+    /// klien `https_only`.
+    pub izinkan_http: bool,
 }
 
 impl Default for ProviderClientConfig {
@@ -90,16 +101,19 @@ impl Default for ProviderClientConfig {
         Self {
             connect_timeout: BATAS_CONNECT,
             total_timeout: BATAS_TOTAL,
+            izinkan_http: false,
         }
     }
 }
 
 /// Allowlist host:port untuk egress provider (ADR-0002 D4).
 ///
-/// Hanya `https` yang diterima, karena admin API menolak skema lain dan
-/// `Client` dibangun dengan `https_only`.
+/// `http` atau `https` diterima, dan skema itu ikut terkunci: base URL `http`
+/// hanya mengizinkan `http` ke host:port itu, base URL `https` hanya `https`.
+/// `Client` tetap `https_only` kecuali [`ProviderClientConfig::izinkan_http`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Allowlist {
+    https: bool,
     host: String,
     port: u16,
 }
@@ -107,9 +121,9 @@ pub struct Allowlist {
 impl Allowlist {
     pub fn dari_base_url(base_url: &str) -> Result<Self, GalatKlien> {
         let url = Url::parse(base_url).map_err(|e| GalatKlien::BaseUrlTidakValid(e.to_string()))?;
-        if url.scheme() != "https" {
+        if !matches!(url.scheme(), "http" | "https") {
             return Err(GalatKlien::BaseUrlTidakValid(
-                "skema harus https".to_owned(),
+                "skema harus http atau https".to_owned(),
             ));
         }
         let host = url
@@ -119,13 +133,19 @@ impl Allowlist {
             .port_or_known_default()
             .ok_or_else(|| GalatKlien::BaseUrlTidakValid("port tidak diketahui".to_owned()))?;
         Ok(Self {
+            https: url.scheme() == "https",
             host: host.to_ascii_lowercase(),
             port,
         })
     }
 
+    /// Base URL-nya `http` (tanpa TLS): klien harus dirakit dengan `izinkan_http`.
+    pub fn menerima_http(&self) -> bool {
+        !self.https
+    }
+
     pub fn izinkan(&self, url: &Url) -> bool {
-        url.scheme() == "https"
+        (url.scheme() == "https") == self.https
             && url
                 .host_str()
                 .is_some_and(|h| h.eq_ignore_ascii_case(&self.host))
@@ -144,6 +164,15 @@ pub fn build_provider_client_with_config(
     cfg: ProviderClientConfig,
 ) -> Result<Client, GalatKlien> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    // Pesan tanpa URL, host, atau bahan: hanya mode yang dilonggarkan.
+    if matches!(trust, TlsTrust::TanpaVerifikasi) {
+        tracing::warn!(
+            "provider client: tls_trust = tanpa_verifikasi, the server certificate chain and name are NOT verified"
+        );
+    }
+    if cfg.izinkan_http {
+        tracing::warn!("provider client: plain http allowed, traffic is not encrypted");
+    }
     let config = match trust {
         TlsTrust::System => {
             let hasil = load_native_certs();
@@ -190,10 +219,19 @@ pub fn build_provider_client_with_config(
                 .with_custom_certificate_verifier(Arc::new(verifier))
                 .with_no_client_auth()
         }
+        TlsTrust::TanpaVerifikasi => {
+            let verifier = TanpaVerifikasiVerifier {
+                provider: Arc::clone(&provider),
+            };
+            builder(Arc::clone(&provider))?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(verifier))
+                .with_no_client_auth()
+        }
     };
 
     Client::builder()
-        .https_only(true)
+        .https_only(!cfg.izinkan_http)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(cfg.connect_timeout)
         .timeout(cfg.total_timeout)
@@ -283,6 +321,62 @@ impl ServerCertVerifier for PinSpkiVerifier {
     }
 }
 
+/// Verifier `tanpa_verifikasi`: rantai, nama, dan masa berlaku sertifikat tidak
+/// diperiksa. Tanda tangan handshake tetap diverifikasi dengan algoritma crypto
+/// provider, jadi sesi tetap terenkripsi dan terikat ke kunci sertifikat yang
+/// disodorkan server (tanpa autentikasi server).
+#[derive(Debug)]
+struct TanpaVerifikasiVerifier {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for TanpaVerifikasiVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 /// Ekstrak SubjectPublicKeyInfo (DER) dari sertifikat X.509.
 fn spki_dari_cert(cert: &CertificateDer<'_>) -> Option<Vec<u8>> {
     use x509_parser::prelude::*;
@@ -313,8 +407,49 @@ pub async fn kirim(
     }
     let jawab = rb.send().await.map_err(petakan_reqwest)?;
     let status = jawab.status().as_u16();
+    let content_type = poolrouter_core::status_api::sanitize_content_type(
+        jawab
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    );
+    // Hanya 429 dan 503 yang memakai `Retry-After` (ADR-0014 D3); status lain
+    // tidak membawanya walau providernya mengirim.
+    let retry_after = if matches!(status, 429 | 503) {
+        baca_retry_after(
+            jawab.headers().get(reqwest::header::RETRY_AFTER),
+            SystemTime::now(),
+        )
+    } else {
+        None
+    };
     let body = baca_body(jawab, BATAS_BODY_RESPONS).await?;
-    Ok(crate::hasil::ResponsMentah { status, body })
+    Ok(crate::hasil::ResponsMentah {
+        status,
+        content_type,
+        body,
+        retry_after,
+    })
+}
+
+/// `Retry-After` (RFC 9110 bagian 10.2.3): detik bulat atau HTTP-date. Selain
+/// itu (kosong, sampah, negatif, tanggal yang sudah lewat, tidak terbaca)
+/// `None`, sehingga pemanggil memakai istirahat bawaan. Detik yang melimpah
+/// dari `u64` jenuh ke `u64::MAX` (provider tetap meminta menunggu lama);
+/// batas atasnya ditegakkan penerima (`rute::sehat`, sehat_catat).
+pub fn baca_retry_after(
+    nilai: Option<&reqwest::header::HeaderValue>,
+    sekarang: SystemTime,
+) -> Option<Duration> {
+    let teks = nilai?.to_str().ok()?.trim();
+    if !teks.is_empty() && teks.bytes().all(|b| b.is_ascii_digit()) {
+        // Semua digit, jadi satu-satunya galat parse adalah melimpah.
+        return Some(Duration::from_secs(teks.parse::<u64>().unwrap_or(u64::MAX)));
+    }
+    httpdate::parse_http_date(teks)
+        .ok()?
+        .duration_since(sekarang)
+        .ok()
 }
 
 /// Baca body respons paling banyak `batas` byte (ARC-241). Dipakai `kirim` dan

@@ -226,7 +226,6 @@ async fn siapkan() -> Uji {
         PembatasLogin::baru(redis::Client::open(redis_ujian()).unwrap(), KUNCI_HMAC),
         Brankas::dari_isi_kek(KEK_HEX).unwrap(),
         redis::Client::open(redis_ujian()).unwrap(),
-        false,
     )
     .dengan_jam(Arc::new(t0));
     let app = router(state).layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 10], 4000))));
@@ -363,7 +362,7 @@ async fn client_pratinjau_nonaktifkan_aktifkan() {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["errors"][0]["field"], "alasan");
+    assert_eq!(j["errors"][0]["loc"], json!(["alasan"]));
 
     // AC-29: deactivate with a reason -> 200 HasilK20, one audit row carrying it.
     let alasan = "uji HTTP K20 client, cakupan ARC-167";
@@ -520,7 +519,7 @@ async fn credential_pratinjau_cabut_dan_aktifkan_selalu_409() {
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
     no_store(&h);
-    assert_eq!(j["kode"], "kredensial_dicabut");
+    assert_eq!(j["code"], "credential_revoked");
 
     // CO cannot even attempt reactivation (fn_aktifkan_entitas is PA-only).
     let (st, _, _) = u
@@ -1088,7 +1087,7 @@ async fn matriks(k: &Kasus) {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    assert_eq!(j["kode"], "origin_tidak_valid");
+    assert_eq!(j["code"], "invalid_origin");
 
     // AC-4: client_owner di luar kolom Peran, 403 tanpa perubahan data.
     let (_, co) = u.pengguna(&["client_owner"], Some(r.client)).await;
@@ -1168,7 +1167,7 @@ async fn matriks(k: &Kasus) {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["errors"][0]["field"], "alasan");
+    assert_eq!(j["errors"][0]["loc"], json!(["alasan"]));
     assert_eq!(status_request(&u.su, queued).await.0, "queued");
 
     // AC-29: nonaktifkan, satu transisi per request, angka sama dengan audit.
@@ -1434,4 +1433,94 @@ async fn upstream_pool_pratinjau_aktif_terakhir() {
         p["upstream_aktif_terakhir_untuk"].as_array().unwrap().len(),
         0
     );
+}
+
+/// ADR-0014 task 15: the soft switch of a route (`downstream_pool_rute.aktif`) counts as "not active" for the
+/// last-active-account warning, and switching a route off never changes the preview numbers: no request is closed or moved
+/// by the switch, so the preview of an account whose own route is off still counts the requests it holds.
+#[tokio::test]
+#[ignore]
+async fn upstream_pool_pratinjau_sakelar_rute_mengikuti_rute_aktif() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let r = rute(&u, "sakelar").await;
+    let kedua = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO upstream_pool (upstream_pool_id, provider_id, nama, kuota_harian, batas_percobaan, retry_backoff_base_detik) \
+         VALUES ($1, $2, $3, 1000, 3, 1)",
+    )
+    .bind(kedua)
+    .bind(r.provider)
+    .bind(unik("up-sakelar"))
+    .execute(&u.su)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id) VALUES ($1, $2)",
+    )
+    .bind(r.dpool)
+    .bind(kedua)
+    .execute(&u.su)
+    .await
+    .unwrap();
+    request_dispatched(&u.su, &r, "0000000000000071").await;
+    let path_a = format!("/admin/v1/upstream-pools/{}/pratinjau-nonaktif", r.upstream);
+    let path_b = format!("/admin/v1/upstream-pools/{kedua}/pratinjau-nonaktif");
+    let terakhir = |p: &Value| p["upstream_aktif_terakhir_untuk"].as_array().unwrap().len();
+    let angka = |p: &Value| {
+        (
+            p["akan_cancelled"].as_i64(),
+            p["akan_failed"].as_i64(),
+            p["akan_dipindah"].as_i64(),
+        )
+    };
+    let sakelar = async |upstream: Uuid, aktif: bool| {
+        sqlx::query(
+            "UPDATE downstream_pool_rute SET aktif = $3 WHERE downstream_pool_id = $1 AND upstream_pool_id = $2",
+        )
+        .bind(r.dpool)
+        .bind(upstream)
+        .bind(aktif)
+        .execute(&u.su)
+        .await
+        .unwrap();
+    };
+
+    // Both routes on: neither account is the last one.
+    let (_, _, a) = u
+        .kirim(Method::GET, &path_a, Some(&pa), Some(ASAL), None)
+        .await;
+    let (_, _, b) = u
+        .kirim(Method::GET, &path_b, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!((terakhir(&a), terakhir(&b)), (0, 0));
+    let angka_awal = angka(&a);
+    assert_eq!(angka_awal, (Some(0), Some(0), Some(1)));
+
+    // B's route off: A is the last active route (warns); B's own route is off, so deactivating B affects no active route.
+    sakelar(kedua, false).await;
+    let (_, _, a) = u
+        .kirim(Method::GET, &path_a, Some(&pa), Some(ASAL), None)
+        .await;
+    let (_, _, b) = u
+        .kirim(Method::GET, &path_b, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!((terakhir(&a), terakhir(&b)), (1, 0));
+
+    // A's own route off with B's on: A no longer serves the pool, so no warning, and its numbers equal the ones from
+    // before the switch.
+    sakelar(kedua, true).await;
+    sakelar(r.upstream, false).await;
+    let (_, _, a) = u
+        .kirim(Method::GET, &path_a, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(terakhir(&a), 0);
+    assert_eq!(angka(&a), angka_awal, "a switch changes no preview number");
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM request WHERE upstream_pool_id = $1")
+            .bind(r.upstream)
+            .fetch_one(&u.su)
+            .await
+            .unwrap();
+    assert_eq!(status, "dispatched", "the switch closed and moved nothing");
 }

@@ -513,6 +513,9 @@ BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = 'public' AND p.prokind = 'f'
               AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
+              -- Only our own functions: a managed server (e.g. vendor control_* helpers in public) may hold
+              -- functions we neither own nor may touch, and REVOKE on those fails outright.
+              AND p.proowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f.sig);
   END LOOP;

@@ -4,24 +4,52 @@
 # Tidak memakai fitur khusus satu engine (§5). Image pihak ketiga di-pin tag dan digest.
 # Kontrak variabel dan pemetaan role: kontrak-env-backend-poolrouter-v1 (§2, §3).
 #
-# Secret tidak pernah ada di `environment:`. Hanya path `/run/secrets/<nama>` yang ditulis di sini.
-# Entrypoint image pihak ketiga yang tidak mendukung *_FILE membaca secret lalu mengekspornya
-# di shell (pola tetap, KD-1). Nilai secret tidak masuk argv: config Redis lewat file tmpfs,
-# password RabbitMQ lewat variabel environment proses.
+# Secret datang sebagai variabel environment biasa (ADR-0013). Nilainya tidak pernah ditulis di sini: setiap
+# kunci secret diisi `${NAMA:?...}` dari satu file env (`--env-file`, di luar repo, mode 0600), dan tiap service
+# hanya menerima secret miliknya sendiri (lint V1). Jangan ganti dengan `env_file:` per service: itu mengirim
+# semua secret ke semua container. `<NAMA>_FILE` tetap diterima biner backend sebagai cadangan, tetapi tidak
+# dipakai di compose. Nilai secret tidak masuk argv: config Redis ditulis `printf` bawaan shell dari
+# REDISCLI_AUTH, password RabbitMQ lewat RABBITMQ_DEFAULT_PASS, password Postgres lewat POSTGRES_PASSWORD
+# dan PGPASSWORD. Sertifikat dan kunci TLS tetap berkas.
+# Nilai di file env tidak boleh memuat `$`, spasi, tanda kutip atau `#` (diinterpolasi `--env-file`): pakai hex
+# atau base64 (`scripts/dev-env.sh gen`).
 
 x-backend-env: &backend-env
   POOLROUTER_ENV: ${POOLROUTER_ENV:?isi POOLROUTER_ENV di file env}
   POOLROUTER_DB_HOST: ${POOLROUTER_DB_HOST:-postgres}
   POOLROUTER_DB_PORT: ${POOLROUTER_DB_PORT:-5432}
   POOLROUTER_DB_NAME: ${POSTGRES_DB:?isi POSTGRES_DB di file env}
+  POOLROUTER_DB_USER: ${POOLROUTER_DB_USER:?isi POOLROUTER_DB_USER di file env}
+  POOLROUTER_DB_PASSWORD: ${POOLROUTER_DB_PASSWORD:?isi POOLROUTER_DB_PASSWORD di file env}
   POOLROUTER_REDIS_HOST: ${POOLROUTER_REDIS_HOST:-redis}
   POOLROUTER_REDIS_PORT: ${POOLROUTER_REDIS_PORT:-6379}
-  POOLROUTER_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+  POOLROUTER_REDIS_PASSWORD: ${POOLROUTER_REDIS_PASSWORD:?isi POOLROUTER_REDIS_PASSWORD di file env}
   POOLROUTER_RABBITMQ_HOST: ${POOLROUTER_RABBITMQ_HOST:-rabbitmq}
   POOLROUTER_RABBITMQ_PORT: ${POOLROUTER_RABBITMQ_PORT:-5672}
   POOLROUTER_RABBITMQ_VHOST: ${POOLROUTER_RABBITMQ_VHOST:-/}
   POOLROUTER_RABBITMQ_USER: ${RABBITMQ_USER:?isi RABBITMQ_USER di file env}
-  POOLROUTER_RABBITMQ_PASSWORD_FILE: /run/secrets/rabbitmq_password
+  POOLROUTER_RABBITMQ_PASSWORD: ${POOLROUTER_RABBITMQ_PASSWORD:?isi POOLROUTER_RABBITMQ_PASSWORD di file env}
+
+# Dependensi untuk tiga service aplikasi. Infra ada di profile opsional `bundled-infra`, jadi `required: false`
+# (pola yang sama dengan db-bootstrap): dengan infra bundel service menunggu healthy, dengan infra managed
+# (profile tidak aktif) dependensinya dilewati. Tanpa ini, `up --force-recreate` menaikkan controller sebelum
+# RabbitMQ siap, ia keluar 1, dan webserver tertahan unhealthy.
+# `migrate` TIDAK opsional: skema harus sudah mutakhir sebelum biner baru jalan, jadi service aplikasi hanya naik
+# setelah job itu selesai dengan exit 0. Gagal berarti service aplikasi tidak pernah dibuat; lihat `compose-logs`
+# service migrate dan runbook deploy (Bagian "Jika migrate gagal"). Biner sendiri juga menolak start di skema yang
+# tertinggal (crates/core/src/skema.rs), untuk deploy tanpa Compose.
+x-backend-deps: &backend-deps
+  postgres:
+    condition: service_healthy
+    required: false
+  redis:
+    condition: service_healthy
+    required: false
+  rabbitmq:
+    condition: service_healthy
+    required: false
+  migrate:
+    condition: service_completed_successfully
 
 services:
   postgres:
@@ -35,8 +63,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?isi POSTGRES_DB di file env}
       POSTGRES_USER: ${POSTGRES_USER:?isi POSTGRES_USER di file env}
-      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
-    secrets: [db_password]
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di file env}
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -49,28 +76,28 @@ services:
   redis:
     image: docker.io/library/redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
     profiles: ["bundled-infra"]
-    # Password ditulis ke config di tmpfs (bukan argv), lalu entrypoint resmi menjalankan redis-server
-    # sebagai user redis. Kalau secret kosong, start gagal (exit non-zero).
+    # Password ditulis ke config di tmpfs lewat `printf` bawaan shell (bukan argv), lalu entrypoint resmi
+    # menjalankan redis-server sebagai user redis. Kalau password kosong, start gagal (exit non-zero).
+    # REDISCLI_AUTH juga dibaca redis-cli di healthcheck, jadi tanpa argumen -a.
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -eu
-        pw=$$(cat /run/secrets/redis_password)
-        [ -n "$$pw" ] || { echo "redis_password kosong" >&2; exit 1; }
+        [ -n "$$REDISCLI_AUTH" ] || { echo "POOLROUTER_REDIS_PASSWORD kosong" >&2; exit 1; }
         umask 077
-        printf 'requirepass "%s"\nappendonly yes\n' "$$pw" > /tmp/redis.conf
+        printf 'requirepass "%s"\nappendonly yes\n' "$$REDISCLI_AUTH" > /tmp/redis.conf
         chmod 0644 /tmp/redis.conf
         exec docker-entrypoint.sh redis-server /tmp/redis.conf
+    environment:
+      REDISCLI_AUTH: ${POOLROUTER_REDIS_PASSWORD:?isi POOLROUTER_REDIS_PASSWORD di file env}
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     tmpfs: [/tmp]
-    secrets: [redis_password]
     volumes:
       - redis_data:/data
     healthcheck:
-      # REDISCLI_AUTH lewat environment proses redis-cli, bukan argumen -a.
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_password)\" redis-cli --no-auth-warning ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -79,24 +106,15 @@ services:
   rabbitmq:
     image: docker.io/library/rabbitmq:4-management-alpine@sha256:b768d2e09a809b48458d6c3c32fc2894643a6bfafd76264c120373eff0ee6532
     profiles: ["bundled-infra"]
-    # RabbitMQ 4 menolak *_FILE (RABBITMQ_DEFAULT_PASS_FILE). Password dibaca dari secret
-    # saat start lalu diekspor ke proses (pola tetap, KD-1). Secret kosong membuat start gagal.
+    # RabbitMQ 4 menolak *_FILE (RABBITMQ_DEFAULT_PASS_FILE), tetapi RABBITMQ_DEFAULT_PASS di environment
+    # didukung penuh oleh entrypoint image. Password kosong ditolak `${...:?}` saat compose dirender.
     # Berjalan sebagai user image (100:101) tanpa root, tanpa cap tambahan.
     user: "100:101"
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        set -eu
-        p=$$(cat /run/secrets/rabbitmq_password)
-        [ -n "$$p" ] || { echo "rabbitmq_password kosong" >&2; exit 1; }
-        export RABBITMQ_DEFAULT_PASS="$$p"
-        exec docker-entrypoint.sh rabbitmq-server
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?isi RABBITMQ_USER di file env}
-    secrets: [rabbitmq_password]
+      RABBITMQ_DEFAULT_PASS: ${POOLROUTER_RABBITMQ_PASSWORD:?isi POOLROUTER_RABBITMQ_PASSWORD di file env}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -106,21 +124,26 @@ services:
       retries: 20
       start_period: 30s
 
+  # Satu login database untuk migrate dan semua komponen (backend/db/bootstrap.sh). Ikut setiap `up` HANYA dengan profile
+  # `bundled-infra`: di sana PostgreSQL kita sendiri dan POSTGRES_USER adalah superuser-nya, jadi login aplikasi (BUKAN
+  # superuser) dan kepemilikan database diberikan di sini. Dengan database managed (tanpa profile itu) BGN Infra membuat
+  # login dan database itu satu kali (docs/runbook/deploy.md), dan `migrate` melewati service ini (`required: false`).
+  # Aman diulang: login dibuat bila belum ada, lalu passwordnya diset ke nilai file env, jadi mengganti
+  # POOLROUTER_DB_PASSWORD di file env lalu `up` sudah merotasinya.
   db-bootstrap:
     image: docker.io/library/postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
-    profiles: ["migrate"]
-    command: ["sh", "-c", "export PGPASSWORD=$$(cat /run/secrets/db_password); exec sh /db/bootstrap.sh $$POSTGRES_DB"]
+    profiles: ["bundled-infra"]
+    command: ["sh", "-c", "exec sh /db/bootstrap.sh \"$$POSTGRES_DB\""]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?isi POSTGRES_DB di file env}
       POSTGRES_USER: ${POSTGRES_USER:?isi POSTGRES_USER di file env}
-      POOLROUTER_DB_HOST: ${POOLROUTER_DB_HOST:-postgres}
-      POOLROUTER_DB_PORT: ${POOLROUTER_DB_PORT:-5432}
-      POOLROUTER_SECRETS_DIR: /run/secrets
       PGHOST: ${POOLROUTER_DB_HOST:-postgres}
       PGPORT: ${POOLROUTER_DB_PORT:-5432}
       PGUSER: ${POSTGRES_USER:?isi POSTGRES_USER di file env}
-      PGPASSWORD_FILE: /run/secrets/db_password
-    secrets: [db_password, poolrouter_owner, pr_api, pr_admin_api, pr_controller, pr_worker, pr_webhook, pr_job_balikan, pr_job_arsip, pr_restore, pr_blend]
+      # Superuser untuk membuat login. libpq membaca PGPASSWORD; PGPASSWORD_FILE bukan fitur libpq.
+      PGPASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di file env}
+      POOLROUTER_DB_USER: ${POOLROUTER_DB_USER:?isi POOLROUTER_DB_USER di file env}
+      POOLROUTER_DB_PASSWORD: ${POOLROUTER_DB_PASSWORD:?isi POOLROUTER_DB_PASSWORD di file env}
     volumes:
       - ../../backend/db:/db:ro
     depends_on:
@@ -133,55 +156,91 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: "no"
 
+  # Skema (sqlx, login database yang sama dengan aplikasi). Ikut setiap `up`, tanpa profile, dan harus selesai exit 0 sebelum
+  # backend-webserver, controller, worker, dan backend-cli dibuat. Aman diulang: migrasi yang sudah tercatat
+  # dilewati, dan database yang sudah lebih baru dari image (rollback image) tidak ditolak.
   migrate:
     image: ${POOLROUTER_BACKEND_IMAGE:?isi POOLROUTER_BACKEND_IMAGE di file env}
-    profiles: ["migrate"]
     command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      db-bootstrap:
+        condition: service_completed_successfully
+        required: false
     environment:
       POOLROUTER_ENV: ${POOLROUTER_ENV:?isi POOLROUTER_ENV di file env}
       POOLROUTER_DB_HOST: ${POOLROUTER_DB_HOST:-postgres}
       POOLROUTER_DB_PORT: ${POOLROUTER_DB_PORT:-5432}
       POOLROUTER_DB_NAME: ${POSTGRES_DB:?isi POSTGRES_DB di file env}
-      # Satu-satunya service yang menerima secret poolrouter_owner (ADR-0001 §7.2, lint V1).
-      POOLROUTER_DB_OWNER_PASSWORD_FILE: /run/secrets/poolrouter_owner
-    secrets: [poolrouter_owner]
+      # Satu akun database untuk migrate dan semua komponen (ADR-0001 §7.2, amandemen 2026-11-19).
+      POOLROUTER_DB_USER: ${POOLROUTER_DB_USER:?isi POOLROUTER_DB_USER di file env}
+      POOLROUTER_DB_PASSWORD: ${POOLROUTER_DB_PASSWORD:?isi POOLROUTER_DB_PASSWORD di file env}
+      # Opsional, harus diisi berpasangan (ADR-0013). Diisi: job ini membuat platform_admin pertama bila
+      # tabel admin_user kosong. Sesudah admin ada, hapus keduanya dari file env: nilai yang tertinggal tetap
+      # terlihat lewat `inspect` dan job mencetak WARN setiap jalan. Kosong = tidak melakukan apa pun.
+      POOLROUTER_BOOTSTRAP_ADMIN_USERNAME: ${POOLROUTER_BOOTSTRAP_ADMIN_USERNAME:-}
+      POOLROUTER_BOOTSTRAP_ADMIN_PASSWORD: ${POOLROUTER_BOOTSTRAP_ADMIN_PASSWORD:-}
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    restart: "no"
 
-  # Satu role database per komponen (ADR-0001 rev 11 §7.2, kontrak §3).
+  # Satu akun database untuk semua komponen (ADR-0001 §7.2, amandemen 2026-11-19); POOLROUTER_DB_USER dan
+  # POOLROUTER_DB_PASSWORD datang dari x-backend-env.
   backend-webserver:
     image: ${POOLROUTER_BACKEND_IMAGE:?isi POOLROUTER_BACKEND_IMAGE di file env}
     command: ["webserver"]
     environment:
       <<: *backend-env
-      POOLROUTER_DB_API_PASSWORD_FILE: /run/secrets/pr_api
-      POOLROUTER_DB_ADMIN_API_PASSWORD_FILE: /run/secrets/pr_admin_api
       POOLROUTER_TOKEN_ISSUER: ${POOLROUTER_TOKEN_ISSUER:?isi POOLROUTER_TOKEN_ISSUER di file env}
       POOLROUTER_UI_ORIGIN: ${POOLROUTER_UI_ORIGIN:?isi POOLROUTER_UI_ORIGIN di file env}
-      POOLROUTER_KEK_FILE: /run/secrets/poolrouter_kek
-      POOLROUTER_JWT_SIGNING_KEY_FILE: /run/secrets/poolrouter_jwt_signing_key
+      # KEK: 64 karakter hex atau base64 32 byte. Bentuk 32 byte mentah hanya lewat POOLROUTER_KEK_FILE.
+      POOLROUTER_KEK: ${POOLROUTER_KEK:?isi POOLROUTER_KEK di file env}
+      # Kunci tanda tangan ed25519: base64 dari PEM, satu token tanpa spasi (`openssl genpkey -algorithm ed25519 | base64 | tr -d '\n'`).
+      POOLROUTER_JWT_SIGNING_KEY: ${POOLROUTER_JWT_SIGNING_KEY:?isi POOLROUTER_JWT_SIGNING_KEY di file env}
       # Alamat listener (SHAA-198 U-15). Default biner loopback; di jaringan internal compose perlu 0.0.0.0.
       # Port 9090 (probe dan metrik) tidak dipublikasikan ke host. Kunci verifikasi kedua untuk rotasi:
-      # POOLROUTER_JWT_VERIFY_KEY_FILE (PEM kunci publik, opsional) bersama secret-nya.
+      # POOLROUTER_JWT_VERIFY_KEY (PEM kunci publik, opsional; atau POOLROUTER_JWT_VERIFY_KEY_FILE).
       POOLROUTER_API_ADDR: 0.0.0.0:8081
       # Hati-hati, dua "admin" yang berbeda: POOLROUTER_ADMIN_ADDR (9090) adalah listener probe dan metrik
       # (dipakai healthcheck); POOLROUTER_ADMIN_API_ADDR (8082) adalah listener `/admin/v1` untuk Web UI
       # lewat nginx (ADR-0003 3.9). Keduanya tidak dipublikasikan ke host.
       POOLROUTER_ADMIN_ADDR: 0.0.0.0:9090
       POOLROUTER_ADMIN_API_ADDR: 0.0.0.0:8082
-      POOLROUTER_NIK_HMAC_KEY_FILE: /run/secrets/poolrouter_nik_hmac_key
-      POOLROUTER_IDEMPOTENCY_HMAC_KEY_FILE: /run/secrets/poolrouter_idempotency_hmac_key
-    secrets:
-      - pr_api
-      - pr_admin_api
-      - redis_password
-      - rabbitmq_password
-      - poolrouter_kek
-      - poolrouter_jwt_signing_key
-      - poolrouter_nik_hmac_key
-      - poolrouter_idempotency_hmac_key
+      POOLROUTER_NIK_HMAC_KEY: ${POOLROUTER_NIK_HMAC_KEY:?isi POOLROUTER_NIK_HMAC_KEY di file env}
+      POOLROUTER_IDEMPOTENCY_HMAC_KEY: ${POOLROUTER_IDEMPOTENCY_HMAC_KEY:?isi POOLROUTER_IDEMPOTENCY_HMAC_KEY di file env}
+      # Opsional. Alamat Prometheus yang dibaca endpoint dashboard (`getDashboard`). Kosong atau tidak diisi =
+      # dashboard menjawab 503 `layanan_tidak_tersedia`; jalur request inti tidak bergantung padanya.
+      # Dengan profil `monitoring`: http://prometheus:9090 (lihat env/dev.env.example).
+      POOLROUTER_PROMETHEUS_URL: ${POOLROUTER_PROMETHEUS_URL:-}
+      # Opsional. Siapa yang boleh login admin dengan kata sandi: `semua` (bawaan; kosong sama dengan `semua`),
+      # `platform_admin` (hanya jalur darurat) atau `mati`. `mati` hanya sah bila POOLROUTER_OIDC_ISSUER terisi
+      # (ADR-0011); tanpa issuer webserver menolak start.
+      POOLROUTER_ADMIN_LOGIN_PASSWORD: ${POOLROUTER_ADMIN_LOGIN_PASSWORD:-}
+      # SSO admin lewat OIDC (ADR-0011), semuanya opsional dan hanya untuk webserver. Issuer kosong = SSO mati dan
+      # sisanya diabaikan. Secret klien (nilai dulu, `_FILE` sebagai cadangan, ADR-0013) dan kunci private_key_jwt
+      # ditolak komponen lain. Webserver tidak menghubungi IdP saat start: IdP yang mati tidak mengganggu /readyz.
+      # Arti tiap variabel: backend/README.md bagian "SSO (OIDC)".
+      POOLROUTER_OIDC_ISSUER: ${POOLROUTER_OIDC_ISSUER:-}
+      POOLROUTER_OIDC_CLIENT_ID: ${POOLROUTER_OIDC_CLIENT_ID:-}
+      POOLROUTER_OIDC_CLIENT_SECRET: ${POOLROUTER_OIDC_CLIENT_SECRET:-}
+      POOLROUTER_OIDC_AUTH_METHOD: ${POOLROUTER_OIDC_AUTH_METHOD:-}
+      POOLROUTER_OIDC_CLIENT_KEY: ${POOLROUTER_OIDC_CLIENT_KEY:-}
+      POOLROUTER_OIDC_CLIENT_KEY_ID: ${POOLROUTER_OIDC_CLIENT_KEY_ID:-}
+      POOLROUTER_OIDC_SCOPE: ${POOLROUTER_OIDC_SCOPE:-}
+      POOLROUTER_OIDC_SUBJECT_CLAIM: ${POOLROUTER_OIDC_SUBJECT_CLAIM:-}
+      POOLROUTER_OIDC_MFA_CLAIM: ${POOLROUTER_OIDC_MFA_CLAIM:-}
+      POOLROUTER_OIDC_ID_TOKEN_ALGS: ${POOLROUTER_OIDC_ID_TOKEN_ALGS:-}
+      # Path berkas CA tambahan DI DALAM container. Compose ini tidak memasang berkasnya: pasang lewat file override
+      # operator (volume `ro`), lalu isi path-nya di sini.
+      POOLROUTER_OIDC_CA_FILE: ${POOLROUTER_OIDC_CA_FILE:-}
+      # Setelan yang sudah dihapus (ADR-0011: MFA tidak wajib untuk peran apa pun). Sengaja diteruskan ke
+      # container: bila env file masih mengisinya dengan nilai apa pun yang tidak kosong, webserver menolak
+      # start dengan pesan yang jelas, alih-alih nilai `true` yang tertinggal diam-diam tidak berlaku.
+      POOLROUTER_MFA_WAJIB: ${POOLROUTER_MFA_WAJIB:-}
     # Healthcheck lewat subcommand binary `webserver` (ADR-0001 rev 15 §2 dan §5a.9, keputusan Shu SHAA-191). Subcommand
     # sudah ada (SHAA-198); ia memeriksa /readyz di POOLROUTER_ADMIN_ADDR lewat loopback.
     healthcheck:
@@ -190,6 +249,7 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
+    depends_on: *backend-deps
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -201,16 +261,17 @@ services:
     command: ["controller"]
     environment:
       <<: *backend-env
-      POOLROUTER_DB_CONTROLLER_PASSWORD_FILE: /run/secrets/pr_controller
-      POOLROUTER_DB_WEBHOOK_PASSWORD_FILE: /run/secrets/pr_webhook
-      POOLROUTER_KEK_FILE: /run/secrets/poolrouter_kek
-    secrets: [pr_controller, pr_webhook, redis_password, rabbitmq_password, poolrouter_kek]
+      POOLROUTER_KEK: ${POOLROUTER_KEK:?isi POOLROUTER_KEK di file env}
     healthcheck:
       test: ["CMD", "controller", "healthcheck"]
       interval: 10s
       timeout: 3s
       retries: 5
       start_period: 15s
+    depends_on: *backend-deps
+    # Seperti worker: keluar non-nol (mis. broker belum siap) dinaikkan lagi oleh engine (prod dan staging menimpanya
+    # dengan unless-stopped).
+    restart: on-failure
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -221,9 +282,29 @@ services:
     command: ["worker"]
     environment:
       <<: *backend-env
-      POOLROUTER_DB_WORKER_PASSWORD_FILE: /run/secrets/pr_worker
-      POOLROUTER_KEK_FILE: /run/secrets/poolrouter_kek
-    secrets: [pr_worker, redis_password, rabbitmq_password, poolrouter_kek]
+      POOLROUTER_KEK: ${POOLROUTER_KEK:?isi POOLROUTER_KEK di file env}
+      # Jalur arsip log (BE-4, ADR-0006 bagian 8): arsip harian `transaction_log` ke bucket S3-compatible dan
+      # restore untuk auditor, di proses worker yang sama tetapi dengan pool database
+      # sendiri. MATI selama semua variabel POOLROUTER_ARSIP_* kosong. Begitu satu terisi, semuanya wajib, termasuk
+      # POOLROUTER_ARSIP_IZINKAN_SATU_AKUN=ya (lihat di bawah) dan POOLROUTER_NIK_HMAC_KEY, supaya setelan setengah jadi gagal saat start. KEK arsip
+      # (POOLROUTER_ARSIP_KEK) membungkus kunci data tiap objek; bentuknya sama dengan POOLROUTER_KEK, satu KEK simetris untuk
+      # dua jalur. Dua kredensial bucket yang berbeda (ADR-0006 amandemen): JOB (jalur arsip: Put, Get, Head) dan RESTORE
+      # (jalur restore: Get dan Head saja); tidak satu pun boleh DeleteObject. Kunci akses bucket dan KEK ditolak komponen
+      # lain. ALLOW_HTTP hanya sah di dev dan ci (endpoint http:// ke penyimpanan lokal).
+      # Nilai kosong sama dengan tidak diisi. Arti tiap variabel: backend/README.md bagian "Arsip log".
+      POOLROUTER_ARSIP_BUCKET: ${POOLROUTER_ARSIP_BUCKET:-}
+      POOLROUTER_ARSIP_ENDPOINT: ${POOLROUTER_ARSIP_ENDPOINT:-}
+      POOLROUTER_ARSIP_REGION: ${POOLROUTER_ARSIP_REGION:-}
+      POOLROUTER_ARSIP_ALLOW_HTTP: ${POOLROUTER_ARSIP_ALLOW_HTTP:-}
+      POOLROUTER_ARSIP_JOB_ACCESS_KEY_ID: ${POOLROUTER_ARSIP_JOB_ACCESS_KEY_ID:-}
+      POOLROUTER_ARSIP_JOB_SECRET_ACCESS_KEY: ${POOLROUTER_ARSIP_JOB_SECRET_ACCESS_KEY:-}
+      POOLROUTER_ARSIP_RESTORE_ACCESS_KEY_ID: ${POOLROUTER_ARSIP_RESTORE_ACCESS_KEY_ID:-}
+      POOLROUTER_ARSIP_RESTORE_SECRET_ACCESS_KEY: ${POOLROUTER_ARSIP_RESTORE_SECRET_ACCESS_KEY:-}
+      POOLROUTER_ARSIP_KEK: ${POOLROUTER_ARSIP_KEK:-}
+      POOLROUTER_NIK_HMAC_KEY: ${POOLROUTER_NIK_HMAC_KEY:-}
+      # Tanpa guard hapus per role, jalur arsip menolak start kecuali `ya` (hanya dev dan ci; jangan di staging atau prod
+      # sampai guard hapus dirancang ulang untuk satu akun, docs/adr/0001 §7.2).
+      POOLROUTER_ARSIP_IZINKAN_SATU_AKUN: ${POOLROUTER_ARSIP_IZINKAN_SATU_AKUN:-}
     # Liveness (/healthz), bukan readiness (/readyz): gangguan Postgres atau Redis tidak boleh
     # menandai worker unhealthy. Compose tidak me-restart container unhealthy; restart datang dari
     # worker yang keluar non-nol saat consumer terputus lebih dari 90 detik (ARC-226), dengan
@@ -235,13 +316,16 @@ services:
       retries: 5
       start_period: 15s
     restart: on-failure
+    depends_on: *backend-deps
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
   # backend-cli (ADR-0003 §3.6c, ARC-237): perintah sekali jalan lewat `compose run --rm`, tidak naik
-  # bersama `up`. Hanya role pr_admin_api; tidak butuh Redis, RabbitMQ, KEK, atau kunci lain.
+  # bersama `up`. Hanya akun database; tidak butuh Redis, RabbitMQ, KEK, atau kunci lain. Satu-satunya
+  # variabel SSO yang diterimanya adalah POOLROUTER_OIDC_ISSUER (bukan secret): `pengguna tautkan-sso` menulis
+  # nama issuer di tautan. Secret klien OIDC ditolak backend-cli saat start.
   backend-cli:
     image: ${POOLROUTER_BACKEND_IMAGE:?isi POOLROUTER_BACKEND_IMAGE di file env}
     profiles: ["cli"]
@@ -252,8 +336,44 @@ services:
       POOLROUTER_DB_HOST: ${POOLROUTER_DB_HOST:-postgres}
       POOLROUTER_DB_PORT: ${POOLROUTER_DB_PORT:-5432}
       POOLROUTER_DB_NAME: ${POSTGRES_DB:?isi POSTGRES_DB di file env}
-      POOLROUTER_DB_ADMIN_API_PASSWORD_FILE: /run/secrets/pr_admin_api
-    secrets: [pr_admin_api]
+      POOLROUTER_DB_USER: ${POOLROUTER_DB_USER:?isi POOLROUTER_DB_USER di file env}
+      POOLROUTER_DB_PASSWORD: ${POOLROUTER_DB_PASSWORD:?isi POOLROUTER_DB_PASSWORD di file env}
+      POOLROUTER_OIDC_ISSUER: ${POOLROUTER_OIDC_ISSUER:-}
+    # Membaca skema, jadi menunggu migrate. Efek samping: `compose run backend-cli` menjalankan ulang migrate
+    # (dan db-bootstrap bila bundled-infra) kalau belum jalan; keduanya aman diulang. `--no-deps` melewatinya.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Prometheus opt-in (ADR-0006 bagian 7, profil `monitoring`): menyalin metrik tiga proses backend dan
+  # mengevaluasi aturan alert statis di monitoring/aturan.yml. Hanya untuk dev dan uji; Prometheus produksi
+  # adalah pekerjaan Platform dan SRE. Tidak ada Alertmanager di sini: alert terlihat di UI Prometheus.
+  # Dinaikkan dengan: COMPOSE_PROFILES=bundled-infra,monitoring make compose-up ENV=dev
+  prometheus:
+    image: docker.io/prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/aturan.yml:/etc/prometheus/aturan.yml:ro
+      - prometheus_data:/prometheus
+    # Alamat bind sendiri, bukan POOLROUTER_BIND_ADDR milik frontend: UI dan API Prometheus tidak punya
+    # autentikasi, jadi melebarkan bind frontend ke 0.0.0.0 tidak boleh ikut membuka Prometheus.
+    ports:
+      - "${POOLROUTER_PROMETHEUS_BIND_ADDR:-127.0.0.1}:${POOLROUTER_PROMETHEUS_PORT:-9091}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -283,43 +403,30 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Situs dokumentasi API downstream untuk aplikasi klien (docs-site/), profil opt-in `docs`:
+  # COMPOSE_PROFILES=bundled-infra,docs. Image terpisah dari frontend (Web UI admin) supaya gateway bisa
+  # mengatur route dan pembatasan aksesnya sendiri; tidak memuat rahasia dan tidak bergantung pada service lain.
+  # Disajikan di bawah /docs/ (baseUrl terkunci saat build), jadi gateway meneruskan /docs apa adanya.
+  # Compose menginterpolasi seluruh file walau profil mati, jadi image punya nilai bawaan penanda (`.invalid`):
+  # tanpa POOLROUTER_DOCS_IMAGE di file env, memakai profil `docs` gagal saat pull dengan nama yang jelas.
+  docs:
+    image: ${POOLROUTER_DOCS_IMAGE:-isi-poolrouter-docs-image-di-file-env.invalid/poolrouter-docs:unset}
+    profiles: ["docs"]
+    ports:
+      - "${POOLROUTER_DOCS_BIND_ADDR:-127.0.0.1}:${POOLROUTER_DOCS_PORT:-3999}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/docs/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    read_only: true
+    tmpfs: [/tmp, /var/cache/nginx, /var/run]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
 volumes:
   pg_data: {}
   redis_data: {}
   rabbitmq_data: {}
-
-secrets:
-  db_password:
-    file: ${POOLROUTER_SECRETS_DIR:?isi POOLROUTER_SECRETS_DIR di file env}/db_password
-  redis_password:
-    file: ${POOLROUTER_SECRETS_DIR:?}/redis_password
-  rabbitmq_password:
-    file: ${POOLROUTER_SECRETS_DIR:?}/rabbitmq_password
-  poolrouter_owner:
-    file: ${POOLROUTER_SECRETS_DIR:?}/poolrouter_owner
-  pr_api:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_api
-  pr_admin_api:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_admin_api
-  pr_controller:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_controller
-  pr_webhook:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_webhook
-  pr_worker:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_worker
-  pr_job_balikan:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_job_balikan
-  pr_job_arsip:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_job_arsip
-  pr_restore:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_restore
-  pr_blend:
-    file: ${POOLROUTER_SECRETS_DIR:?}/pr_blend
-  poolrouter_kek:
-    file: ${POOLROUTER_SECRETS_DIR:?}/poolrouter_kek
-  poolrouter_jwt_signing_key:
-    file: ${POOLROUTER_SECRETS_DIR:?}/poolrouter_jwt_signing_key
-  poolrouter_nik_hmac_key:
-    file: ${POOLROUTER_SECRETS_DIR:?}/poolrouter_nik_hmac_key
-  poolrouter_idempotency_hmac_key:
-    file: ${POOLROUTER_SECRETS_DIR:?}/poolrouter_idempotency_hmac_key
+  prometheus_data: {}

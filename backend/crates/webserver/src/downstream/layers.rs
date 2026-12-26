@@ -5,7 +5,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::api::problem::{JumlahNamaTidakCocok, Problem, ProblemKodeDown, ValidasiErrorDown};
+use crate::api::problem::{
+    Problem, ProblemCode, ValidationErrorItem, WithheldNameCount, detail_validasi,
+};
 
 const PROBLEM_JSON: &str = "application/problem+json";
 
@@ -21,7 +23,7 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    pub fn new(status: StatusCode, kode: ProblemKodeDown) -> Self {
+    pub fn new(status: StatusCode, kode: ProblemCode) -> Self {
         Self {
             problem: Box::new(Problem::new(kode, status.as_u16())),
             retry_after: None,
@@ -30,7 +32,7 @@ impl ApiError {
     }
 
     pub fn detail(mut self, detail: &'static str) -> Self {
-        self.problem.detail = Some(detail.to_owned());
+        self.problem.detail = detail.to_owned();
         self
     }
 
@@ -47,7 +49,7 @@ impl ApiError {
     }
 
     /// `jenis_objek` pada `objek_nonaktif` (403 endpoint, 503 pool/provider).
-    pub fn jenis_objek(mut self, jenis: crate::api::enums::JenisObjek) -> Self {
+    pub fn jenis_objek(mut self, jenis: crate::api::enums::ObjectKind) -> Self {
         self.problem.jenis_objek = Some(jenis);
         self
     }
@@ -58,7 +60,7 @@ impl ApiError {
         self
     }
 
-    /// `status_api` pada 409 `tidak_bisa_dibatalkan`.
+    /// `current_status` pada 409 `tidak_bisa_dibatalkan`.
     pub fn status_api(mut self, status: crate::api::enums::ApiStatus) -> Self {
         self.problem.status_api = Some(status);
         self
@@ -71,20 +73,22 @@ impl ApiError {
 
     /// 401 `tidak_terautentikasi`. The cause is never distinguished to the client.
     pub fn unauthorized() -> Self {
-        Self::new(
-            StatusCode::UNAUTHORIZED,
-            ProblemKodeDown::TidakTerautentikasi,
-        )
-        .www_authenticate("Bearer")
+        Self::new(StatusCode::UNAUTHORIZED, ProblemCode::TidakTerautentikasi)
+            .www_authenticate("Bearer")
     }
 
-    /// 503 `layanan_tidak_tersedia` with the fixed `Retry-After: 5` (ADR-0001 5a.7).
+    /// 503 `layanan_tidak_tersedia` with the fixed `Retry-After: 5` (ADR-0001 5a.7): Redis fail-closed.
     pub fn unavailable() -> Self {
+        Self::unavailable_setelah(5)
+    }
+
+    /// 503 `layanan_tidak_tersedia` that carries the soonest recovery of the accounts that refused (ADR-0014 D6 butir 2).
+    pub fn unavailable_setelah(detik: u64) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            ProblemKodeDown::LayananTidakTersedia,
+            ProblemCode::LayananTidakTersedia,
         )
-        .retry_after(5)
+        .retry_after(detik)
     }
 
     pub fn status(&self) -> StatusCode {
@@ -106,10 +110,11 @@ impl ApiError {
     /// omitted when empty, so a bare 400 never grows an `errors` member.
     pub fn errors(
         mut self,
-        errors: Vec<ValidasiErrorDown>,
-        jumlah: Option<JumlahNamaTidakCocok>,
+        errors: Vec<ValidationErrorItem>,
+        jumlah: Option<WithheldNameCount>,
     ) -> Self {
         if !errors.is_empty() {
+            self.problem.detail = detail_validasi(errors.len());
             self.problem.errors = Some(errors);
         }
         self.problem.jumlah_nama_tidak_cocok = jumlah;
@@ -159,12 +164,9 @@ mod tests {
 
     #[tokio::test]
     async fn problem_json_shape_and_headers() {
-        let res = ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            ProblemKodeDown::TokenDibatasi,
-        )
-        .retry_after(0)
-        .into_response();
+        let res = ApiError::new(StatusCode::TOO_MANY_REQUESTS, ProblemCode::TokenDibatasi)
+            .retry_after(0)
+            .into_response();
         assert_eq!(res.status(), 429);
         assert_eq!(res.headers()[header::CONTENT_TYPE], PROBLEM_JSON);
         assert_eq!(
@@ -173,11 +175,15 @@ mod tests {
             "floor of one second"
         );
         let v = body_json(res).await;
-        assert_eq!(v["kode"], "token_dibatasi");
+        assert_eq!(v["code"], "token_rate_limited");
         assert_eq!(v["status"], 429);
+        assert!(v.get("type").is_none(), "no `type` member: {v}");
+        assert!(v.get("kode").is_none(), "no `kode` member: {v}");
+        assert_eq!(v["title"], "Too Many Requests");
         assert_eq!(
-            v["type"],
-            "https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#token_dibatasi"
+            v.as_object().unwrap().keys().collect::<Vec<_>>().len(),
+            4,
+            "429 body keeps exactly status, title, code, detail: {v}"
         );
         assert!(
             v.get("error").is_none(),
@@ -191,7 +197,9 @@ mod tests {
         assert_eq!(res.status(), 401);
         assert_eq!(res.headers()[header::WWW_AUTHENTICATE], "Bearer");
         assert!(res.headers().get(header::RETRY_AFTER).is_none());
-        assert_eq!(body_json(res).await["kode"], "tidak_terautentikasi");
+        let v = body_json(res).await;
+        assert_eq!(v["code"], "unauthenticated");
+        assert!(v.get("type").is_none() && v.get("kode").is_none(), "{v}");
     }
 
     #[tokio::test]
@@ -199,6 +207,16 @@ mod tests {
         let res = ApiError::unavailable().into_response();
         assert_eq!(res.status(), 503);
         assert_eq!(res.headers()[header::RETRY_AFTER], "5");
+    }
+
+    /// ADR-0014 D6 butir 2: when every account is unhealthy the 503 carries the soonest recovery, not the fixed 5 s.
+    #[tokio::test]
+    async fn unavailable_setelah_carries_the_given_retry_after() {
+        let res = ApiError::unavailable_setelah(42).into_response();
+        assert_eq!(res.status(), 503);
+        assert_eq!(res.headers()[header::RETRY_AFTER], "42");
+        let v = body_json(res).await;
+        assert_eq!(v["code"], "service_unavailable");
     }
 
     #[tokio::test]

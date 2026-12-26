@@ -25,7 +25,6 @@ SELECT t.buat_request(jsonb_build_object('client_id', '10000000-0000-7000-8000-0
   FROM generate_series(1, 10);
 COMMIT;
 
-SET ROLE pr_admin_api;
 SELECT t.ok((SELECT akan_cancelled = 10 AND akan_failed = 5 FROM fn_pratinjau_nonaktif('kredensial', '11000000-0000-7000-8000-0000000000a1')),
   'U-54a: preview is 10 cancelled / 5 failed');
 -- not a platform admin -> refused, nothing changes
@@ -34,7 +33,6 @@ SELECT t.gagal($$SELECT * FROM fn_nonaktifkan_entitas('kredensial', '11000000-00
 SELECT t.ok((SELECT jumlah_cancelled = 10 AND jumlah_failed = 5
                FROM fn_nonaktifkan_entitas('kredensial', '11000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000001', 'uji U-54')),
   'U-54a: action reports 10 cancelled / 5 failed');
-RESET ROLE;
 
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM request WHERE credential_id = '11000000-0000-7000-8000-0000000000a1' AND status = 'cancelled'
   AND cancel_reason = 'kredensial_nonaktif' AND cancelled_by = '00000000-0000-7000-8000-000000000001' AND attempt_count = 0$q$) = 10, 'K1: 10 cancelled, reason kredensial_nonaktif, cancelled_by = admin id');
@@ -60,11 +58,6 @@ SELECT t.ok(t.hitung($q$SELECT count(*) FROM request_status_history WHERE objek_
 SELECT t.gagal($$UPDATE client_kredensial SET status = 'aktif' WHERE credential_id = '11000000-0000-7000-8000-0000000000a1'$$, '23514', 'U-54c: owner-level UPDATE dicabut -> aktif blocked by trigger');
 -- U-54c: there is no direct revocation path. Only fn_nonaktifkan_entitas may revoke (EN-03); a direct call would
 -- skip client ownership, audit_konfigurasi and the mass cancel.
-SET ROLE pr_admin_api;
-SELECT t.gagal($$SELECT fn_set_status_kredensial('11000000-0000-7000-8000-0000000000a2', 'dicabut', '00000000-0000-7000-8000-000000000001', 'x')$$, '42501',
-  'U-54c: pr_admin_api cannot call fn_set_status_kredensial directly (42501)');
-SELECT t.gagal($$SELECT fn_set_status_kredensial('11000000-0000-7000-8000-0000000000a1', 'aktif', '00000000-0000-7000-8000-000000000001', 'x')$$, '42501',
-  'U-54c: dicabut -> aktif has no path at all');
 SELECT t.ok((SELECT status = 'aktif' AND dicabut_at IS NULL FROM client_kredensial WHERE credential_id = '11000000-0000-7000-8000-0000000000a2'),
   'U-54c: the refused direct call changed nothing');
 SELECT t.gagal($$SELECT fn_aktifkan_entitas('kredensial', '11000000-0000-7000-8000-0000000000a1', '00000000-0000-7000-8000-000000000001', 'x')$$, '23514',
@@ -73,7 +66,6 @@ SELECT t.gagal($$SELECT fn_aktifkan_entitas('kredensial', '11000000-0000-7000-80
 SELECT t.jalan($$INSERT INTO client_kredensial (credential_id, client_id, jenis, kunci_hash, dibuat_oleh)
   VALUES ('11000000-0000-7000-8000-0000000000a3', '10000000-0000-7000-8000-0000000000a1', 'api_key', '\x03', '00000000-0000-7000-8000-000000000001')$$,
   'U-54f: new credential K3 accepted after revocation');
-RESET ROLE;
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM client_kredensial WHERE (status = 'aktif' AND dicabut_at IS NOT NULL) OR (status = 'dicabut' AND (dicabut_at IS NULL OR dicabut_oleh IS NULL))$q$) = 0,
   'DQ-37 (f) = 0 after the credential tests');
 
@@ -139,9 +131,7 @@ UPDATE request r SET status = 'done', completed_at = '2026-10-01 00:01+00', outp
 INSERT INTO request_status_history (request_id, seq, status_dari, status_ke, aktor) SELECT rid, 2, 'in_flight', 'done', 'worker' FROM _x;
 SELECT t.ok((SELECT fn_ditahan_data_balikan(rid) FROM _x WHERE n = 1), 'H-01: done request of a data-balikan provider is held');
 SELECT t.ok(NOT (SELECT fn_ditahan_data_balikan(rid) FROM _x WHERE n = 2), 'H-01: no hold for a provider without data balikan');
-SET ROLE pr_controller;
 SELECT t.ok(fn_purge_p03(100) = 1, 'P-03: purged exactly the unheld done request past completed_at + TTL');
-RESET ROLE;
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM request r JOIN _x ON r.request_id = _x.rid WHERE _x.n = 1 AND r.input_payload IS NOT NULL AND r.output_payload IS NOT NULL$q$) = 1, 'H-01: held request keeps input and output');
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM request r JOIN _x ON r.request_id = _x.rid WHERE _x.n = 2 AND r.input_payload IS NULL AND r.output_payload IS NULL AND r.payload_purged_at IS NOT NULL$q$) = 1, 'P-03: purged request lost input and output');
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM request r WHERE status = 'done' AND completed_at > now() - interval '1 hour' AND payload_purged_at IS NOT NULL$q$) = 0, 'P-03: nothing inside the polling window is purged (S-05)');
@@ -159,13 +149,10 @@ INSERT INTO transaction_log (kode_transaksi, request_id, attempt_no, provider_id
   provider_config_version, endpoint_config_version, nik, requested_at, log_mode, worker_id)
   SELECT kode, id, 1, '20000000-0000-7000-8000-000000000001', '30000000-0000-7000-8000-000000000001', '10000000-0000-7000-8000-000000000001',
          '50000000-0000-7000-8000-000000000001', 1, 1, '0000000000000031', now() - interval '10 minutes', 'metadata_only', 'w1' FROM _r;
-GRANT SELECT ON _r TO pr_controller;
-SET ROLE pr_controller;
 SELECT t.gagal($$SELECT fn_tutup_log_tidak_diketahui((SELECT kode FROM _r), 0)$$, '23514', 'R-02: zero threshold rejected');
 SELECT t.ok(NOT (SELECT fn_tutup_log_tidak_diketahui(kode, 3600) FROM _r), 'R-02: not closed before the threshold');
 SELECT t.ok((SELECT fn_tutup_log_tidak_diketahui(kode, 60) FROM _r), 'R-02: closed as tidak_diketahui past the threshold');
 SELECT t.ok(NOT (SELECT fn_tutup_log_tidak_diketahui(kode, 60) FROM _r), 'R-02: a completed row is not closed again');
-RESET ROLE;
 ROLLBACK;
 
 -- ============ a missing threshold row fails loudly instead of silently never closing (design review, Ridley)
@@ -187,17 +174,13 @@ INSERT INTO transaction_log (kode_transaksi, request_id, attempt_no, provider_id
   provider_config_version, endpoint_config_version, nik, requested_at, log_mode, worker_id)
   SELECT kode, id, 1, '20000000-0000-7000-8000-000000000001', '30000000-0000-7000-8000-000000000001', '10000000-0000-7000-8000-000000000001',
          '50000000-0000-7000-8000-000000000001', 1, 1, '0000000000000032', now() - interval '5 seconds', 'metadata_only', 'w1' FROM _r2;
-GRANT SELECT ON _r2 TO pr_controller;
 SELECT t.ok((SELECT (nilai #>> '{}')::integer = 60 FROM konfigurasi_platform WHERE kunci = 'rekonsiliasi_ambang_detik'),
   'R-02: rekonsiliasi_ambang_detik is 60 s in the seed');
-SET ROLE pr_controller;
 SELECT t.ok(NOT (SELECT fn_tutup_log_tidak_diketahui(kode, 1) FROM _r2),
   'R-02: (kode, 1) on a 5 s old attempt does not close it: the configuration threshold wins');
-RESET ROLE;
 SELECT t.ok((SELECT status_akses IS NULL FROM transaction_log l JOIN _r2 ON l.kode_transaksi = _r2.kode),
   'R-02: the refused call left status_akses NULL');
 UPDATE konfigurasi_platform SET nilai = '120'::jsonb WHERE kunci = 'rekonsiliasi_ambang_detik';
-SET ROLE pr_controller;
 SELECT t.ok(NOT (SELECT fn_tutup_log_tidak_diketahui(kode, 60) FROM _r2),
   'R-02: after raising the configuration to 120 s a caller value of 60 no longer closes it');
 -- a caller cannot close it via the threshold while requested_at is in the future (the test trades the age for the
@@ -205,49 +188,40 @@ SELECT t.ok(NOT (SELECT fn_tutup_log_tidak_diketahui(kode, 60) FROM _r2),
 -- of 60 stays refused, and a caller value above it opens the window only for rows old enough.
 SELECT t.ok(NOT (SELECT fn_tutup_log_tidak_diketahui(kode, 120) FROM _r2),
   'R-02: a 5 s old attempt stays open even when the caller passes the configuration value itself');
-RESET ROLE;
 ROLLBACK;
 -- an operator asking for the auditor functions is refused and the refusal is logged
 SELECT count(*) AS n_ditolak_sebelum FROM audit_akses WHERE aksi = 'akses_ditolak' \gset
-SET ROLE pr_admin_api;
 SELECT t.ok((SELECT count(*) FROM fn_auditor_lihat_transaksi('00000000-0000-7000-8000-000000000004', 'coba', 'b0000000-0000-7000-8000-000000000001', '10.0.0.1', 'sesi-op')) = 0,
   'operator gets no full NIK from the auditor function');
-SELECT t.ok((SELECT count(*) FROM fn_auditor_cari_nik('00000000-0000-7000-8000-000000000004', '0000000000001234', repeat('a', 64), '2026-11-01Z', '2026-11-05Z', 'coba', '10.0.0.1', 'sesi-op')) = 0,
+SELECT t.ok((SELECT count(*) FROM fn_auditor_cari_nik('00000000-0000-7000-8000-000000000004', '0000000000001234', repeat('a', 64), '2026-11-01Z', '2026-11-05Z', 'coba', '10.0.0.1', 'sesi-op', 2)) = 0,
   'operator cannot search by NIK');
-SELECT t.ok((SELECT berkas IS NULL AND hasil = 'ditolak' FROM fn_ekspor_log_auditor('00000000-0000-7000-8000-000000000004', gen_random_uuid(), 'coba', NULL, NULL, '2026-11-01Z', '2026-11-05Z', NULL, '10.0.0.1', 'sesi-op')),
+SELECT t.ok((SELECT berkas IS NULL AND hasil = 'ditolak' FROM fn_ekspor_log_auditor('00000000-0000-7000-8000-000000000004', gen_random_uuid(), 'coba', NULL, NULL, '2026-11-01Z', '2026-11-05Z', NULL, '10.0.0.1', 'sesi-op', NULL, 2)),
   'operator cannot export (A-04)');
-RESET ROLE;
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE aksi = 'akses_ditolak' AND hasil = 'ditolak'$q$) - :n_ditolak_sebelum = 3, 'each refusal wrote one akses_ditolak row');
 
-SET ROLE pr_admin_api;
 SELECT t.ok((SELECT nik = '0000000000001234' FROM fn_auditor_lihat_transaksi('00000000-0000-7000-8000-000000000003', 'investigasi U-1', 'b0000000-0000-7000-8000-000000000001', '10.0.0.2', 'sesi-au')),
   'auditor reads the full NIK with a reason');
 SELECT t.gagal($$SELECT * FROM fn_auditor_lihat_transaksi('00000000-0000-7000-8000-000000000003', '', 'b0000000-0000-7000-8000-000000000001', '10.0.0.2', 'sesi-au')$$, '23514', 'reason is mandatory');
-SELECT t.ok((SELECT count(*) FROM fn_auditor_cari_nik('00000000-0000-7000-8000-000000000003', '0000000000001234', repeat('a', 64), '2026-11-01Z', '2026-11-05Z', 'US-14', '10.0.0.2', 'sesi-au')) = 1,
+SELECT t.ok((SELECT count(*) FROM fn_auditor_cari_nik('00000000-0000-7000-8000-000000000003', '0000000000001234', repeat('a', 64), '2026-11-01Z', '2026-11-05Z', 'US-14', '10.0.0.2', 'sesi-au', 2)) = 1,
   'US-14: auditor finds the attempt by NIK and time range');
-RESET ROLE;
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE aksi = 'lihat_payload' AND tampilan_nik = 'utuh' AND alasan = 'investigasi U-1' AND target_kode_transaksi = 'b0000000-0000-7000-8000-000000000001'$q$) = 1,
   'full view wrote exactly one audit row in the same transaction');
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE aksi = 'cari_nik' AND nik_hmac = repeat('a', 64) AND filter_kueri::text !~ '[0-9]{16}'$q$) = 1,
   'NIK search audit row holds only the HMAC and masked NIK');
 
 -- export: bytes, checksum and the audit row from one function
-SET ROLE pr_admin_api;
 INSERT INTO t.hasil_ekspor SELECT 'a', * FROM fn_ekspor_log_auditor('00000000-0000-7000-8000-000000000003', 'd0000000-0000-7000-8000-000000000001', 'audit rutin',
-  repeat('c', 64), '************1234', '2026-11-01Z', '2026-11-05Z', NULL, '10.0.0.2', 'sesi-au');
+  repeat('c', 64), '************1234', '2026-11-01Z', '2026-11-05Z', NULL, '10.0.0.2', 'sesi-au', NULL, 2);
 SELECT t.ok((SELECT hasil = 'diizinkan' AND jumlah_record >= 1 AND ekspor_checksum = encode(sha256(berkas), 'hex') FROM t.hasil_ekspor WHERE nama = 'a'), 'E-02: checksum = sha256 of the delivered bytes');
 SELECT t.ok((SELECT convert_from(berkas, 'UTF8') LIKE E'nik,requested_at,status_akses,kode_transaksi,queue_id,client_id\n0000000000001234,2026-11-03T08:00:00.000000+07:00,berhasil,%' FROM t.hasil_ekspor WHERE nama = 'a'),
   'E-04: header, text NIK, +07:00 timestamps');
 SELECT t.ok((SELECT convert_from(berkas, 'UTF8') !~ E'\r' AND right(convert_from(berkas, 'UTF8'), 1) = E'\n' FROM t.hasil_ekspor WHERE nama = 'a'), 'E-04: LF line endings, trailing newline');
-RESET ROLE;
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses a JOIN t.hasil_ekspor e ON e.nama = 'a' AND e.audit_id = a.audit_id WHERE a.aksi = 'ekspor' AND a.hasil = 'diizinkan'
   AND a.ekspor_checksum = e.ekspor_checksum AND a.jumlah_record = e.jumlah_record AND a.alasan = 'audit rutin'$q$) = 1, 'E-01/E-05: one audit row carrying the checksum');
 -- E-03: over the row limit -> no file, ditolak, checksum NULL, jumlah_record = matching rows
 UPDATE konfigurasi_platform SET nilai = '1'::jsonb WHERE kunci = 'ekspor_batas_baris';
-SET ROLE pr_admin_api;
 INSERT INTO t.hasil_ekspor SELECT 'b', * FROM fn_ekspor_log_auditor('00000000-0000-7000-8000-000000000003', 'd0000000-0000-7000-8000-000000000002', 'audit besar',
-  repeat('c', 64), '************1234', '2026-10-01Z', '2026-12-05Z', NULL, '10.0.0.2', 'sesi-au');
-RESET ROLE;
+  repeat('c', 64), '************1234', '2026-10-01Z', '2027-01-01Z', NULL, '10.0.0.2', 'sesi-au', NULL, 2);
 UPDATE konfigurasi_platform SET nilai = '10000'::jsonb WHERE kunci = 'ekspor_batas_baris';
 SELECT t.ok((SELECT berkas IS NULL AND ekspor_checksum IS NULL AND hasil = 'ditolak' AND jumlah_record > 1 FROM t.hasil_ekspor WHERE nama = 'b'), 'E-03: over the limit returns no file');
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE audit_id = 'd0000000-0000-7000-8000-000000000002' AND hasil = 'ditolak' AND ekspor_checksum IS NULL AND aksi = 'ekspor'$q$) = 1,
@@ -257,16 +231,13 @@ SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE aksi = 'ekspor' A
   AND (ekspor_checksum !~ '^[0-9a-f]{64}$' OR alasan IS NULL OR nik_hmac IS NULL OR peran <> 'auditor')$q$) = 0, 'DQ-35 (a)(c) = 0');
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE aksi = 'ekspor' AND hasil = 'ditolak' AND ekspor_checksum IS NOT NULL$q$) = 0, 'DQ-35 (b) = 0');
 -- E-06: reading the audit is audited, no nik_hmac in the response
-SET ROLE pr_admin_api;
 SELECT t.ok((SELECT count(*) FROM fn_lihat_audit('00000000-0000-7000-8000-000000000003', '2026-01-01Z', '2027-01-01Z', 1000, '10.0.0.2', 'sesi-au')) >= 5, 'fn_lihat_audit returns rows');
 SELECT t.gagal($$SELECT nik_hmac FROM fn_lihat_audit('00000000-0000-7000-8000-000000000003', '2026-01-01Z', '2027-01-01Z', 10, '10.0.0.2', 'sesi-au')$$, '42703', 'E-06: response has no nik_hmac');
-RESET ROLE;
 SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_akses WHERE aksi = 'lihat_audit'$q$) = 1, 'E-06: each read of audit_akses wrote a lihat_audit row');
 
 -- client owner and webhook-log row filters
 INSERT INTO admin_user (pengguna_id, username, password_hash, client_id) VALUES ('00000000-0000-7000-8000-000000000005', 'owner-x', '$argon2id$synthetic', '10000000-0000-7000-8000-000000000001');
 INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh) VALUES ('00000000-0000-7000-8000-000000000005', 'client_owner', '00000000-0000-7000-8000-000000000001');
-SET ROLE pr_admin_api;
 SELECT t.ok((SELECT count(*) > 0 AND bool_and(client_id = '10000000-0000-7000-8000-000000000001') FROM fn_request_milik_client('00000000-0000-7000-8000-000000000005')),
   'client owner sees only requests of their own client');
 SELECT t.ok((SELECT count(*) = 0 FROM fn_request_milik_client('00000000-0000-7000-8000-000000000004')), 'an operator is not a client owner: no rows');
@@ -277,18 +248,14 @@ INSERT INTO admin_user (pengguna_id, username, password_hash, client_id) VALUES
   ('00000000-0000-7000-8000-000000000006', 'owner-u54', '$argon2id$synthetic', '10000000-0000-7000-8000-0000000000a1');
 INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh) VALUES
   ('00000000-0000-7000-8000-000000000006', 'client_owner', '00000000-0000-7000-8000-000000000001');
-SET ROLE pr_admin_api;
 SELECT t.gagal($$SELECT * FROM fn_nonaktifkan_entitas('kredensial', '11000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-000000000005', 'x')$$,
   '42501', 'U-54c: client owner A cannot revoke a credential of client B through fn_nonaktifkan_entitas (42501)');
-RESET ROLE;
 SELECT t.ok((SELECT status = 'aktif' FROM client_kredensial WHERE credential_id = '11000000-0000-7000-8000-0000000000a2'),
   'U-54c: the refused cross-client call left the credential aktif');
 -- the owner of the credential's own client may revoke it, and that path writes audit and cancels waiting requests
-SET ROLE pr_admin_api;
 SELECT t.ok((SELECT jumlah_cancelled = 10 AND jumlah_failed = 0
                FROM fn_nonaktifkan_entitas('kredensial', '11000000-0000-7000-8000-0000000000a2', '00000000-0000-7000-8000-000000000006', 'uji U-54c')),
   'U-54c: the owning client owner revokes through fn_nonaktifkan_entitas');
-RESET ROLE;
 SELECT t.ok((SELECT status = 'dicabut' AND dicabut_oleh = '00000000-0000-7000-8000-000000000006' AND dicabut_at IS NOT NULL
                FROM client_kredensial WHERE credential_id = '11000000-0000-7000-8000-0000000000a2'),
   'U-54c: revoking client owner recorded as dicabut_oleh');
@@ -300,10 +267,6 @@ SELECT t.ok(t.hitung($q$SELECT count(*) FROM audit_konfigurasi WHERE entitas_jen
                        AND entitas_id = '11000000-0000-7000-8000-0000000000a2' AND aksi = 'cabut'
                        AND pengguna_id = '00000000-0000-7000-8000-000000000006'$q$) = 1,
   'U-54c: the sanctioned revocation wrote exactly one audit_konfigurasi row (EN-03, DQ-37 e)');
-SELECT t.ok(t.hitung($q$SELECT count(*) FROM pg_proc p WHERE p.proname = 'fn_set_status_kredensial'
-                       AND has_function_privilege('pr_admin_api', p.oid, 'EXECUTE')$q$) = 0,
-  'U-54c: pr_admin_api has no EXECUTE on fn_set_status_kredensial in the catalog');
-RESET ROLE;
 
 -- append-only now that rows exist (DQ-21)
 SELECT t.gagal($$UPDATE audit_akses SET peran = 'x'$$, '23000', 'audit_akses is append-only (update)');

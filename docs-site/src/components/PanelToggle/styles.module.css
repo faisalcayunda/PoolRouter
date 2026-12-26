@@ -1,0 +1,37 @@
+/* Collapse buttons: sidebar 32px / radius 8px, TOC 28px / radius 6px (docs.strapi.io pattern).
+   Colours are DESIGN.md roles: outline border, muted icon (4.5:1), fog hover. */
+.toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-md);
+  background: transparent;
+  color: var(--pr-muted);
+  cursor: pointer;
+}
+.toggle:active {
+  transform: scale(0.98);
+  transition: transform 120ms var(--pr-ease);
+}
+@media (hover: hover) and (pointer: fine) {
+  .toggle:hover {
+    background: var(--pr-fog);
+    color: var(--pr-ink);
+  }
+}
+:global(.pr-panel-toggle--toc) {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--pr-r-sm);
+}
+@media (pointer: coarse) {
+  .toggle,
+  :global(.pr-panel-toggle--toc) {
+    width: 44px;
+    height: 44px;
+  }
+}

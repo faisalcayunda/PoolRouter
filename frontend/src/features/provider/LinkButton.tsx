@@ -7,9 +7,9 @@ import { cx } from '../../components/m3/cx';
  * `<a href>` supaya bisa dibuka di tab baru dan dibaca screen reader sebagai tautan.
  */
 const VARIANT = {
-  filled: 'bg-primary px-6 text-on-primary',
-  outlined: 'border border-outline px-6 text-primary-text',
-  text: 'px-3 text-primary-text',
+  filled: 'bg-primary px-4 text-on-primary hover:bg-accent-hover',
+  outlined: 'border border-outline px-4 text-brand-navy hover:bg-surface-container',
+  text: 'px-3 text-accent hover:text-accent-hover active:text-accent-pressed',
 } as const;
 
 export function LinkButton({
@@ -35,7 +35,7 @@ export function LinkButton({
       target={newTab ? '_blank' : undefined}
       rel={newTab ? 'noopener noreferrer' : undefined}
       className={cx(
-        'm3-state m3-focus typescale-label-large inline-flex h-10 min-w-12 items-center justify-center gap-2 rounded-full no-underline',
+        'm3-state m3-press m3-focus m3-hit typescale-label-large inline-flex h-9 min-w-9 items-center justify-center gap-2 rounded-small no-underline before:opacity-0!',
         VARIANT[variant],
         className,
       )}

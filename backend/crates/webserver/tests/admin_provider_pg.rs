@@ -23,7 +23,7 @@ use poolrouter_core::admin::{AsalUi, TokenSesi};
 use poolrouter_core::secret::Brankas;
 use poolrouter_webserver::admin::pembatas::PembatasLogin;
 use poolrouter_webserver::admin::sesi::{AdminState, COOKIE_SESI, router};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -218,7 +218,6 @@ async fn siapkan() -> Uji {
         PembatasLogin::baru(redis::Client::open(redis_ujian()).unwrap(), KUNCI_HMAC),
         Brankas::dari_isi_kek(KEK_HEX).unwrap(),
         redis::Client::open(redis_ujian()).unwrap(),
-        false,
     )
     .dengan_jam(Arc::new(t0));
     let app = router(state).layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 9], 4000))));
@@ -462,15 +461,15 @@ async fn kurung_tidak_seimbang_422_dengan_posisi_dan_tanpa_baris() {
     let (st, h, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
     no_store(&h);
-    assert_eq!(prob["kode"], "validasi_gagal");
+    assert_eq!(prob["code"], "validation_error");
     let errors = prob["errors"].as_array().expect("errors");
     let e = errors
         .iter()
-        .find(|e| e["kode"] == "template_tidak_seimbang")
+        .find(|e| e["type"] == "template_unbalanced")
         .expect("template_tidak_seimbang");
-    assert_eq!(e["field"], "/body_template");
-    assert!(e["posisi"]["baris"].as_i64().unwrap() >= 1);
-    assert!(e["posisi"]["kolom"].as_i64().unwrap() >= 1);
+    assert_eq!(e["loc"], json!(["body_template"]));
+    assert!(e["ctx"]["line"].as_i64().unwrap() >= 1);
+    assert!(e["ctx"]["column"].as_i64().unwrap() >= 1);
 
     // Nothing was written.
     assert_eq!(u.jumlah_provider().await, awal);
@@ -497,10 +496,10 @@ async fn secret_yang_tidak_ada_422_dengan_namanya() {
     let errors = prob["errors"].as_array().expect("errors");
     let e = errors
         .iter()
-        .find(|e| e["kode"] == "template_secret_tidak_ada")
+        .find(|e| e["type"] == "template_secret_missing")
         .expect("template_secret_tidak_ada");
     // The name is echoed so the UI can offer to create it — never a value.
-    assert_eq!(e["field"], "/body_template");
+    assert_eq!(e["loc"], json!(["body_template"]));
     assert!(
         prob.to_string().contains(&hilang),
         "nama secret harus muncul: {prob}"
@@ -526,7 +525,7 @@ async fn parameter_tidak_ada_di_template_422() {
     assert!(
         errors
             .iter()
-            .any(|e| e["kode"] == "template_parameter_tidak_ada"),
+            .any(|e| e["type"] == "template_parameter_missing"),
         "{prob}"
     );
     u.bersihkan_secret().await;
@@ -589,9 +588,53 @@ async fn regex_tidak_bisa_dikompilasi_422() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["kode"] == "format"),
+            .any(|e| e["type"] == "string_pattern_mismatch"),
         "{prob}"
     );
+    u.bersihkan_secret().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn rule_parameter_yang_tidak_bisa_dipakai_saat_runtime_422() {
+    let u = siapkan().await;
+    let (uid, pa) = u.pengguna(&["platform_admin"]).await;
+    let s = nama_unik("SECRET");
+    u.secret(&s, uid).await;
+
+    // (rule, field yang ditandai, kode): format tanggal di luar himpunan
+    // yyyy/MM/dd, tanpa format, panjang negatif.
+    let kasus = [
+        (
+            serde_json::json!({"jenis": "format_tanggal", "format_tanggal": "dd-MMM-yyyy"}),
+            "/parameters/0/rule/format_tanggal",
+            "string_pattern_mismatch",
+        ),
+        (
+            serde_json::json!({"jenis": "format_tanggal"}),
+            "/parameters/0/rule/format_tanggal",
+            "missing",
+        ),
+        (
+            serde_json::json!({"jenis": "panjang", "panjang_min": -1}),
+            "/parameters/0/rule/panjang_min",
+            "out_of_range",
+        ),
+    ];
+    for (rule, field, kode) in kasus {
+        let mut b = body(&nama_unik("dukcapil"), &s, &["NAMA_LGKP"]);
+        b["parameters"] = serde_json::json!([{ "nama": "NAMA_LGKP", "rule": rule }]);
+        let (st, _, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+        assert!(
+            prob["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| jalur(e) == field.trim_start_matches('/') && e["type"] == kode),
+            "{field} {kode}: {prob}"
+        );
+    }
     u.bersihkan_secret().await;
 }
 
@@ -604,11 +647,12 @@ async fn rule_validasi_kembali_sama_persis() {
     u.secret(&s, uid).await;
     let nama = nama_unik("dukcapil");
 
-    let mut b = body(&nama, &s, &["NAMA_LGKP", "TRESHOLD", "JENIS"]);
+    let mut b = body(&nama, &s, &["NAMA_LGKP", "TRESHOLD", "JENIS", "TGL_LHR"]);
     b["parameters"] = serde_json::json!([
-        { "nama": "NAMA_LGKP", "rule": { "jenis": "regex", "pola": "^[A-Z ]{3,100}$" } },
+        { "nama": "NAMA_LGKP", "wajib": true, "rule": { "jenis": "regex", "pola": "^[A-Z ]{3,100}$" } },
         { "nama": "TRESHOLD", "nilai": "95", "rule": { "jenis": "panjang", "panjang_min": 1, "panjang_maks": 3 } },
-        { "nama": "JENIS", "rule": { "jenis": "enum", "nilai_diizinkan": ["L", "P"] } }
+        { "nama": "JENIS", "rule": { "jenis": "enum", "nilai_diizinkan": ["L", "P"] } },
+        { "nama": "TGL_LHR", "rule": { "jenis": "format_tanggal", "format_tanggal": "dd/MM/yyyy" } }
     ]);
 
     let (st, _, dibuat) = u
@@ -649,7 +693,7 @@ async fn tanpa_sesi_401_dan_peran_salah_403() {
         )
         .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(prob["kode"], "tidak_terautentikasi");
+    assert_eq!(prob["code"], "unauthenticated");
 
     // AC-4: a role outside the PA column is refused.
     let (st, _, prob) = u
@@ -661,7 +705,7 @@ async fn tanpa_sesi_401_dan_peran_salah_403() {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    assert_eq!(prob["kode"], "akses_ditolak");
+    assert_eq!(prob["code"], "forbidden");
 
     // The PA call still works, and only one row exists for this name.
     let (st, _, b) = u
@@ -705,7 +749,7 @@ async fn nama_duplikat_422_bukan_500() {
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
     let errors = prob["errors"].as_array().expect("errors");
-    assert!(errors.iter().any(|e| e["field"] == "/nama"), "{prob}");
+    assert!(errors.iter().any(|e| jalur(e) == "nama"), "{prob}");
     u.bersihkan_secret().await;
 }
 
@@ -721,7 +765,7 @@ async fn provider_tidak_ada_404() {
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     no_store(&h);
-    assert_eq!(prob["kode"], "tidak_ditemukan");
+    assert_eq!(prob["code"], "not_found");
 
     let mut b = body(&nama_unik("x"), "S", &["NAMA_LGKP"]);
     b["alasan"] = Value::String("percobaan ubah provider sintetis".into());
@@ -771,7 +815,7 @@ async fn update_tanpa_alasan_422() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["field"] == "/alasan"),
+            .any(|e| jalur(e) == "alasan"),
         "{prob}"
     );
 
@@ -786,28 +830,166 @@ async fn update_tanpa_alasan_422() {
     u.bersihkan_secret().await;
 }
 
+/// Amandemen ADR-0002 D5 (2026-11-20): `base_url` boleh `http://`, tetapi hanya
+/// dengan `tls_trust = system`; skema lain tetap 422 `/base_url`.
 #[tokio::test]
 #[ignore]
-async fn base_url_bukan_https_422() {
+async fn base_url_http_hanya_dengan_system_selain_itu_422() {
+    let u = siapkan().await;
+    let (uid, pa) = u.pengguna(&["platform_admin"]).await;
+    let s = nama_unik("SECRET");
+    u.secret(&s, uid).await;
+
+    fn kode(prob: &Value, f: &str) -> Option<Value> {
+        prob["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| jalur(e) == f.trim_start_matches('/'))
+            .map(|e| e["type"].clone())
+    }
+
+    // Skema selain http/https: 422 pada /base_url.
+    let mut b = body(&nama_unik("dukcapil"), &s, &["NAMA_LGKP"]);
+    b["base_url"] = Value::String("ftp://dukcapil.example.go.id/api".into());
+    let (st, _, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+    assert_eq!(
+        kode(&prob, "/base_url"),
+        Some("string_pattern_mismatch".into()),
+        "{prob}"
+    );
+
+    // http dengan ca_kustom (bawaan body): 422 pada /tls_trust.
+    let mut b = body(&nama_unik("dukcapil"), &s, &["NAMA_LGKP"]);
+    b["base_url"] = Value::String("http://10.16.1.145:8000/api".into());
+    let (st, _, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+    assert_eq!(
+        kode(&prob, "/tls_trust"),
+        Some("not_for_http".into()),
+        "{prob}"
+    );
+
+    // http dengan tanpa_verifikasi: juga 422.
+    let mut b = body(&nama_unik("dukcapil"), &s, &["NAMA_LGKP"]);
+    b["base_url"] = Value::String("http://10.16.1.145:8000/api".into());
+    b["tls_trust"] = Value::String("tanpa_verifikasi".into());
+    b.as_object_mut().unwrap().remove("tls_ca_pem");
+    let (st, _, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+    assert_eq!(
+        kode(&prob, "/tls_trust"),
+        Some("not_for_http".into()),
+        "{prob}"
+    );
+
+    // http dengan system: 201 dan tersimpan apa adanya.
+    let mut b = body(&nama_unik("dukcapil"), &s, &["NAMA_LGKP"]);
+    b["base_url"] = Value::String("http://10.16.1.145:8000/api".into());
+    b["tls_trust"] = Value::String("system".into());
+    b.as_object_mut().unwrap().remove("tls_ca_pem");
+    let (st, _, res) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
+    assert_eq!(st, StatusCode::CREATED, "{res}");
+    assert_eq!(res["base_url"], "http://10.16.1.145:8000/api");
+    assert_eq!(res["tls_trust"], "system");
+    u.bersihkan_secret().await;
+}
+
+/// `tanpa_verifikasi` (amandemen D5): create dan update lolos tanpa bahan; PEM
+/// atau pin yang ikut terkirim 422 `tidak_untuk_mode`, sama seperti `system`.
+#[tokio::test]
+#[ignore]
+async fn tanpa_verifikasi_create_update_ok_dan_bahan_422() {
     let u = siapkan().await;
     let (uid, pa) = u.pengguna(&["platform_admin"]).await;
     let s = nama_unik("SECRET");
     u.secret(&s, uid).await;
     let nama = nama_unik("dukcapil");
 
-    let mut b = body(&nama, &s, &["NAMA_LGKP"]);
-    b["base_url"] = Value::String("http://dukcapil.example.go.id/api".into());
-
-    let (st, _, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
-    assert!(
+    fn kode(prob: &Value, f: &str) -> Option<Value> {
         prob["errors"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["field"] == "/base_url"),
+            .find(|e| jalur(e) == f.trim_start_matches('/'))
+            .map(|e| e["type"].clone())
+    }
+
+    let mut awal = body(&nama, &s, &["NAMA_LGKP"]);
+    awal["base_url"] = Value::String("https://10.16.1.145:8000/api".into());
+    awal["tls_trust"] = Value::String("tanpa_verifikasi".into());
+
+    // Dengan bundel CA yang bawaan body: 422.
+    let (st, _, prob) = u
+        .kirim(Method::POST, PROVIDERS, Some(&pa), Some(awal.clone()))
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+    assert_eq!(
+        kode(&prob, "/tls_ca_pem"),
+        Some("not_for_mode".into()),
         "{prob}"
     );
+
+    // Dengan pin: 422.
+    let mut dengan_pin = awal.clone();
+    dengan_pin.as_object_mut().unwrap().remove("tls_ca_pem");
+    dengan_pin["tls_pin_spki"] =
+        serde_json::json!(["BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="]);
+    let (st, _, prob) = u
+        .kirim(Method::POST, PROVIDERS, Some(&pa), Some(dengan_pin))
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+    assert_eq!(
+        kode(&prob, "/tls_pin_spki"),
+        Some("not_for_mode".into()),
+        "{prob}"
+    );
+
+    // Tanpa bahan: 201.
+    let mut ok = awal.clone();
+    ok.as_object_mut().unwrap().remove("tls_ca_pem");
+    let (st, _, b) = u
+        .kirim(Method::POST, PROVIDERS, Some(&pa), Some(ok.clone()))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(b["tls_trust"], "tanpa_verifikasi");
+    assert!(
+        b["tls_ca_pem"].is_null() && b["tls_pin_spki"].is_null(),
+        "{b}"
+    );
+    let id = b["provider_id"].as_str().unwrap().to_owned();
+
+    // PUT: bahan CA ditolak, tanpa bahan lolos dan versi naik ke 2.
+    let mut ganti = ok.clone();
+    ganti["nama"] = Value::String(nama.clone());
+    ganti["alasan"] = Value::String("ganti ke tanpa_verifikasi".into());
+    ganti["tls_ca_pem"] = Value::String(pem_ca());
+    let (st, _, prob) = u
+        .kirim(
+            Method::PUT,
+            &format!("{PROVIDERS}/{id}"),
+            Some(&pa),
+            Some(ganti.clone()),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
+    ganti.as_object_mut().unwrap().remove("tls_ca_pem");
+    let (st, _, b2) = u
+        .kirim(
+            Method::PUT,
+            &format!("{PROVIDERS}/{id}"),
+            Some(&pa),
+            Some(ganti),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b2}");
+    assert_eq!(b2["tls_trust"], "tanpa_verifikasi");
+    assert_eq!(b2["provider_config_version"], 2);
+    let (_, _, g) = u
+        .kirim(Method::GET, &format!("{PROVIDERS}/{id}"), Some(&pa), None)
+        .await;
+    assert_eq!(g["tls_trust"], "tanpa_verifikasi");
     u.bersihkan_secret().await;
 }
 
@@ -889,7 +1071,7 @@ async fn create_provider_config_schema_v2_invalid_data_balikan_422() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["field"].as_str().unwrap_or("").contains("data_balikan")),
+            .any(|e| jalur(e).contains("data_balikan")),
         "field pointer in errors: {prob}"
     );
     u.bersihkan_secret().await;
@@ -1014,15 +1196,19 @@ async fn bahan_tls_tersimpan_per_versi_dan_dikembalikan_get() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|e| e["field"] == f)
-            .map(|e| e["kode"].clone())
+            .find(|e| jalur(e) == f.trim_start_matches('/'))
+            .map(|e| e["type"].clone())
     }
     assert_eq!(
         kode(&prob, "/tls_ca_pem"),
-        Some("tidak_untuk_mode".into()),
+        Some("not_for_mode".into()),
         "{prob}"
     );
-    assert_eq!(kode(&prob, "/tls_pin_spki"), Some("wajib".into()), "{prob}");
+    assert_eq!(
+        kode(&prob, "/tls_pin_spki"),
+        Some("missing".into()),
+        "{prob}"
+    );
 
     ganti.as_object_mut().unwrap().remove("tls_ca_pem");
     ganti["tls_pin_spki"] = serde_json::json!([pin, "bukan base64"]);
@@ -1037,7 +1223,7 @@ async fn bahan_tls_tersimpan_per_versi_dan_dikembalikan_get() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{prob}");
     assert_eq!(
         kode(&prob, "/tls_pin_spki/1"),
-        Some("pin_tidak_sah".into()),
+        Some("invalid_pin".into()),
         "{prob}"
     );
 
@@ -1076,4 +1262,18 @@ async fn bahan_tls_tersimpan_per_versi_dan_dikembalikan_get() {
     assert_eq!(v2["tls_pin_spki"], serde_json::json!([pin]));
     assert!(v2.get("tls_ca_pem").is_none(), "{v2}");
     u.bersihkan_secret().await;
+}
+
+/// `loc` of an error item joined with `/` (`["peran", 0, "berlaku_sampai"]` is
+/// `peran/0/berlaku_sampai`).
+fn jalur(e: &Value) -> String {
+    e["loc"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned))
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_default()
 }

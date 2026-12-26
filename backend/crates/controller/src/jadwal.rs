@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 
 pub use crate::leader::KotakFutur;
 use crate::leader::Leader;
+use poolrouter_core::platform_metrik::tandai_leader;
 
 /// Default interval between two scheduler cycles. ADR-0001 section 5 only says
 /// "berkala"; 10 s matches the sweeper/reconciler default of the spec so the
@@ -28,6 +29,12 @@ pub const INTERVAL_SIKLUS: Duration = Duration::from_secs(10);
 pub trait Pekerjaan: Send + Sync {
     fn nama(&self) -> &'static str;
     fn jalankan(&self, sekarang: DateTime<Utc>) -> KotakFutur<'_, Result<bool, String>>;
+
+    /// Called once by the cycle that finds the lock lost, before the loop waits for
+    /// a new election. A job that exports gauges overwrites them here, because the
+    /// recorder keeps the last value of a gauge forever and a deposed leader must
+    /// not keep showing it as current. Default: nothing to retract.
+    fn bukan_leader(&self) {}
 }
 
 /// What happened in one cycle, for logging: did it run, and why not.
@@ -41,6 +48,11 @@ pub enum HasilSiklus {
 
 /// Runs one cycle: checks the lock, then runs each job in order.
 ///
+/// Every cycle also sets `poolrouter_controller_leader` (1 or 0), so Prometheus can
+/// tell the process that is the source of the job gauges from one that was but is
+/// not any more; a cycle that finds the lock lost lets each job retract its gauges
+/// ([`Pekerjaan::bukan_leader`]).
+///
 /// A failing job does not stop the others — one broken query must not also cost
 /// the controller its other duties — but the error is returned so the caller can
 /// log it.
@@ -50,8 +62,13 @@ pub async fn satu_siklus(
     sekarang: DateTime<Utc>,
 ) -> (HasilSiklus, Vec<(String, String)>) {
     if !leader.masih_leader().await {
+        tandai_leader(false);
+        for p in pekerjaan {
+            p.bukan_leader();
+        }
         return (HasilSiklus::BukanLeader, Vec::new());
     }
+    tandai_leader(true);
     let mut galat = Vec::new();
     for p in pekerjaan {
         if let Err(pesan) = p.jalankan(sekarang).await {

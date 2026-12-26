@@ -14,7 +14,7 @@
 //!   reuses the same parameter table.
 //! - `{{secret.NAMA}}` — a stored secret, by name only. The value never appears
 //!   in a template (R-16), so the validator only asks whether the name exists.
-//! - `{{system.kunci_transaksi}}` — filled by the gateway (ADR-0002 D2), so it
+//! - `{{system.kode_transaksi}}` — filled by the gateway (ADR-0002 D2), so it
 //!   is not checked against `parameters`.
 //!
 //! Anything else is an unknown namespace and is rejected.
@@ -177,7 +177,9 @@ pub fn validasi_template(
                     });
                 }
             }
-            "system" => {}
+            // Must match the renderer (adapter-provider KUNCI_SISTEM_F0): any
+            // other `system.*` key would save fine and fail every call.
+            "system" if nama == "kode_transaksi" => {}
             _ => galat.push(TemplateError {
                 field: field.to_owned(),
                 kode: "template_placeholder_tidak_dikenal",
@@ -332,6 +334,17 @@ mod tests {
         let err = validasi_template("/body_template", "{{input.nama_lgkp}}", &p, &s).unwrap_err();
         assert_eq!(err[0].kode, "template_parameter_tidak_ada");
         assert_eq!(err[0].nama.as_deref(), Some("nama_lgkp"));
+    }
+
+    #[test]
+    fn system_selain_kode_transaksi_ditolak() {
+        // The renderer resolves only `system.kode_transaksi` (adapter-provider
+        // KUNCI_SISTEM_F0); any other key would save fine and fail every call.
+        let (p, s) = peta_dukcapil();
+        let err =
+            validasi_template("/body_template", "{{system.kunci_transaksi}}", &p, &s).unwrap_err();
+        assert_eq!(err[0].kode, "template_placeholder_tidak_dikenal");
+        assert_eq!(err[0].nama.as_deref(), Some("system.kunci_transaksi"));
     }
 
     #[test]

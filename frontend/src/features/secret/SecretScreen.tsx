@@ -13,12 +13,14 @@ import { ScrollArea } from '../common/ScrollArea';
 import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { Forbidden } from '../provider/Forbidden';
+import { useMfaSegar } from '../auth/useMfaSegar';
+import { fieldDari } from '../../api/galat';
 
 /** Aturan nama secret di server (`periksa_nama`): huruf di depan, lalu huruf/angka/_, maks 64. */
 export const NAMA_SECRET = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 type Dialogs =
   | { jenis: 'tambah' }
@@ -78,7 +80,7 @@ function NilaiDialog({
       if (
         error instanceof ApiError &&
         error.status === 422 &&
-        error.problem?.errors?.some((e) => e.field.replace(/^\//, '') === 'nama')
+        error.problem?.errors?.some((e) => fieldDari(e).replace(/^\//, '') === 'nama')
       ) {
         setServerNamaError(true);
       } else {
@@ -96,6 +98,7 @@ function NilaiDialog({
       }}
       title={ganti ? t('secret.replace.title', { nama: namaTetap }) : t('secret.page.add')}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={
         <>
           <Button variant="text" onPress={onClose}>
@@ -159,7 +162,7 @@ function HapusDialog({
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
-  const dipakai = failure instanceof ApiError && failure.kode === 'secret_dipakai' ? failure : null;
+  const dipakai = failure instanceof ApiError && failure.code === 'secret_in_use' ? failure : null;
 
   async function hapus() {
     if (busy) return;
@@ -182,6 +185,7 @@ function HapusDialog({
       }}
       title={t('secret.delete.title', { nama })}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={
         <>
           <Button variant="text" onPress={onClose}>
@@ -233,6 +237,7 @@ function DipakaiDialog({
       }}
       title={t('secret.delete.blocked.title')}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={<Button onPress={onClose}>{t('secret.delete.blocked.ack')}</Button>}
     >
       <p className="pt-2">
@@ -253,8 +258,9 @@ export interface SecretScreenProps {
  * S05 dan S05b kelola secret provider (ARC-101). Daftar hanya memuat nama dan jumlah provider
  * pemakai; server tidak pernah mengirim nilai, dan layar ini tidak punya aksi Lihat atau Salin.
  */
-export function SecretScreen({ client = api }: SecretScreenProps): ReactNode {
+export function SecretScreen({ client: clientProp = api }: SecretScreenProps): ReactNode {
   const { t } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const role = useRole();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
   const snackbar = useSnackbar();
@@ -276,6 +282,7 @@ export function SecretScreen({ client = api }: SecretScreenProps): ReactNode {
 
   return (
     <section className="flex flex-col gap-6">
+      {dialogMfa}
       <PageHeader
         title={t('secret.page.title')}
         subtitle={t('secret.page.subtitle')}
@@ -305,7 +312,7 @@ export function SecretScreen({ client = api }: SecretScreenProps): ReactNode {
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('secret.page.title')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('secret.col.name')}
                     </th>

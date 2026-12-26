@@ -46,7 +46,13 @@ describe('Dialog', () => {
   // every dismissal path reports through that one callback.
   const renderDialog = (onOpenChange = vi.fn()) =>
     render(
-      <Dialog isOpen onOpenChange={onOpenChange} title="Nonaktifkan provider" closeLabel="Tutup">
+      <Dialog
+        isOpen
+        onOpenChange={onOpenChange}
+        title="Nonaktifkan provider"
+        closeLabel="Tutup"
+        scrollLabel="Isi dialog"
+      >
         Antrean provider ini akan dibatalkan.
       </Dialog>,
     );
@@ -64,6 +70,142 @@ describe('Dialog', () => {
     renderDialog(onOpenChange);
     await user.keyboard('{Escape}');
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  describe('long content: header and action row stay, the body scrolls', () => {
+    const geometry = (el: HTMLElement, h: { scroll: number; client: number; top?: number }) => {
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, value: h.scroll });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: h.client });
+      Object.defineProperty(el, 'scrollTop', {
+        configurable: true,
+        writable: true,
+        value: h.top ?? 0,
+      });
+    };
+    const renderLong = () =>
+      render(
+        <Dialog
+          isOpen
+          onOpenChange={vi.fn()}
+          title="Nonaktifkan upstream pool?"
+          closeLabel="Tutup"
+          scrollLabel="Isi dialog"
+          footer={<button type="button">Nonaktifkan pool</button>}
+        >
+          <p>Isi panjang</p>
+        </Dialog>,
+      );
+
+    it('caps the dialog at the viewport minus 48 px and lays it out as a column', () => {
+      renderLong();
+      const dialog = screen.getByRole('dialog', { name: 'Nonaktifkan upstream pool?' });
+      expect(dialog.className).toContain('max-h-[calc(100dvh-48px)]');
+      expect(dialog.className).toContain('flex-col');
+    });
+
+    it('keeps the title, close button and action row outside the scrolling body', () => {
+      renderLong();
+      const dialog = screen.getByRole('dialog');
+      const body = screen.getByTestId('dialog-body');
+      expect(body.className).toContain('overflow-y-auto');
+      expect(body.className).toContain('min-h-0');
+      expect(
+        body.contains(screen.getByRole('heading', { name: 'Nonaktifkan upstream pool?' })),
+      ).toBe(false);
+      expect(body.contains(screen.getByRole('button', { name: 'Tutup' }))).toBe(false);
+      expect(body.contains(screen.getByRole('button', { name: 'Nonaktifkan pool' }))).toBe(false);
+      expect(dialog.contains(screen.getByRole('button', { name: 'Nonaktifkan pool' }))).toBe(true);
+      expect(
+        screen
+          .getByTestId('dialog-actions')
+          .contains(screen.getByRole('button', { name: 'Nonaktifkan pool' })),
+      ).toBe(true);
+    });
+
+    it('renders `controls` in a fixed region between the body and the action row', () => {
+      render(
+        <Dialog
+          isOpen
+          onOpenChange={vi.fn()}
+          title="Nonaktifkan upstream pool?"
+          closeLabel="Tutup"
+          scrollLabel="Isi dialog"
+          controls={<input aria-label="Alasan penonaktifan" />}
+          footer={<button type="button">Nonaktifkan pool</button>}
+        >
+          <p>Isi panjang</p>
+        </Dialog>,
+      );
+      const body = screen.getByTestId('dialog-body');
+      const controls = screen.getByTestId('dialog-controls');
+      const actions = screen.getByTestId('dialog-actions');
+      const field = screen.getByLabelText('Alasan penonaktifan');
+      expect(controls.className).toContain('shrink-0');
+      expect(controls.className).toContain('border-t');
+      expect(controls.contains(field)).toBe(true);
+      expect(body.contains(field)).toBe(false);
+      // DOM order is body, controls, actions: the field sits above the confirm button.
+      expect(
+        body.compareDocumentPosition(controls) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        controls.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it('renders no controls region when none is given', () => {
+      renderLong();
+      expect(screen.queryByTestId('dialog-controls')).toBeNull();
+    });
+
+    it('is not a tab stop and has no scroll cue while the content fits', () => {
+      renderLong();
+      const body = screen.getByTestId('dialog-body');
+      expect(body).not.toHaveAttribute('tabindex');
+      expect(body).not.toHaveAttribute('role');
+      expect(body).not.toHaveAttribute('data-scrollable');
+    });
+
+    it('becomes a labelled, keyboard reachable region with a bottom cue when it overflows', async () => {
+      renderLong();
+      const body = screen.getByTestId('dialog-body');
+      geometry(body, { scroll: 900, client: 300 });
+      body.dispatchEvent(new Event('scroll'));
+      await waitFor(() => expect(body).toHaveAttribute('tabindex', '0'));
+      expect(body).toHaveAttribute('role', 'region');
+      // The region name carries a prefix, so it never equals a field label inside the dialog.
+      expect(body).toHaveAttribute('aria-label', 'Isi dialog Nonaktifkan upstream pool?');
+      expect(body).toHaveAttribute('data-scrollable', 'bottom');
+    });
+
+    it('moves the cue to the top once the body is scrolled to the end', async () => {
+      renderLong();
+      const body = screen.getByTestId('dialog-body');
+      geometry(body, { scroll: 900, client: 300, top: 600 });
+      body.dispatchEvent(new Event('scroll'));
+      await waitFor(() => expect(body).toHaveAttribute('data-scrollable', 'top'));
+      geometry(body, { scroll: 900, client: 300, top: 300 });
+      body.dispatchEvent(new Event('scroll'));
+      await waitFor(() => expect(body).toHaveAttribute('data-scrollable', 'both'));
+    });
+
+    it('keeps Escape and focus trapping working', async () => {
+      const user = userEvent.setup();
+      const onOpenChange = vi.fn();
+      render(
+        <Dialog
+          isOpen
+          onOpenChange={onOpenChange}
+          title="Panjang"
+          closeLabel="Tutup"
+          scrollLabel="Isi dialog"
+        >
+          <p>Isi</p>
+        </Dialog>,
+      );
+      await user.keyboard('{Escape}');
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
   });
 
   it('closes from the labelled close button', async () => {

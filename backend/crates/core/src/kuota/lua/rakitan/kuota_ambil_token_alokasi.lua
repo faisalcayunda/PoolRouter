@@ -506,8 +506,15 @@ local kerangka = (function()
 --   * `kunci_slot_sumber(KEYS, o, member)` → mencatat sumber slot yang baru
 --     ditulis;
 --   * `jumlah_kunci_tambahan` → kunci di luar bentuk F0 yang sudah dideklarasikan
---     pemanggil (0 bila tidak ada).
--- `opsi` nil berarti perilaku F0 apa adanya (AC-5).
+--     pemanggil (0 bila tidak ada);
+--   * `gerbang_sehat(KEYS, o)` → `(tolak, calon_probe)`, dipanggil SEBELUM gerbang
+--     F0 (ADR-0014 D4 butir 2). `tolak` adalah balasan lengkap (kerangka
+--     mengembalikannya apa adanya) atau nil;
+--   * `catat_probe(KEYS, o, member)` → dipanggil hanya bila `calon_probe` dan
+--     token benar-benar diberikan, di EVAL yang sama dengan `ZADD` slot; balasan
+--     `ok` lalu memuat penanda probe (indeks 8 = 1).
+-- `opsi` nil berarti perilaku F0 apa adanya (AC-5). Kedua hook kesehatan hanya
+-- diisi `kuota_ambil_token_rute.lua`.
 
 local function kerangka(KEYS, ARGV, opsi)
   local run_id = ARGV[1]
@@ -619,7 +626,26 @@ local function kerangka(KEYS, ARGV, opsi)
     o.ambil_sumber = opsi.ambil_sumber
   end
 
+  -- Gerbang kesehatan akun (ADR-0014 D4): sebelum gerbang F0 dan sebelum apa pun
+  -- ditulis. Hanya bisa menolak (R-2).
+  local calon_probe = false
+  if opsi ~= nil and opsi.gerbang_sehat ~= nil then
+    local tolak
+    tolak, calon_probe = opsi.gerbang_sehat(KEYS, o)
+    if tolak then
+      return tolak
+    end
+  end
+
   local hasil = ambil_token.ambil_token(KEYS, o)
+
+  -- Probe half-open: ditetapkan hanya bersama pemberian token, jadi dua pemanggil
+  -- tidak bisa sama-sama menjadi probe. Member sama dengan yang ditulis
+  -- `ambil_token` untuk slot.
+  if opsi ~= nil and opsi.catat_probe ~= nil and calon_probe and hasil.kode == 'ok' then
+    opsi.catat_probe(KEYS, o, request_id .. ':' .. tostring(nomor))
+    hasil.tabel[8] = 1
+  end
   return hasil.tabel
 end
 

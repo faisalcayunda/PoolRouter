@@ -46,9 +46,6 @@ fn app_baru(pool: &PgPool, redis_url: &str, jam: Arc<Mutex<DateTime<Utc>>>) -> R
         // Synthetic KEK; these endpoints never touch a secret.
         Brankas::dari_isi_kek(&"5a".repeat(32)).unwrap(),
         redis::Client::open(redis_url).unwrap(),
-        // F0 behaviour: the password step alone issues the session, so the
-        // session endpoint tests are unaffected by the MFA policy.
-        false,
     )
     .dengan_jam(Arc::new(move || *jam.lock().unwrap()));
     router(state).layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 9], 4000))))
@@ -179,7 +176,7 @@ async fn get_sesi_berulang_tidak_menunda_dan_respons_hanya_tiga_field() {
     u.maju(Duration::minutes(30));
     let (st, _, j) = u.kirim(Method::GET, SESI, Some(&u.cookie), None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(j["kode"], "tidak_terautentikasi");
+    assert_eq!(j["code"], "unauthenticated");
 }
 
 #[tokio::test]
@@ -213,7 +210,7 @@ async fn perpanjang_origin_asing_403_dan_terakhir_aktif_tidak_berubah() {
             .kirim(Method::POST, PERPANJANG, Some(&u.cookie), origin)
             .await;
         assert_eq!(st, StatusCode::FORBIDDEN, "origin {origin:?}");
-        assert_eq!(j["kode"], "origin_tidak_valid");
+        assert_eq!(j["code"], "invalid_origin");
     }
     assert_eq!(u.terakhir_aktif().await, t0());
 }
@@ -404,7 +401,7 @@ async fn login_gagal_tidak_membedakan_pengguna_salah_dan_password_salah() {
     let (s3, _, j3) = u.login(&nama_inaktif, PASSWORD, Some(ASAL)).await;
     for (st, j) in [(s1, &j1), (s2, &j2), (s3, &j3)] {
         assert_eq!(st, StatusCode::UNAUTHORIZED);
-        assert_eq!(j["kode"], "kredensial_salah");
+        assert_eq!(j["code"], "invalid_credentials");
     }
     assert_eq!(j1, j2);
     assert!(h1.get(header::SET_COOKIE).is_none());
@@ -463,19 +460,22 @@ async fn lima_kegagalan_mengunci_username_dan_pulih_setelah_jendela() {
     let sebelum = jumlah_audit(&su, None, "terkunci").await;
     let (st, h, j) = u.login(&nama, PASSWORD, Some(ASAL)).await;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(j["kode"], "login_dibatasi");
+    assert_eq!(j["code"], "login_rate_limited");
     assert!((1..=900).contains(&retry_after(&h)), "{h:?}");
     assert_eq!(jumlah_audit(&su, None, "terkunci").await, sebelum + 1);
-    // The window ends (Redis expiry stands in for 15 minutes): login works again.
+    // The window ends: the counter is gone (what Redis does when the 15 minutes pass), and login works again. The key is
+    // removed directly instead of expiring it after a millisecond and sleeping: that waited on the wall clock of Redis.
     let kunci = pembatas(&redis_ujian()).kunci_redis(&nama);
     let mut c = redis_koneksi().await;
-    let _: i64 = redis::cmd("PEXPIRE")
+    let dihapus: i64 = redis::cmd("DEL")
         .arg(&kunci)
-        .arg(1)
         .query_async(&mut c)
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        dihapus, 1,
+        "kunci pembatas harus ada sebelum jendela berakhir"
+    );
     let (st, ..) = u.login(&nama, PASSWORD, Some(ASAL)).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     // A success clears the count.
@@ -501,7 +501,7 @@ async fn dua_instance_berbagi_redis_dan_batasnya_gabungan() {
     for app in [&a.app, &b] {
         let (st, _, j) = login_pada(app, &nama, PASSWORD).await;
         assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(j["kode"], "login_dibatasi");
+        assert_eq!(j["code"], "login_rate_limited");
     }
 }
 
@@ -549,7 +549,7 @@ async fn redis_mati_login_503_tanpa_sesi_dan_tanpa_verifikasi() {
     let (uid, nama) = pengguna_login(&u.pool, true).await;
     let (st, h, j) = login_pada(&mati, &nama, PASSWORD).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(j["kode"], "layanan_tidak_tersedia");
+    assert_eq!(j["code"], "service_unavailable");
     assert!(h.get(header::SET_COOKIE).is_none());
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_session WHERE pengguna_id = $1")
         .bind(uid)
@@ -602,11 +602,11 @@ async fn login_origin_asing_403_dan_body_salah_422_tanpa_sesi() {
     for origin in [Some("https://jahat.example"), None] {
         let (st, _, j) = u.login(&nama, PASSWORD, origin).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        assert_eq!(j["kode"], "origin_tidak_valid");
+        assert_eq!(j["code"], "invalid_origin");
     }
     let (st, _, j) = u.login_mentah("{\"username\": 5}".into(), Some(ASAL)).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["kode"], "validasi_gagal");
+    assert_eq!(j["code"], "validation_error");
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_session WHERE pengguna_id = $1")
         .bind(uid)
         .fetch_one(&u.pool)
@@ -745,13 +745,17 @@ async fn patch_preferensi_ditolak_tanpa_sesi_origin_asing_dan_nilai_salah() {
             .patch(Some(&u.cookie), origin, r#"{"bahasa_ui":"en"}"#)
             .await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        assert_eq!(j["kode"], "origin_tidak_valid");
+        assert_eq!(j["code"], "invalid_origin");
     }
-    for badan in [r#"{"bahasa_ui":"fr"}"#, r#"{}"#, "bukan json"] {
+    // Well-formed JSON that fails validation is 422; a syntax error is 400 (RFC 9110).
+    for badan in [r#"{"bahasa_ui":"fr"}"#, r#"{}"#] {
         let (st, _, j) = u.patch(Some(&u.cookie), Some(ASAL), badan).await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{badan}");
-        assert_eq!(j["kode"], "validasi_gagal");
+        assert_eq!(j["code"], "validation_error");
     }
+    let (st, _, j) = u.patch(Some(&u.cookie), Some(ASAL), "bukan json").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "sintaks rusak");
+    assert_eq!(j["code"], "validation_error");
     assert_eq!(u.bahasa(uid).await, None);
 }
 
@@ -769,4 +773,70 @@ async fn patch_preferensi_tidak_bisa_mengubah_pengguna_lain() {
     u.patch(Some(&u.cookie), Some(ASAL), r#"{"bahasa_ui":"en"}"#)
         .await;
     assert_eq!(u.bahasa(lain).await, None);
+}
+
+/// Item 2: on `POST /admin/v1/auth/login` (valid Origin, no session) a JSON syntax error is 400, a
+/// body that is not `application/json` is 415, well-formed JSON of the wrong shape is 422 naming the
+/// field, and every answer is problem+json with no echoed input.
+#[tokio::test]
+#[ignore]
+async fn login_status_penolakan_body_sesuai_rfc_9110() {
+    let u = siapkan().await;
+
+    async fn kirim(u: &Uji, ctype: Option<&str>, body: &str) -> (StatusCode, String, Value) {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(LOGIN)
+            .header(header::ORIGIN, ASAL);
+        if let Some(c) = ctype {
+            req = req.header(header::CONTENT_TYPE, c);
+        }
+        let res = u
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap();
+        let (parts, b) = res.into_parts();
+        let bytes = to_bytes(b, 64 * 1024).await.unwrap();
+        let ct = parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        (
+            parts.status,
+            ct,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    // `{bad` is a syntax error.
+    let (st, ct, j) = kirim(&u, Some("application/json"), "{bad").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{j}");
+    assert_eq!(ct, "application/problem+json");
+    assert_eq!(j["code"], "validation_error");
+    assert_eq!(j["title"], "Bad Request");
+
+    // Wrong media type.
+    let (st, ct, j) = kirim(&u, Some("text/plain"), r#"{"username":"a","password":"b"}"#).await;
+    assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{j}");
+    assert_eq!(ct, "application/problem+json");
+    assert_eq!(j["title"], "Unsupported Media Type");
+
+    // No Content-Type at all is the same wrong media type.
+    let (st, _, _) = kirim(&u, None, r#"{"username":"a","password":"b"}"#).await;
+    assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Well-formed JSON of the wrong shape: 422 naming the field, never the value.
+    let (st, _, j) = kirim(
+        &u,
+        Some("application/json"),
+        r#"{"username":"a","extra":"RAHASIA-9"}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+    assert!(!j.to_string().contains("RAHASIA-9"));
+    assert_eq!(j["code"], "validation_error");
 }

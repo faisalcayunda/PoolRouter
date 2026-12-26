@@ -12,10 +12,15 @@
   opacity: 0;
   pointer-events: none;
   z-index: -1;
-  transition: opacity var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard);
 }
-.m3-state[data-hovered]::before {
-  opacity: var(--md-sys-state-hover-state-layer-opacity);
+/* Warna saat hover dan tekan berganti seketika (DESIGN.md): tanpa transisi, dan hover hanya untuk penunjuk halus. */
+@media (hover: hover) and (pointer: fine) {
+  .m3-state[data-hovered]::before {
+    opacity: var(--md-sys-state-hover-state-layer-opacity);
+  }
+  .m3-state-host[data-hovered] > .m3-state::before {
+    opacity: var(--md-sys-state-hover-state-layer-opacity);
+  }
 }
 .m3-state[data-focus-visible]::before {
   opacity: var(--md-sys-state-focus-state-layer-opacity);
@@ -26,9 +31,6 @@
 /* A 48px pressable whose visual circle is 40px (M3 icon button, §7.5) paints the
    state layer on a child. The data attributes stay on the pressable, so the child
    reads them through .m3-state-host. */
-.m3-state-host[data-hovered] > .m3-state::before {
-  opacity: var(--md-sys-state-hover-state-layer-opacity);
-}
 .m3-state-host[data-focus-visible] > .m3-state::before {
   opacity: var(--md-sys-state-focus-state-layer-opacity);
 }
@@ -43,7 +45,7 @@
 }
 .m3-focus[data-focus-visible],
 .m3-focus:focus-visible {
-  outline: var(--md-sys-state-focus-indicator-thickness) solid var(--md-sys-color-secondary);
+  outline: var(--md-sys-state-focus-indicator-thickness) solid var(--md-sys-color-accent);
   outline-offset: var(--md-sys-state-focus-indicator-outer-offset);
 }
 .m3-disabled[data-disabled] {
@@ -58,18 +60,58 @@
     opacity: 0.5;
   }
 }
-/* Indeterminate progress (LinearProgress/CircularProgress): transform-only, no layout thrash. */
+/* Keadaan memuat layar: baru tampak setelah 150 ms, supaya respons cepat langsung menjadi isi tanpa kedip kerangka.
+   Hanya opacity; di bawah reduced-motion pudarnya dibuang, jeda tetap. */
+.m3-muat-tunda {
+  animation: auth-pudar 120ms ease-out 150ms both;
+}
+/* Indeterminate progress: hanya transform. Batang selebar trek, diskalakan 40% dari kiri lalu digeser; lebar tidak pernah dianimasikan. */
 .m3-indeterminate-bar {
-  animation: m3-indeterminate 1.8s var(--md-sys-motion-easing-standard) infinite;
+  width: 100%;
+  transform-origin: left center;
+  animation: m3-indeterminate 1.8s linear infinite;
 }
 @keyframes m3-indeterminate {
   0% {
-    transform: translateX(-100%);
-    width: 40%;
+    transform: translateX(-100%) scaleX(0.4);
   }
   100% {
-    transform: translateX(250%);
-    width: 40%;
+    transform: translateX(100%) scaleX(0.4);
+  }
+}
+/* Tekan: satu-satunya transisi tombol. Tidak berlaku untuk tombol yang ditekan lewat papan ketik (fokus terlihat). */
+.m3-press {
+  transition: transform var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard);
+}
+.m3-press[data-pressed]:not([data-focus-visible]) {
+  transform: scale(0.98);
+}
+/* Layar masuk (AuthShell): tekan sedikit lebih dalam dan lebih lama, juga untuk tautan SSO <a>.
+   Ditulis setelah .m3-press supaya menang pada spesifisitas yang sama. Papan ketik tetap diam. */
+.auth-tekan {
+  transition: transform 160ms var(--md-sys-motion-easing-standard);
+}
+.auth-tekan[data-pressed]:not([data-focus-visible]),
+a.auth-tekan:active:not(:focus-visible) {
+  transform: scale(0.97);
+}
+/* Lembar masuk muncul sekali per muat halaman; langkah berikutnya tanpa gerak. */
+.auth-masuk {
+  animation: auth-masuk 240ms var(--md-sys-motion-easing-standard) both;
+}
+@keyframes auth-masuk {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+}
+/* Pesan di layar masuk: hanya memudar, tanpa geser. */
+.auth-muncul {
+  animation: auth-pudar 150ms var(--md-sys-motion-easing-standard) both;
+}
+@keyframes auth-pudar {
+  from {
+    opacity: 0;
   }
 }
 .m3-spin {
@@ -81,12 +123,78 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .m3-state::before {
+  .m3-press {
     transition: none;
+  }
+  .m3-press[data-pressed]:not([data-focus-visible]),
+  .auth-tekan[data-pressed]:not([data-focus-visible]),
+  a.auth-tekan:active:not(:focus-visible) {
+    transform: none;
+  }
+  .auth-tekan {
+    transition: none;
+  }
+  .m3-muat-tunda {
+    animation-duration: 1ms;
+  }
+  /* Gerak dibuang, pudar tetap: lembar masuk hanya memudar. */
+  .auth-masuk {
+    animation-name: auth-pudar;
+    animation-duration: 160ms;
+  }
+  /* Jaring pengaman: semua transisi Tailwind dan animasi berhenti, termasuk Checkbox, Radio dan Switch. */
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0ms !important;
   }
   .m3-skeleton,
   .m3-indeterminate-bar,
   .m3-spin {
     animation: none;
   }
+}
+/*
+ * Target sentuh: pada penunjuk kasar setiap kontrol mencapai 44 px (WCAG 2.5.8, DESIGN.md). Kerapatan
+ * desktop dengan penunjuk halus tidak berubah. Tautan di dalam teks bebas (pengecualian inline);
+ * tautan mandiri memakai `.m3-link-target`.
+ */
+@media (pointer: coarse) {
+  button,
+  [role='button'],
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'],
+  select,
+  input:not([type='hidden']):not([type='checkbox']):not([type='radio']),
+  .m3-hit,
+  .m3-field,
+  .m3-link-target {
+    min-height: 44px;
+  }
+  button,
+  [role='button'] {
+    min-width: 44px;
+  }
+  .m3-link-target {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/*
+ * Isyarat scroll badan dialog: bayangan lembut di tepi yang masih punya isi, hanya saat badan benar-benar
+ * meluap (`data-scrollable`). Latar dua lapis (`local` mengikuti isi, `scroll` menempel di tepi) membuat
+ * bayangan hilang sendiri begitu isi habis, tanpa animasi dan tanpa JavaScript tambahan.
+ */
+.m3-dialog-body[data-scrollable] {
+  background:
+    linear-gradient(var(--md-sys-color-surface-container-lowest) 30%, transparent) center top / 100%
+      16px no-repeat local,
+    linear-gradient(transparent, var(--md-sys-color-surface-container-lowest) 70%) center bottom /
+      100% 16px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--md-sys-color-shadow) 14%, transparent), transparent)
+      center top / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, color-mix(in srgb, var(--md-sys-color-shadow) 14%, transparent))
+      center bottom / 100% 8px no-repeat scroll;
 }

@@ -22,6 +22,10 @@ impl PembacaPassword for PasswordSintetis {
     fn baca_password_baru(&mut self) -> io::Result<Zeroizing<String>> {
         Ok(Zeroizing::new(NILAI_UJI.to_owned()))
     }
+
+    fn baca_baris_subjek(&mut self) -> io::Result<String> {
+        Ok("subjek-sintetis-dari-stdin".to_owned())
+    }
 }
 
 async fn pool(var: &str) -> PgPool {
@@ -65,12 +69,12 @@ async fn urai_lalu_jalankan_pengguna_buat_dan_peran_beri() {
     let admin = pool("POOLROUTER_TEST_DATABASE_URL").await;
     let su = pool("POOLROUTER_TEST_DATABASE_URL_SU").await;
     let pelaku = platform_admin(&admin, "pa-urai").await;
-    let penyetuju = platform_admin(&admin, "pa-urai-setuju").await;
     let baru = format!("op-urai-{}", Uuid::now_v7().simple());
     let k = Konteks {
         pool: admin,
         env: Environment::Ci,
         seed_password: None,
+        oidc_issuer: None,
         sekarang: Utc::now(),
     };
 
@@ -129,8 +133,6 @@ async fn urai_lalu_jalankan_pengguna_buat_dan_peran_beri() {
         &pelaku,
         "--alasan",
         ALASAN,
-        "--disetujui-oleh",
-        &penyetuju,
         "--berlaku-sampai",
         "2099-01-31",
     ]))

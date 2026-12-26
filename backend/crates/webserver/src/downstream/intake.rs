@@ -7,7 +7,11 @@
 //!
 //! 1. the body must be JSON with no duplicated key (400 `validasi_gagal`);
 //! 2. `input` keys must be exactly the endpoint contract's input fields, and
-//!    `metadata` keys exactly its metadata fields (422, before any quota check);
+//!    `metadata` keys exactly its metadata fields (422, before any quota check).
+//!    A required input field must be present and non-empty; an optional one may
+//!    be missing, null or empty, and a present non-empty value must satisfy the
+//!    rule of its provider parameter (`aturan`, ADR-0002 D6 amendment
+//!    2026-11-20);
 //! 3. `Idempotency-Key` is refused on the sync path (400) and normalised on the
 //!    async path.
 //!
@@ -17,11 +21,14 @@
 
 use std::collections::BTreeMap;
 
+use poolrouter_adapter_provider::dokumen::sebagai_teks;
 use serde::Deserialize;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
-use crate::api::problem::{JumlahNamaTidakCocok, ValidasiErrorDown};
+use crate::api::problem::{CtxGalat, LocSegment, ValidationErrorItem, WithheldNameCount};
+use crate::downstream::aturan::AturanInput;
+use crate::downstream::pesan;
 
 /// A field name is echoed back only when it looks like a contract name.
 /// Anything else is withheld and counted (docs/masalah.md `validasi_gagal`).
@@ -33,7 +40,7 @@ pub const IDEMPOTENCY_KEY_MAKS: usize = 128;
 
 /// Why a body was refused. Each variant maps to one problem body.
 ///
-/// `PartialEq` without `Eq`: the payload carries `ValidasiErrorDown`, whose
+/// `PartialEq` without `Eq`: the payload carries `ValidationErrorItem`, whose
 /// `batas` is an `f64`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TolakIntake {
@@ -41,13 +48,13 @@ pub enum TolakIntake {
     BodyTidakSah(&'static str),
     /// 422 `validasi_gagal`: `input` does not match the endpoint contract.
     InputTidakValid {
-        errors: Vec<ValidasiErrorDown>,
-        jumlah_nama_tidak_cocok: Option<JumlahNamaTidakCocok>,
+        errors: Vec<ValidationErrorItem>,
+        jumlah_nama_tidak_cocok: Option<WithheldNameCount>,
     },
     /// 422 `metadata_tidak_valid`: `metadata` does not match the contract.
     MetadataTidakValid {
-        errors: Vec<ValidasiErrorDown>,
-        jumlah_nama_tidak_cocok: Option<JumlahNamaTidakCocok>,
+        errors: Vec<ValidationErrorItem>,
+        jumlah_nama_tidak_cocok: Option<WithheldNameCount>,
     },
     /// 400 `idempotency_key_tidak_didukung`: header sent to the sync path.
     IdempotencyKeyTidakDidukung,
@@ -61,8 +68,12 @@ pub enum TolakIntake {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldInputKontrak {
     pub nama: String,
+    /// Contract type of the element (`string`, `number`, `integer`, `boolean`).
     pub tipe: String,
     pub wajib: bool,
+    /// Rule of the provider parameter of the same name, already compiled.
+    /// Applied only to a present, non-empty value.
+    pub aturan: Option<AturanInput>,
 }
 
 /// One metadata field of the endpoint contract.
@@ -88,20 +99,37 @@ fn nama_sah(nama: &str) -> bool {
 
 /// Collects at most one error per field and counts the names that must be
 /// withheld instead of echoed.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Pengumpul {
-    errors: Vec<ValidasiErrorDown>,
+    /// First `loc` segment: `input` or `metadata`.
+    bagian: &'static str,
+    errors: Vec<ValidationErrorItem>,
     tidak_cocok: u32,
 }
 
 impl Pengumpul {
-    fn tolak(&mut self, nama: &str, kode: &str, batas: Option<f64>) {
+    fn baru(bagian: &'static str) -> Self {
+        Self {
+            bagian,
+            errors: Vec::new(),
+            tidak_cocok: 0,
+        }
+    }
+
+    fn tolak(&mut self, nama: &str, tipe: &str, msg: String) {
+        self.tolak_dengan(nama, |loc| ValidationErrorItem::baru(loc, tipe, msg, None));
+    }
+
+    /// Adds the item `bikin` builds for `[bagian, nama]`, or only counts the
+    /// name when it is not safe to echo.
+    fn tolak_dengan(
+        &mut self,
+        nama: &str,
+        bikin: impl FnOnce(Vec<LocSegment>) -> ValidationErrorItem,
+    ) {
         if nama_sah(nama) {
-            self.errors.push(ValidasiErrorDown {
-                field: nama.to_owned(),
-                kode: kode.to_owned(),
-                batas,
-            });
+            self.errors
+                .push(bikin(vec![self.bagian.into(), nama.into()]));
         } else {
             self.tidak_cocok = self.tidak_cocok.saturating_add(1);
         }
@@ -111,16 +139,16 @@ impl Pengumpul {
         self.errors.is_empty() && self.tidak_cocok == 0
     }
 
-    /// `JumlahNamaTidakCocok` is never zero on the wire, so a zero count is
+    /// `WithheldNameCount` is never zero on the wire, so a zero count is
     /// reported as absent.
-    fn jumlah(&self) -> Option<JumlahNamaTidakCocok> {
-        JumlahNamaTidakCocok::try_from(self.tidak_cocok).ok()
+    fn jumlah(&self) -> Option<WithheldNameCount> {
+        WithheldNameCount::try_from(self.tidak_cocok).ok()
     }
 
     /// Consumes the collector into the two halves a rejection carries. Both
     /// leave together because the count has to be read before `errors` is moved
     /// out of `self`.
-    fn selesai(self) -> (Vec<ValidasiErrorDown>, Option<JumlahNamaTidakCocok>) {
+    fn selesai(self) -> (Vec<ValidationErrorItem>, Option<WithheldNameCount>) {
         let jumlah = self.jumlah();
         (self.errors, jumlah)
     }
@@ -209,7 +237,9 @@ impl<'de> Visitor<'de> for PembacaGanda {
 pub fn baca_body(bytes: &[u8]) -> Result<Value, TolakIntake> {
     serde_json::from_slice::<TanpaGanda>(bytes)
         .map(|t| t.0)
-        .map_err(|_| TolakIntake::BodyTidakSah("Body bukan JSON yang sah atau memuat kunci ganda."))
+        .map_err(|_| {
+            TolakIntake::BodyTidakSah("The body is not valid JSON or contains a duplicated key.")
+        })
 }
 
 /// Checks `input` against the endpoint contract. Unknown keys are refused
@@ -218,38 +248,48 @@ pub fn baca_body(bytes: &[u8]) -> Result<Value, TolakIntake> {
 /// never a value-below-minimum error.
 pub fn validasi_input(input: &Value, kontrak: &[FieldInputKontrak]) -> Result<(), TolakIntake> {
     let objek = input.as_object().ok_or(TolakIntake::InputTidakValid {
-        errors: vec![ValidasiErrorDown {
-            field: "input".to_owned(),
-            kode: "tipe_salah".to_owned(),
-            batas: None,
-        }],
+        errors: vec![ValidationErrorItem::baru(
+            vec!["input".into()],
+            "dict_type",
+            pesan::tipe_salah("input", "object"),
+            None,
+        )],
         jumlah_nama_tidak_cocok: None,
     })?;
 
-    let mut p = Pengumpul::default();
+    let mut p = Pengumpul::baru("input");
 
     for nama in objek.keys() {
         if !kontrak.iter().any(|f| &f.nama == nama) {
-            p.tolak(nama, "field_tak_dikenal", None);
+            p.tolak(nama, "extra_forbidden", pesan::input_tak_dikenal(nama));
         }
     }
 
     for field in kontrak {
+        let wajib = || pesan::wajib(&field.nama);
         match objek.get(&field.nama) {
             None => {
                 if field.wajib {
-                    p.tolak(&field.nama, "wajib", None);
+                    p.tolak(&field.nama, "missing", wajib());
                 }
             }
             Some(Value::Null) => {
                 if field.wajib {
-                    p.tolak(&field.nama, "wajib", None);
+                    p.tolak(&field.nama, "missing", wajib());
                 }
             }
-            Some(v) if field.wajib && kosong(v) => p.tolak(&field.nama, "wajib", None),
+            Some(v) if field.wajib && kosong(v) => p.tolak(&field.nama, "missing", wajib()),
             Some(v) => {
                 if !tipe_cocok(v, &field.tipe) {
-                    p.tolak(&field.nama, "tipe_salah", None);
+                    p.tolak(
+                        &field.nama,
+                        pesan::tipe_json(&field.tipe),
+                        pesan::tipe_salah(&field.nama, &field.tipe),
+                    );
+                } else if let Some(aturan) = field.aturan.as_ref().filter(|_| !kosong(v))
+                    && let Err(langgar) = aturan.periksa(&sebagai_teks(v))
+                {
+                    p.tolak_dengan(&field.nama, |loc| aturan.galat(loc, &field.nama, langgar));
                 }
             }
         }
@@ -275,39 +315,50 @@ pub fn validasi_metadata(
     let objek = metadata
         .as_object()
         .ok_or(TolakIntake::MetadataTidakValid {
-            errors: vec![ValidasiErrorDown {
-                field: "metadata".to_owned(),
-                kode: "tipe_salah".to_owned(),
-                batas: None,
-            }],
+            errors: vec![ValidationErrorItem::baru(
+                vec!["metadata".into()],
+                "dict_type",
+                pesan::tipe_salah("metadata", "object"),
+                None,
+            )],
             jumlah_nama_tidak_cocok: None,
         })?;
 
-    let mut p = Pengumpul::default();
+    let mut p = Pengumpul::baru("metadata");
 
     for nama in objek.keys() {
         if !kontrak.iter().any(|f| &f.nama_field == nama) {
-            p.tolak(nama, "field_tak_dikenal", None);
+            p.tolak(nama, "extra_forbidden", pesan::metadata_tak_dikenal(nama));
         }
     }
 
     for field in kontrak {
+        let wajib = || pesan::wajib(&field.nama_field);
         match objek.get(&field.nama_field) {
             None => {
                 if field.wajib {
-                    p.tolak(&field.nama_field, "wajib", None);
+                    p.tolak(&field.nama_field, "missing", wajib());
                 }
             }
             Some(Value::Null) => {
                 if field.wajib {
-                    p.tolak(&field.nama_field, "wajib", None);
+                    p.tolak(&field.nama_field, "missing", wajib());
                 }
             }
             Some(v) => {
                 if let Some(diizinkan) = &field.nilai_diizinkan {
                     let cocok = v.as_str().is_some_and(|s| diizinkan.iter().any(|d| d == s));
                     if !cocok {
-                        p.tolak(&field.nama_field, "nilai_tidak_diizinkan", None);
+                        p.tolak_dengan(&field.nama_field, |loc| {
+                            let mut ctx = CtxGalat::new();
+                            ctx.insert("expected".to_owned(), serde_json::json!(diizinkan));
+                            ValidationErrorItem::baru(
+                                loc,
+                                "enum",
+                                pesan::nilai_tidak_diizinkan(&field.nama_field, diizinkan),
+                                Some(ctx),
+                            )
+                        });
                     }
                 }
             }
@@ -444,11 +495,13 @@ mod tests {
                 nama: "NIK".to_owned(),
                 tipe: "string".to_owned(),
                 wajib: true,
+                aturan: None,
             },
             FieldInputKontrak {
                 nama: "NAMA_LGKAP".to_owned(),
                 tipe: "string".to_owned(),
                 wajib: true,
+                aturan: None,
             },
         ]
     }
@@ -488,7 +541,7 @@ mod tests {
         else {
             panic!("harus input tidak valid");
         };
-        let nama: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
+        let nama: Vec<String> = errors.iter().map(|e| e.nama()).collect();
         for field in [
             "TRESHOLD",
             "USER_ID",
@@ -496,9 +549,9 @@ mod tests {
             "IP_USER",
             "transactionId",
         ] {
-            assert!(nama.contains(&field), "{field} harus ditolak");
+            assert!(nama.iter().any(|n| n == field), "{field} harus ditolak");
         }
-        assert!(errors.iter().all(|e| e.kode == "field_tak_dikenal"));
+        assert!(errors.iter().all(|e| e.tipe == "extra_forbidden"));
     }
 
     #[test]
@@ -510,11 +563,11 @@ mod tests {
             panic!("harus input tidak valid");
         };
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].field, "NAMA_LGKAP");
-        assert_eq!(errors[0].kode, "wajib");
+        assert_eq!(errors[0].nama(), "NAMA_LGKAP");
+        assert_eq!(errors[0].tipe, "missing");
         assert!(
-            errors[0].batas.is_none(),
-            "batas tidak pernah nilai yang ditolak"
+            errors[0].ctx.is_none(),
+            "ctx tidak pernah memuat nilai yang ditolak"
         );
     }
 
@@ -538,13 +591,13 @@ mod tests {
             1,
             "hanya nama yang bentuknya wajar yang dikembalikan"
         );
-        assert_eq!(errors[0].field, "TRESHOLD");
-        assert_eq!(errors[0].kode, "field_tak_dikenal");
+        assert_eq!(errors[0].nama(), "TRESHOLD");
+        assert_eq!(errors[0].tipe, "extra_forbidden");
         assert_eq!(u32::from(jumlah_nama_tidak_cocok.unwrap()), 2);
         assert!(
             errors
                 .iter()
-                .all(|e| e.field != panjang && e.field != "bad-name!")
+                .all(|e| e.nama() != panjang && e.nama() != "bad-name!")
         );
     }
 
@@ -556,6 +609,7 @@ mod tests {
             nama: "NIK".to_owned(),
             tipe: "string".to_owned(),
             wajib: true,
+            aturan: None,
         }];
         // Input kosong → NIK wajib hilang, tapi tidak ada field "tidak wajar"
         let input = serde_json::json!({});
@@ -567,8 +621,8 @@ mod tests {
             panic!("harus input tidak valid");
         };
         assert_eq!(errors.len(), 1, "harus ada error field wajib hilang");
-        assert_eq!(errors[0].field, "NIK");
-        assert_eq!(errors[0].kode, "wajib");
+        assert_eq!(errors[0].nama(), "NIK");
+        assert_eq!(errors[0].tipe, "missing");
         // jumlah_nama_tidak_cocok harus None karena tidak ada field "tidak wajar" di input
         assert!(
             jumlah_nama_tidak_cocok.is_none(),
@@ -589,11 +643,13 @@ mod tests {
                 nama: "NIK".to_owned(),
                 tipe: "string".to_owned(),
                 wajib: true,
+                aturan: None,
             },
             FieldInputKontrak {
                 nama: "NAMA_LGKAP".to_owned(),
                 tipe: "string".to_owned(),
                 wajib: false,
+                aturan: None,
             },
         ];
         let tanpa_opsional = serde_json::json!({"NIK": "1234567890123456"});
@@ -606,8 +662,192 @@ mod tests {
             panic!("harus input tidak valid");
         };
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].field, "NIK");
-        assert_eq!(errors[0].kode, "wajib");
+        assert_eq!(errors[0].nama(), "NIK");
+        assert_eq!(errors[0].tipe, "missing");
+    }
+
+    // ------------------------------------------------ aturan parameter (D6, 2026-11-20)
+
+    use crate::api::admin::RuleValidasi;
+    use crate::api::enums::RuleJenis;
+    use crate::downstream::aturan::AturanInput;
+    use serde_json::json;
+
+    fn rule(jenis: RuleJenis) -> RuleValidasi {
+        RuleValidasi {
+            jenis,
+            pola: None,
+            nilai_diizinkan: None,
+            panjang_min: None,
+            panjang_maks: None,
+            format_tanggal: None,
+            pesan: None,
+        }
+    }
+
+    fn kolom(nama: &str, wajib: bool, r: Option<RuleValidasi>) -> FieldInputKontrak {
+        FieldInputKontrak {
+            nama: nama.to_owned(),
+            tipe: "string".to_owned(),
+            wajib,
+            aturan: r.map(|r| AturanInput::dari_rule(nama, &r).expect("aturan sah")),
+        }
+    }
+
+    /// NIK wajib dengan regex, NAMA_LGKP opsional dengan panjang, JK opsional
+    /// enum, TGL_LHR opsional tanggal.
+    fn kontrak_beraturan() -> Vec<FieldInputKontrak> {
+        let mut nik = rule(RuleJenis::Regex);
+        nik.pola = Some(r"\d{16}".to_owned());
+        let mut nama = rule(RuleJenis::Panjang);
+        nama.panjang_min = Some(2);
+        nama.panjang_maks = Some(10);
+        let mut jk = rule(RuleJenis::Enum);
+        jk.nilai_diizinkan = Some(vec!["L".to_owned(), "P".to_owned()]);
+        let mut tgl = rule(RuleJenis::FormatTanggal);
+        tgl.format_tanggal = Some("dd/MM/yyyy".to_owned());
+        vec![
+            kolom("NIK", true, Some(nik)),
+            kolom("NAMA_LGKP", false, Some(nama)),
+            kolom("JK", false, Some(jk)),
+            kolom("TGL_LHR", false, Some(tgl)),
+        ]
+    }
+
+    fn galat_input(input: &Value, kontrak: &[FieldInputKontrak]) -> Vec<ValidationErrorItem> {
+        match validasi_input(input, kontrak).unwrap_err() {
+            TolakIntake::InputTidakValid { errors, .. } => errors,
+            lain => panic!("harus input tidak valid: {lain:?}"),
+        }
+    }
+
+    #[test]
+    fn elemen_wajib_hilang_null_atau_kosong_ditolak_wajib() {
+        let kontrak = kontrak_beraturan();
+        for nik in [None, Some(Value::Null), Some(json!("")), Some(json!("   "))] {
+            let mut input = json!({"NAMA_LGKP": "Budi"});
+            if let Some(v) = nik.clone() {
+                input["NIK"] = v;
+            }
+            let e = galat_input(&input, &kontrak);
+            assert_eq!(e.len(), 1, "{nik:?}");
+            assert_eq!(
+                (e[0].nama().as_str(), e[0].tipe.as_str()),
+                ("NIK", "missing")
+            );
+        }
+    }
+
+    #[test]
+    fn elemen_opsional_hilang_null_atau_kosong_diterima_tanpa_memeriksa_aturan() {
+        let kontrak = kontrak_beraturan();
+        // Hanya NIK yang dikirim.
+        assert!(validasi_input(&json!({"NIK": "1234567890123456"}), &kontrak).is_ok());
+        // Opsional null, kosong, atau spasi saja: aturan tidak dipakai (panjang
+        // min 2, enum, dan tanggal semuanya akan menolak nilai ini).
+        for kosong in [Value::Null, json!(""), json!("  ")] {
+            let input = json!({
+                "NIK": "1234567890123456",
+                "NAMA_LGKP": kosong, "JK": kosong, "TGL_LHR": kosong
+            });
+            assert!(validasi_input(&input, &kontrak).is_ok(), "{kosong:?}");
+        }
+    }
+
+    #[test]
+    fn nilai_terisi_yang_melanggar_aturan_ditolak_per_field_dengan_kode() {
+        let kontrak = kontrak_beraturan();
+        let input = json!({
+            "NIK": "12345",
+            "NAMA_LGKP": "B",
+            "JK": "X",
+            "TGL_LHR": "31/02/2024"
+        });
+        let e = galat_input(&input, &kontrak);
+        let ringkas: Vec<(String, &str, Option<serde_json::Value>)> = e
+            .iter()
+            .map(|x| {
+                (
+                    x.nama(),
+                    x.tipe.as_str(),
+                    x.ctx.clone().map(serde_json::Value::Object),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ringkas,
+            [
+                ("NIK".to_owned(), "string_pattern_mismatch", None),
+                (
+                    "NAMA_LGKP".to_owned(),
+                    "string_too_short",
+                    Some(json!({"min_length": 2}))
+                ),
+                (
+                    "JK".to_owned(),
+                    "enum",
+                    Some(json!({"expected": ["L", "P"]}))
+                ),
+                (
+                    "TGL_LHR".to_owned(),
+                    "date_format",
+                    Some(json!({"format": "dd/MM/yyyy"}))
+                ),
+            ]
+        );
+        let panjang = json!({"NIK": "1234567890123456", "NAMA_LGKP": "Budi Sintetis Panjang"});
+        let e = galat_input(&panjang, &kontrak);
+        assert_eq!(
+            (e[0].nama(), e[0].tipe.as_str()),
+            ("NAMA_LGKP".to_owned(), "string_too_long")
+        );
+        assert_eq!(
+            e[0].ctx.clone().map(serde_json::Value::Object),
+            Some(json!({"max_length": 10}))
+        );
+    }
+
+    #[test]
+    fn nilai_sah_lolos_semua_aturan() {
+        let input = json!({
+            "NIK": "1234567890123456",
+            "NAMA_LGKP": "Budi",
+            "JK": "L",
+            "TGL_LHR": "29/02/2024"
+        });
+        assert!(validasi_input(&input, &kontrak_beraturan()).is_ok());
+    }
+
+    #[test]
+    fn aturan_memeriksa_teks_yang_akan_dirender_untuk_angka() {
+        let mut pola = rule(RuleJenis::Regex);
+        pola.pola = Some(r"\d{3}".to_owned());
+        let kontrak = vec![kolom("KODE", false, Some(pola))];
+        assert!(validasi_input(&json!({"KODE": 123}), &kontrak).is_ok());
+        let e = galat_input(&json!({"KODE": 1234}), &kontrak);
+        assert_eq!(e[0].tipe, "string_pattern_mismatch");
+    }
+
+    #[test]
+    fn tipe_salah_didahulukan_dan_satu_error_per_field() {
+        let kontrak = kontrak_beraturan();
+        let e = galat_input(&json!({"NIK": ["1"], "JK": {"a": 1}}), &kontrak);
+        assert_eq!(e.len(), 2);
+        assert!(e.iter().all(|x| x.tipe == "string_type"), "{e:?}");
+    }
+
+    #[test]
+    fn galat_aturan_tidak_membocorkan_nilai_pola_atau_daftar() {
+        let kontrak = kontrak_beraturan();
+        let input = json!({
+            "NIK": "NIK-SINTETIS-RAHASIA", "JK": "JK-SINTETIS-RAHASIA",
+            "NAMA_LGKP": "N", "TGL_LHR": "TGL-SINTETIS-RAHASIA"
+        });
+        let teks = format!("{:?}", galat_input(&input, &kontrak));
+        // The date layout is configuration and is shown on purpose (`ctx.format`).
+        for rahasia in ["SINTETIS-RAHASIA", "\\d{16}"] {
+            assert!(!teks.contains(rahasia), "{rahasia}: {teks}");
+        }
     }
 
     #[test]
@@ -616,8 +856,8 @@ mod tests {
         let TolakIntake::InputTidakValid { errors, .. } = galat else {
             panic!("harus input tidak valid");
         };
-        assert_eq!(errors[0].field, "input");
-        assert_eq!(errors[0].kode, "tipe_salah");
+        assert_eq!(errors[0].nama(), "input");
+        assert_eq!(errors[0].tipe, "dict_type");
     }
 
     #[test]
@@ -647,8 +887,9 @@ mod tests {
         );
         // Cek struktur: hanya field, kode, batas
         for err in &errors {
-            assert!(!err.field.is_empty(), "field harus ada");
-            assert!(!err.kode.is_empty(), "kode harus ada");
+            assert!(!err.nama().is_empty(), "field harus ada");
+            assert!(!err.tipe.is_empty(), "type harus ada");
+            assert!(!err.msg.is_empty(), "msg harus ada");
             // batas bisa None atau Some
         }
     }
@@ -659,12 +900,13 @@ mod tests {
             nama: "jumlah".to_owned(),
             tipe: "number".to_owned(),
             wajib: true,
+            aturan: None,
         }];
         let galat = validasi_input(&serde_json::json!({"jumlah": "12"}), &kontrak).unwrap_err();
         let TolakIntake::InputTidakValid { errors, .. } = galat else {
             panic!("harus input tidak valid");
         };
-        assert_eq!(errors[0].kode, "tipe_salah");
+        assert_eq!(errors[0].tipe, "float_type");
     }
 
     #[test]
@@ -673,6 +915,7 @@ mod tests {
             nama: "NIK".to_owned(),
             tipe: "string".to_owned(),
             wajib: true,
+            aturan: None,
         }];
         // Objek harus ditolak untuk field string
         let galat_objek =
@@ -680,14 +923,14 @@ mod tests {
         let TolakIntake::InputTidakValid { errors, .. } = galat_objek else {
             panic!("harus input tidak valid");
         };
-        assert_eq!(errors[0].kode, "tipe_salah");
+        assert_eq!(errors[0].tipe, "string_type");
         // Array harus ditolak untuk field string
         let galat_array =
             validasi_input(&serde_json::json!({"NIK": ["1", "2"]}), &kontrak).unwrap_err();
         let TolakIntake::InputTidakValid { errors, .. } = galat_array else {
             panic!("harus input tidak valid");
         };
-        assert_eq!(errors[0].kode, "tipe_salah");
+        assert_eq!(errors[0].tipe, "string_type");
     }
 
     #[test]
@@ -704,8 +947,8 @@ mod tests {
             panic!("harus metadata tidak valid");
         };
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].field, "lain");
-        assert_eq!(errors[0].kode, "field_tak_dikenal");
+        assert_eq!(errors[0].nama(), "lain");
+        assert_eq!(errors[0].tipe, "extra_forbidden");
     }
 
     #[test]
@@ -721,7 +964,7 @@ mod tests {
         else {
             panic!("harus metadata tidak valid");
         };
-        assert_eq!(errors[0].kode, "nilai_tidak_diizinkan");
+        assert_eq!(errors[0].tipe, "enum");
     }
 
     #[test]
@@ -751,6 +994,33 @@ mod tests {
     fn idempotency_key_dengan_spasi_di_tengah_ditolak_seperti_check_kolom() {
         let galat = baca_idempotency_key(Some("kunci uji"), true).unwrap_err();
         assert_eq!(galat, TolakIntake::IdempotencyKeyTidakSah);
+    }
+
+    /// Himpunan karakter yang dijanjikan spek: 0x21 sampai 0x7E (tanpa spasi), sama dengan CHECK kolom
+    /// `request.idempotency_key` (`^[\x21-\x7e]+$`). Setiap byte ASCII diperiksa terhadap aturan itu.
+    #[test]
+    fn idempotency_key_menerima_tepat_0x21_sampai_0x7e() {
+        for b in 0u8..=0x7f {
+            let kunci = format!("k{}k", b as char);
+            let hasil = baca_idempotency_key(Some(&kunci), true);
+            if (0x21..=0x7e).contains(&b) {
+                assert!(hasil.is_ok(), "byte 0x{b:02x} harus diterima");
+            } else {
+                assert_eq!(
+                    hasil,
+                    Err(TolakIntake::IdempotencyKeyTidakSah),
+                    "byte 0x{b:02x} harus ditolak"
+                );
+            }
+        }
+        // Spasi di tepi dirapikan (trim), bukan ditolak; spasi di tengah ditolak.
+        assert_eq!(
+            baca_idempotency_key(Some("  abc  "), true)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "abc"
+        );
     }
 
     #[test]
@@ -799,5 +1069,213 @@ mod tests {
             sidik_idempoten(kunci, uuid::Uuid::nil(), &a),
             sidik_idempoten(kunci, uuid::Uuid::max(), &a)
         );
+    }
+
+    // ------------------------------------------------ type, msg and ctx per item (2026-11-20)
+
+    fn pesan_dari(errors: &[ValidationErrorItem], field: &str) -> (String, String) {
+        let e = errors
+            .iter()
+            .find(|e| e.nama() == field)
+            .unwrap_or_else(|| panic!("tidak ada error untuk {field}: {errors:?}"));
+        (e.tipe.clone(), e.msg.clone())
+    }
+
+    fn ctx_dari(errors: &[ValidationErrorItem], field: &str) -> Option<Value> {
+        errors
+            .iter()
+            .find(|e| e.nama() == field)
+            .and_then(|e| e.ctx.clone())
+            .map(Value::Object)
+    }
+
+    fn kontrak_dengan_angka() -> Vec<FieldInputKontrak> {
+        let mut kontrak = kontrak_beraturan();
+        kontrak.push(FieldInputKontrak {
+            nama: "JUMLAH".to_owned(),
+            tipe: "number".to_owned(),
+            wajib: false,
+            aturan: None,
+        });
+        kontrak
+    }
+
+    #[test]
+    fn setiap_type_membawa_msg_dan_ctx_tanpa_nilai_yang_dikirim() {
+        let kontrak = kontrak_dengan_angka();
+        let input = json!({
+            "NIK": "RAHASIA-1234",
+            "NAMA_LGKP": "B",
+            "JK": "X-RAHASIA",
+            "TGL_LHR": "2024-02-31",
+            "JUMLAH": "RAHASIA-teks",
+            "AGAMA": "RAHASIA-lain",
+        });
+        let errors = galat_input(&input, &kontrak);
+        let ambil = |f: &str| pesan_dari(&errors, f);
+        assert_eq!(
+            ambil("NIK"),
+            (
+                "string_pattern_mismatch".into(),
+                "NIK does not match the required format".into()
+            )
+        );
+        assert_eq!(
+            ambil("NAMA_LGKP"),
+            (
+                "string_too_short".into(),
+                "NAMA_LGKP must be at least 2 characters".into()
+            )
+        );
+        assert_eq!(
+            ctx_dari(&errors, "NAMA_LGKP"),
+            Some(json!({"min_length": 2}))
+        );
+        assert_eq!(
+            ambil("JK"),
+            ("enum".into(), "JK must be one of: L, P".into())
+        );
+        assert_eq!(
+            ctx_dari(&errors, "JK"),
+            Some(json!({"expected": ["L", "P"]}))
+        );
+        assert_eq!(
+            ambil("TGL_LHR"),
+            (
+                "date_format".into(),
+                "TGL_LHR must be a date in format dd/MM/yyyy".into()
+            )
+        );
+        assert_eq!(
+            ctx_dari(&errors, "TGL_LHR"),
+            Some(json!({"format": "dd/MM/yyyy"}))
+        );
+        assert_eq!(
+            ambil("JUMLAH"),
+            ("float_type".into(), "JUMLAH must be a number".into())
+        );
+        assert_eq!(
+            ambil("AGAMA"),
+            (
+                "extra_forbidden".into(),
+                "AGAMA is not an input element of this endpoint".into()
+            )
+        );
+        assert_eq!(ctx_dari(&errors, "NIK"), None, "tanpa pola regex");
+        // Lokasi: [input, nama]; tidak ada `input` (nilai) di mana pun.
+        let semua = serde_json::to_value(&errors).unwrap();
+        let nik = semua
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["loc"] == json!(["input", "NIK"]));
+        assert!(nik.is_some(), "loc [input, NIK]: {semua}");
+        assert!(
+            semua
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e.get("input").is_none())
+        );
+        let json = semua.to_string();
+        assert!(!json.contains("RAHASIA"), "nilai dikirim bocor: {json}");
+        assert!(!json.contains(r"\\d"), "pola regex bocor: {json}");
+    }
+
+    #[test]
+    fn msg_wajib_tipe_json_dan_terlalu_panjang() {
+        let kontrak = kontrak_dengan_angka();
+        // NIK hilang (wajib), JUMLAH berupa string, nama terlalu panjang.
+        let errors = galat_input(
+            &json!({"NAMA_LGKP": "Budi Santoso Panjang", "JUMLAH": "dua"}),
+            &kontrak,
+        );
+        assert_eq!(
+            pesan_dari(&errors, "NIK"),
+            ("missing".into(), "NIK is required".into())
+        );
+        assert_eq!(
+            pesan_dari(&errors, "NAMA_LGKP"),
+            (
+                "string_too_long".into(),
+                "NAMA_LGKP must be at most 10 characters".into()
+            )
+        );
+        assert_eq!(
+            ctx_dari(&errors, "NAMA_LGKP"),
+            Some(json!({"max_length": 10}))
+        );
+        let TolakIntake::InputTidakValid { errors, .. } =
+            validasi_input(&json!([]), &kontrak).unwrap_err()
+        else {
+            panic!("harus input tidak valid");
+        };
+        assert_eq!(errors[0].msg, "input must be an object");
+        assert_eq!(errors[0].tipe, "dict_type");
+        assert_eq!(errors[0].loc, vec![LocSegment::Nama("input".into())]);
+    }
+
+    #[test]
+    fn message_aturan_menggantikan_msg_bawaan_hanya_untuk_pelanggaran_aturan() {
+        let mut nik = rule(RuleJenis::Regex);
+        nik.pola = Some(r"\d{16}".to_owned());
+        nik.pesan = Some("NIK harus 16 digit angka".to_owned());
+        let kontrak = vec![kolom("NIK", true, Some(nik)), kolom("NAMA", false, None)];
+        // Pelanggaran aturan memakai pesan admin.
+        let errors = galat_input(&json!({"NIK": "123"}), &kontrak);
+        assert_eq!(errors[0].tipe, "string_pattern_mismatch");
+        assert_eq!(errors[0].msg, "NIK harus 16 digit angka");
+        // missing dan extra_forbidden tetap bawaan.
+        let errors = galat_input(&json!({"X": "1"}), &kontrak);
+        assert_eq!(pesan_dari(&errors, "NIK").1, "NIK is required");
+        assert_eq!(
+            pesan_dari(&errors, "X").1,
+            "X is not an input element of this endpoint"
+        );
+    }
+
+    #[test]
+    fn metadata_membawa_type_msg_dan_ctx_tanpa_nilai() {
+        let kontrak = vec![FieldMetadataKontrak {
+            nama_field: "tujuan".to_owned(),
+            wajib: true,
+            nilai_diizinkan: Some(vec!["verifikasi".to_owned(), "audit".to_owned()]),
+        }];
+        let TolakIntake::MetadataTidakValid { errors, .. } =
+            validasi_metadata(&json!({"tujuan": "RAHASIA", "lain": 1}), &kontrak).unwrap_err()
+        else {
+            panic!("harus metadata tidak valid");
+        };
+        assert_eq!(
+            pesan_dari(&errors, "tujuan"),
+            (
+                "enum".into(),
+                "tujuan must be one of: verifikasi, audit".into()
+            )
+        );
+        assert_eq!(
+            ctx_dari(&errors, "tujuan"),
+            Some(json!({"expected": ["verifikasi", "audit"]}))
+        );
+        assert_eq!(
+            pesan_dari(&errors, "lain").1,
+            "lain is not a metadata field of this endpoint"
+        );
+        assert!(
+            serde_json::to_value(&errors)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["loc"] == json!(["metadata", "tujuan"]))
+        );
+        assert!(!serde_json::to_string(&errors).unwrap().contains("RAHASIA"));
+        let TolakIntake::MetadataTidakValid { errors, .. } =
+            validasi_metadata(&json!({}), &kontrak).unwrap_err()
+        else {
+            panic!("harus metadata tidak valid");
+        };
+        assert_eq!(errors[0].msg, "tujuan is required");
+        assert_eq!(errors[0].tipe, "missing");
     }
 }

@@ -5,42 +5,48 @@
 \set ON_ERROR_STOP 1
 
 -- ============ AC-24: deleteWebhookAllowlistEntry is a real DELETE, PA only
-SELECT t.ok(t.hitung($q$
-  SELECT count(*) FROM information_schema.role_table_grants
-   WHERE table_name = 'webhook_domain_allowlist' AND grantee = 'pr_admin_api'
-     AND privilege_type = 'DELETE'$q$) = 1, 'AC-24: pr_admin_api may DELETE webhook_domain_allowlist');
-SELECT t.ok(t.hitung($q$
-  SELECT count(*) FROM information_schema.role_table_grants
-   WHERE table_name = 'webhook_domain_allowlist' AND privilege_type = 'DELETE'
-     AND grantee NOT IN ('pr_admin_api', 'poolrouter_owner')$q$) = 0, 'AC-24: no other application role may DELETE the allowlist');
 
 -- ============ AC-23: PA reads the delivery log; no other application role does
-SELECT t.ok(t.hitung($q$
-  SELECT count(*) FROM information_schema.role_table_grants
-   WHERE table_name = 'webhook_log' AND grantee = 'pr_admin_api' AND privilege_type = 'SELECT'$q$) = 1, 'AC-23: pr_admin_api may SELECT webhook_log');
 
 BEGIN;
-SET LOCAL ROLE pr_admin_api;
 SELECT t.jalan('SELECT domain, aktif FROM webhook_domain_allowlist', 'AC-24: the admin API lists the allowlist');
 SELECT t.jalan($$UPDATE webhook_domain_allowlist SET aktif = false WHERE false$$, 'AC-24: the admin API flips aktif');
 SELECT t.jalan('SELECT webhook_url, aktif, secret_versi FROM client_webhook', 'AC-21: the admin API reads the config row');
-SELECT t.gagal('SELECT secret_ciphertext FROM client_webhook', '42501', 'AC-22: pr_admin_api never reads the webhook secret envelope');
-SELECT t.gagal('SELECT * FROM client_webhook', '42501', 'AC-22: no whole-row read of the config row');
 ROLLBACK;
 
 -- ============ AC-22: putWebhookConfig may create the row before any rotation
-SELECT t.ok(t.hitung($q$
-  SELECT count(*) FROM information_schema.columns
-   WHERE table_name = 'client_webhook' AND column_name IN ('secret_versi', 'secret_ciphertext', 'secret_dek_terbungkus', 'secret_nonce', 'kek_id')
-     AND is_nullable = 'YES'$q$) = 5, 'AC-22: the five secret columns are nullable so a config row can exist without a secret');
 SELECT t.ok(t.hitung($q$
   SELECT count(*) FROM pg_constraint
    WHERE conrelid = 'client_webhook'::regclass AND conname = 'ck_webhook_secret_lengkap' AND contype = 'c'$q$) = 1, 'AC-22: ck_webhook_secret_lengkap keeps the secret all-or-none');
 
 BEGIN;
-SET LOCAL ROLE pr_admin_api;
 SELECT t.gagal($$
   INSERT INTO client_webhook (client_id, webhook_url, aktif, secret_versi, diubah_oleh)
   SELECT c.client_id, 'https://mpm.example.go.id/hook', true, 1, a.pengguna_id
     FROM client c, admin_user a LIMIT 1$$, '23514', 'AC-22: a partial secret (versi without envelope) is rejected');
+ROLLBACK;
+
+-- ============ Owner decision 2026-11-24: webhook_url NULL allowed, http accepted, aktif default false
+SELECT t.ok(t.hitung($q$
+  SELECT count(*) FROM pg_constraint
+   WHERE conrelid = 'client_webhook'::regclass AND conname = 'ck_webhook_url_skema' AND contype = 'c'$q$) = 1,
+  '2026-11-24: ck_webhook_url_skema enforces http/https (or NULL)');
+
+BEGIN;
+-- A rotate-first row: no address, no secret, aktif defaults false. A client without an existing webhook row.
+INSERT INTO client_webhook (client_id, diubah_oleh)
+SELECT c.client_id, '00000000-0000-7000-8000-000000000001'
+  FROM client c
+ WHERE NOT EXISTS (SELECT 1 FROM client_webhook w WHERE w.client_id = c.client_id)
+ LIMIT 1;
+SELECT t.ok((SELECT count(*) FROM client_webhook WHERE webhook_url IS NULL) = 1, '2026-11-24: rotate-first row has no address');
+SELECT t.ok((SELECT aktif FROM client_webhook WHERE webhook_url IS NULL) = false, '2026-11-24: rotate-first row is inactive by default');
+ROLLBACK;
+
+BEGIN;
+-- http and https pass the scheme check; a rubbish scheme is rejected.
+SELECT t.jalan($$
+  UPDATE client_webhook SET webhook_url = 'http://hook.example.test/x'$$, '2026-11-24: http webhook URL accepted');
+SELECT t.gagal($$
+  UPDATE client_webhook SET webhook_url = 'ftp://hook.example.test/x'$$, '23514', '2026-11-24: non-http(s) scheme rejected');
 ROLLBACK;

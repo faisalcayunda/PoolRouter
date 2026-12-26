@@ -97,3 +97,55 @@ async fn galat_tls_tidak_membawa_url() {
     };
     assert!(!pesan.contains("0012345678901234"), "{pesan}");
 }
+
+fn permintaan_trust(url: String, trust: TlsTrust) -> PermintaanKabel {
+    PermintaanKabel {
+        trust,
+        ..permintaan(url)
+    }
+}
+
+/// Amandemen D5 (2026-11-20): `tanpa_verifikasi` menerima sertifikat yang oleh
+/// `system` ditolak (`sertifikat_tidak_sah_menjadi_tls_tanpa_retry`), lewat
+/// klien per-trust yang sama dengan jalur produksi.
+#[tokio::test]
+async fn tanpa_verifikasi_menerima_sertifikat_self_signed() {
+    let port = server_tls_sintetis().await;
+    let pemanggil = PemanggilReqwest::baru().unwrap();
+    let trust = TlsTrust::TanpaVerifikasi;
+    pemanggil.siapkan_trust(&trust).unwrap();
+    let res = pemanggil
+        .panggil(&permintaan_trust(
+            format!("https://127.0.0.1:{port}/uji"),
+            trust,
+        ))
+        .await
+        .expect("tanpa_verifikasi harus menerima sertifikat self-signed");
+    assert_eq!(res.status, 200);
+}
+
+/// `http://` dengan `system`: klien bersama tidak memaksa https, jadi base URL
+/// http dipanggil apa adanya.
+#[tokio::test]
+async fn http_polos_dengan_system_berjalan() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = tcp.read(&mut buf).await;
+                let _ = tcp
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+                let _ = tcp.shutdown().await;
+            });
+        }
+    });
+    let pemanggil = PemanggilReqwest::baru().unwrap();
+    let res = pemanggil
+        .panggil(&permintaan(format!("http://127.0.0.1:{port}/uji")))
+        .await
+        .expect("http polos harus berjalan");
+    assert_eq!(res.status, 200);
+}

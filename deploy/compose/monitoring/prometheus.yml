@@ -1,0 +1,32 @@
+# Prometheus untuk profil Compose `monitoring` (ADR-0006 bagian 7, BE-2). Opt-in:
+#   COMPOSE_PROFILES=bundled-infra,monitoring make compose-up ENV=dev
+# Hanya untuk dev dan uji. Prometheus produksi adalah pekerjaan Platform dan SRE; berkas ini
+# bisa dipakai sebagai acuan target scrape, bukan sebagai deployment produksi.
+#
+# Tiga proses mengekspor /metrics di port probe `POOLROUTER_ADMIN_ADDR` (9090 di dalam jaringan
+# Compose; tidak dipublikasikan ke host). Hanya controller leader mengisi gauge job
+# (`poolrouter_dlq_pesan`, `poolrouter_antrean_*`, `poolrouter_ambang_alert`, ...). Controller yang
+# kehilangan lock menimpa gauge itu dengan NaN dan melapor `poolrouter_controller_leader` 0, tetapi
+# prosesnya tetap mengekspor seri tersebut sampai restart (docs/runbook/dlq.md, bagian Metrik). Karena
+# itu aturan dan dasbor membaca gauge job hanya dari instance yang melapor leader 1 (lihat aturan.yml),
+# dan itu mengandalkan `instance` yang berbeda per replika controller: satu target statis di bawah
+# cukup untuk satu controller; untuk lebih dari satu, tulis satu target per replika (atau pakai service
+# discovery).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/aturan.yml
+
+scrape_configs:
+  - job_name: poolrouter-webserver
+    static_configs:
+      - targets: ["backend-webserver:9090"]
+  - job_name: poolrouter-worker
+    static_configs:
+      - targets: ["backend-worker:9090"]
+  - job_name: poolrouter-controller
+    static_configs:
+      - targets: ["backend-controller:9090"]

@@ -67,6 +67,13 @@ services:
       resources:
         limits: {cpus: "0.5", memory: 256m}
 
+  docs:
+    restart: unless-stopped
+    logging: *logging
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 128m}
+
   mock-dukcapil:
     image: ${POOLROUTER_MOCK_DUKCAPIL_IMAGE:?isi POOLROUTER_MOCK_DUKCAPIL_IMAGE di file env}
     profiles: ["mock"]

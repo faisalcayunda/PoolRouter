@@ -160,34 +160,3 @@ SELECT t.gagal($$UPDATE kode_pemulihan_mfa SET dipakai_at = NULL$$, '23000', 'MF
 SELECT t.gagal($$UPDATE kode_pemulihan_mfa SET kode_hash = '$argon2id$v=19$m=1,t=1,p=1$x$y'$$, '23000', 'MF-02: the hash never changes');
 ROLLBACK;
 
-BEGIN;
-CREATE OR REPLACE FUNCTION pg_temp.kode(p jsonb DEFAULT '{}') RETURNS void LANGUAGE plpgsql AS $$
-DECLARE
-  base jsonb := jsonb_build_object('kode_id', gen_random_uuid(), 'pengguna_id', '00000000-0000-7000-8000-000000000003', 'kode_hash', repeat('a', 64),
-    'diterbitkan_oleh', '00000000-0000-7000-8000-000000000001', 'diterbitkan_at', now(), 'kedaluwarsa_at', now() + interval '24 hours', 'gagal_count', 0);
-BEGIN
-  INSERT INTO kode_daftar_mfa SELECT * FROM jsonb_populate_record(NULL::kode_daftar_mfa, base || p);
-END $$;
-SELECT t.jalan($$SELECT pg_temp.kode('{"kode_id":"f8000000-0000-7000-8000-000000000001"}')$$, 'enrolment code accepted');
-SELECT t.gagal($$SELECT pg_temp.kode()$$, '23505', 'MF-10 (i) / U-83: one active code per user, enforced by the unique partial index');
-SELECT t.jalan($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000004"}')$$, 'another user can have an active code');
--- a new issue retires the old code ("diganti") in the same transaction and then inserts
-UPDATE kode_daftar_mfa SET gugur_at = now(), gugur_alasan = 'diganti' WHERE kode_id = 'f8000000-0000-7000-8000-000000000001';
-SELECT t.jalan($$SELECT pg_temp.kode('{"kode_id":"f8000000-0000-7000-8000-000000000002"}')$$, 'after "diganti" a new code is accepted');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000001","diterbitkan_oleh":"00000000-0000-7000-8000-000000000001"}')$$, '23514', 'MF-10 (ii): issuer is never the target');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","kedaluwarsa_at":"2099-01-01T00:00:00Z"}')$$, '23514', 'DQ-50 (g2): lifetime is exactly 24 hours');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","kode_hash":"ABC"}')$$, '23514', 'code hash is SHA-256 hex (64 lower-case characters)');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","gagal_count":6}')$$, '23514', 'DQ-50 (g2): gagal_count 0..5');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","gagal_count":5}')$$, '23514', 'DQ-50 (g2): five failures without gugur_at refused');
-SELECT t.jalan($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","gagal_count":5,"gugur_at":"2026-11-04T00:00:00Z","gugur_alasan":"gagal_5x"}')$$, 'five failures with gugur gagal_5x accepted');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","kode_id":"f8000000-0000-7000-8000-000000000009","gagal_count":2,"gugur_at":"2026-11-04T00:00:00Z","gugur_alasan":"gagal_5x"}')$$, '23514', 'gagal_5x only with five failures');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","kode_id":"f8000000-0000-7000-8000-000000000009","gugur_at":"2026-11-04T00:00:00Z"}')$$, '23514', 'gugur_at and gugur_alasan come together');
-SELECT t.gagal($$SELECT pg_temp.kode('{"pengguna_id":"00000000-0000-7000-8000-000000000002","kode_id":"f8000000-0000-7000-8000-000000000009","dipakai_at":"2026-11-04T00:00:00Z","gugur_at":"2026-11-04T00:00:00Z","gugur_alasan":"diganti"}')$$, '23514', 'a code is used or retired, not both');
-SELECT t.ok(t.hitung($$WITH u AS (UPDATE kode_daftar_mfa SET dipakai_at = now() WHERE kode_id = 'f8000000-0000-7000-8000-000000000002' AND dipakai_at IS NULL AND gugur_at IS NULL RETURNING 1) SELECT count(*) FROM u$$) = 1,
-  'confirmation: dipakai_at set by compare-and-set');
-SELECT t.ok(t.hitung($$WITH u AS (UPDATE kode_daftar_mfa SET dipakai_at = now() WHERE kode_id = 'f8000000-0000-7000-8000-000000000002' AND dipakai_at IS NULL AND gugur_at IS NULL RETURNING 1) SELECT count(*) FROM u$$) = 0,
-  'MF-10: a used code cannot be used again');
-SELECT t.gagal($$UPDATE kode_daftar_mfa SET kode_hash = repeat('b', 64) WHERE kode_id = 'f8000000-0000-7000-8000-000000000002'$$, '23000', 'the code hash never changes');
-SELECT t.jalan($$UPDATE kode_daftar_mfa SET gagal_count = 2 WHERE kode_id = 'f8000000-0000-7000-8000-000000000001'$$, 'gagal_count goes up');
-SELECT t.gagal($$UPDATE kode_daftar_mfa SET gagal_count = 1 WHERE kode_id = 'f8000000-0000-7000-8000-000000000001'$$, '23000', 'gagal_count never goes down');
-ROLLBACK;

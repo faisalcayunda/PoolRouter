@@ -5,8 +5,9 @@ import { createI18n } from '../i18n/i18n';
 import type { i18n } from 'i18next';
 import { AppI18nProvider } from '../i18n/provider';
 import { AppShell } from './AppShell';
-import { activeHref, crumbsFor, navGroupsFor } from './nav';
+import { activeHref, crumbsFor, navGroupsFor, ruteAwal } from './nav';
 import { useCrumbName } from '../features/common/CrumbName';
+import type { ApiClient } from '../api/client';
 import type { AdminRole } from '../features/common/RoleContext';
 
 /** Drive the `large` (>= 1200 px) media query without a real viewport. */
@@ -36,6 +37,7 @@ function renderShell(
   role: AdminRole | null = null,
   user?: { username: string; peran: string },
   onKeluar?: () => void,
+  client?: ApiClient,
 ) {
   return render(
     <AppI18nProvider i18n={instance}>
@@ -44,6 +46,7 @@ function renderShell(
         role={role}
         {...(user ? { user } : {})}
         {...(onKeluar ? { onKeluar } : {})}
+        {...(client ? { client } : {})}
       >
         <p>ISI Halaman</p>
       </AppShell>
@@ -171,12 +174,73 @@ describe('AppShell — menu per role', () => {
     expect(screen.getByRole('link', { name: 'Audit akses' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Provider' })).not.toBeInTheDocument();
     expect(screen.queryByText('Konfigurasi')).not.toBeInTheDocument();
+    for (const name of ['Dashboard', 'Ambang alert']) {
+      expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
+    }
+  });
+
+  it('shows Pengguna dan peran only to platform_admin, with its own breadcrumb', () => {
+    const { unmount } = renderShell('/', 'platform_admin');
+    expect(screen.getByRole('link', { name: 'Pengguna dan peran' })).toHaveAttribute(
+      'href',
+      '/pengguna',
+    );
+    unmount();
+    for (const role of ['operator', 'auditor', 'client_owner'] as const) {
+      const view = renderShell('/', role);
+      expect(screen.queryByRole('link', { name: 'Pengguna dan peran' })).not.toBeInTheDocument();
+      view.unmount();
+    }
+    expect(activeHref('/pengguna/abc')).toBe('/pengguna');
+    expect(crumbsFor('/pengguna')).toEqual([
+      { labelKey: 'nav.group.compliance' },
+      { labelKey: 'nav.drawer.pengguna' },
+    ]);
+    expect(crumbsFor('/pengguna/abc')).toEqual([
+      { labelKey: 'nav.group.compliance' },
+      { labelKey: 'nav.drawer.pengguna', href: '/pengguna' },
+      { text: 'abc' },
+    ]);
+  });
+
+  it('keeps the first route of every role: the monitoring items sit after Kuota', () => {
+    expect(ruteAwal('platform_admin')).toBe('/kuota');
+    expect(ruteAwal('operator')).toBe('/');
+    expect(ruteAwal('auditor')).toBe('/');
+    expect(ruteAwal('client_owner')).toBe('/client');
+  });
+
+  it('marks the monitoring routes active and gives them a Pemantauan breadcrumb', () => {
+    expect(activeHref('/dashboard')).toBe('/dashboard');
+    expect(activeHref('/alert')).toBe('/alert');
+    expect(crumbsFor('/dashboard')).toEqual([
+      { labelKey: 'nav.group.monitoring' },
+      { labelKey: 'nav.drawer.dashboard' },
+    ]);
+    expect(crumbsFor('/alert').at(-1)).toEqual({ labelKey: 'nav.drawer.alert' });
+  });
+
+  it('gives /keamanan its own Akun breadcrumb instead of not-found, and no active nav item', () => {
+    expect(crumbsFor('/keamanan')).toEqual([
+      { labelKey: 'nav.group.account' },
+      { labelKey: 'nav.breadcrumb.security' },
+    ]);
+    expect(crumbsFor('/keamanan/')).toEqual(crumbsFor('/keamanan'));
+    expect(activeHref('/keamanan')).toBeUndefined();
   });
 
   it('operator has no configuration, client, NIK search or access audit', () => {
     renderShell('/', 'operator');
     expect(screen.getByRole('link', { name: 'Kuota' })).toBeInTheDocument();
-    for (const name of ['Secret', 'Upstream pool', 'Client dan kredensial', 'Audit akses']) {
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute('href', '/dashboard');
+    expect(screen.getByRole('link', { name: 'Ambang alert' })).toHaveAttribute('href', '/alert');
+    for (const name of [
+      'Secret',
+      'Upstream pool',
+      'Allowlist webhook',
+      'Client dan kredensial',
+      'Audit akses',
+    ]) {
       expect(screen.queryByRole('link', { name })).not.toBeInTheDocument();
     }
     expect(screen.queryByRole('link', { name: 'Pencarian log per NIK' })).not.toBeInTheDocument();
@@ -186,14 +250,18 @@ describe('AppShell — menu per role', () => {
     const shape = (role: AdminRole) =>
       navGroupsFor(role).map((g) => [g.id, g.items.map((i) => i.href)]);
     expect(shape('platform_admin')).toEqual([
-      ['monitoring', ['/kuota']],
-      ['config', ['/provider', '/endpoint', '/secret', '/upstream', '/downstream']],
+      ['monitoring', ['/kuota', '/dashboard', '/alert']],
+      [
+        'config',
+        ['/provider', '/endpoint', '/secret', '/upstream', '/downstream', '/webhook-allowlist'],
+      ],
       ['client', ['/client']],
+      ['compliance', ['/pengguna']],
     ]);
-    expect(shape('operator')).toEqual([['monitoring', ['/', '/kuota']]]);
+    expect(shape('operator')).toEqual([['monitoring', ['/', '/kuota', '/dashboard', '/alert']]]);
     expect(shape('auditor')).toEqual([
       ['monitoring', ['/']],
-      ['compliance', ['/audit', '/nik']],
+      ['compliance', ['/audit', '/nik', '/arsip']],
     ]);
     // client_owner has no frame: only what its screens allow.
     expect(shape('client_owner')).toEqual([['client', ['/client']]]);
@@ -206,17 +274,24 @@ describe('AppShell — menu per role', () => {
     const order = [
       'Pemantauan',
       'Kuota',
+      'Dashboard',
+      'Ambang alert',
       'Konfigurasi',
       'Provider',
       'Secret',
       'Upstream pool',
       'Downstream pool',
+      'Allowlist webhook',
       'Client',
       'Client dan kredensial',
     ];
     const at = order.map((label) => text.indexOf(label));
     expect(at.every((i) => i >= 0)).toBe(true);
     expect([...at].sort((x, y) => x - y)).toEqual(at);
+    expect(within(drawer).getByRole('link', { name: 'Allowlist webhook' })).toHaveAttribute(
+      'href',
+      '/webhook-allowlist',
+    );
     expect(within(drawer).queryByRole('link', { name: 'Log transaksi' })).not.toBeInTheDocument();
     // ARC-370: Pengaturan dan grup Akun tidak lagi di sidebar.
     expect(within(drawer).queryByText('Akun')).not.toBeInTheDocument();
@@ -230,19 +305,19 @@ describe('AppShell — menu per role', () => {
     );
   });
 
-  it('marks the active item with primary-container on a 44 px item (spec §4, Sidebar 2:22461)', () => {
+  it('marks the active item with accent-container and navy text on a 44 px item (DESIGN.md, Navigation)', () => {
     renderShell('/audit', 'auditor');
     const active = screen.getByRole('link', { name: 'Audit akses' });
-    expect(active.classList.contains('bg-primary-container')).toBe(true);
-    expect(active.classList.contains('text-on-primary-container')).toBe(true);
+    expect(active.classList.contains('bg-accent-container')).toBe(true);
+    expect(active.classList.contains('text-brand-navy')).toBe(true);
     expect(active.classList.contains('h-11')).toBe(true);
     const other = screen.getByRole('link', { name: 'Log transaksi' });
-    expect(other.classList.contains('bg-primary-container')).toBe(false);
+    expect(other.classList.contains('bg-accent-container')).toBe(false);
     expect(other.classList.contains('h-11')).toBe(true);
     expect(other.classList.contains('text-on-surface-variant')).toBe(true);
     // Tailwind 4: outline-none mematikan style, jadi ring fokus butuh outline-solid.
     expect(active.className).toContain('focus-visible:outline-solid');
-    expect(active.className).toContain('focus-visible:outline-3');
+    expect(active.className).toContain('focus-visible:outline-2');
     expect(other.querySelector('svg')).not.toBeNull();
   });
 
@@ -281,11 +356,35 @@ describe('AppShell — menu per role', () => {
     expect(within(trigger).getByText('Operator')).toBeInTheDocument();
     // Kartu profil tanpa border: pemicu dikenali dari isinya dan cincin fokusnya, bukan dari batas abu.
     expect(trigger.className).not.toMatch(/(^|\s)border/);
-    expect(trigger.className).toContain('focus-visible:outline-3');
+    expect(trigger.className).toContain('focus-visible:outline-2');
     await userEvent.click(trigger);
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Keluar' }));
     expect(onKeluar).toHaveBeenCalledTimes(1);
   });
+
+  it.each<AdminRole>(['platform_admin', 'operator', 'auditor', 'client_owner'])(
+    'offers Keamanan akun to %s, as a link to /keamanan before the separator',
+    async (role) => {
+      renderShell('/', role, { username: 'adm.contoh', peran: role });
+      await userEvent.click(
+        within(screen.getByRole('complementary', { name: 'Navigasi utama' })).getByRole('button', {
+          name: /^Menu akun adm\.contoh/,
+        }),
+      );
+      const menu = await screen.findByRole('menu');
+      const item = within(menu).getByRole('menuitem', { name: 'Keamanan akun' });
+      expect(item).toHaveAttribute('href', '/keamanan');
+      const separator = within(menu).getByRole('separator');
+      // Keamanan akun comes before the separator, Keluar after it.
+      expect(
+        item.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        separator.compareDocumentPosition(within(menu).getByRole('menuitem', { name: 'Keluar' })) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    },
+  );
 
   it('reaches the sign-out item with the keyboard', async () => {
     const onKeluar = vi.fn();
@@ -295,13 +394,13 @@ describe('AppShell — menu per role', () => {
       .focus();
     await userEvent.keyboard('{Enter}');
     await screen.findByRole('menuitem', { name: 'Keluar' });
-    // ARC-370: Pengaturan sekarang item pertama, jadi Keluar butuh satu ArrowDown lagi.
-    await userEvent.keyboard('{ArrowDown}');
+    // Fokus awal di pilihan bahasa pertama; bahasa kedua, Keamanan akun, lalu Keluar.
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}');
     await userEvent.keyboard('{Enter}');
     expect(onKeluar).toHaveBeenCalledTimes(1);
   });
 
-  it('puts Pengaturan at the top of the account menu, with a separator before Keluar (ARC-370)', async () => {
+  it('has no Pengaturan link (no /settings route exists): language choice, Keamanan akun, then Keluar', async () => {
     renderShell('/', 'operator', { username: 'adm.contoh', peran: 'operator' });
     const drawer = screen.getByRole('complementary', { name: 'Navigasi utama' });
     await userEvent.click(
@@ -309,49 +408,89 @@ describe('AppShell — menu per role', () => {
     );
     const menu = await screen.findByRole('menu');
     const items = within(menu).getAllByRole('menuitem');
-    expect(items.map((i) => i.textContent)).toEqual(['Pengaturan', 'Keluar']);
-    expect(within(menu).getByRole('menuitem', { name: 'Pengaturan' })).toHaveAttribute(
-      'href',
-      '/settings',
-    );
+    expect(items.map((i) => i.textContent)).toEqual(['Keamanan akun', 'Keluar']);
+    expect(within(menu).queryByRole('menuitem', { name: 'Pengaturan' })).not.toBeInTheDocument();
+    // Pilihan bahasa duduk di antaranya sebagai radio, bukan item biasa.
+    expect(
+      within(menu)
+        .getAllByRole('menuitemradio')
+        .map((i) => i.textContent),
+    ).toEqual(['Bahasa Indonesia', 'English']);
   });
 
-  it('exposes the same account menu (with Pengaturan) from the avatar trigger in the top bar', async () => {
+  it('offers a language choice that switches the UI at once and saves the preference', async () => {
+    const updatePreferensi = vi.fn().mockResolvedValue({ bahasa_ui: 'en' });
+    renderShell('/', 'operator', { username: 'adm.contoh', peran: 'operator' }, undefined, {
+      updatePreferensi,
+    } as unknown as ApiClient);
+    const drawer = screen.getByRole('complementary', { name: 'Navigasi utama' });
+    await userEvent.click(
+      within(drawer).getByRole('button', { name: 'Menu akun adm.contoh Operator' }),
+    );
+    const menu = await screen.findByRole('menu');
+    const id = within(menu).getByRole('menuitemradio', { name: 'Bahasa Indonesia' });
+    expect(id).toHaveAttribute('aria-checked', 'true');
+    expect(within(menu).getByRole('menuitemradio', { name: 'English' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    await userEvent.click(within(menu).getByRole('menuitemradio', { name: 'English' }));
+
+    await waitFor(() => expect(instance.language).toBe('en'));
+    expect(updatePreferensi).toHaveBeenCalledWith({ bahasa_ui: 'en' });
+    expect(
+      within(screen.getByRole('complementary', { name: 'Main navigation' })).getByRole('button', {
+        name: /Account menu for adm.contoh/,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the switch but tells the user when the preference could not be saved', async () => {
+    const updatePreferensi = vi.fn().mockRejectedValue(new Error('network'));
+    renderShell('/', 'operator', { username: 'adm.contoh', peran: 'operator' }, undefined, {
+      updatePreferensi,
+    } as unknown as ApiClient);
+    await userEvent.click(
+      within(screen.getByRole('complementary', { name: 'Navigasi utama' })).getByRole('button', {
+        name: 'Menu akun adm.contoh Operator',
+      }),
+    );
+    await userEvent.click(
+      within(await screen.findByRole('menu')).getByRole('menuitemradio', { name: 'English' }),
+    );
+    await waitFor(() => expect(updatePreferensi).toHaveBeenCalled());
+    await waitFor(() => expect(instance.language).toBe('en'));
+  });
+
+  it('exposes the same account menu from the avatar trigger in the top bar', async () => {
     renderShell('/', 'operator', { username: 'adm.contoh', peran: 'operator' });
     const banner = screen.getByRole('banner');
     await userEvent.click(within(banner).getByRole('button', { name: /Menu akun/ }));
     const menu = await screen.findByRole('menu');
-    expect(within(menu).getByRole('menuitem', { name: 'Pengaturan' })).toHaveAttribute(
-      'href',
-      '/settings',
-    );
     expect(within(menu).getByRole('menuitem', { name: 'Keluar' })).toBeInTheDocument();
   });
 
-  it('still offers Pengaturan from the profile circle when the sidebar is collapsed', async () => {
+  it('still offers the account menu from the profile circle when the sidebar is collapsed', async () => {
     renderShell('/', 'operator', { username: 'adm.contoh', peran: 'operator' });
     const drawer = screen.getByRole('complementary', { name: 'Navigasi utama' });
     await userEvent.click(within(drawer).getByRole('button', { name: 'Ciutkan sidebar' }));
     const trigger = within(drawer).getByRole('button', { name: 'Menu akun adm.contoh' });
     await userEvent.click(trigger);
     const menu = await screen.findByRole('menu');
-    expect(within(menu).getByRole('menuitem', { name: 'Pengaturan' })).toHaveAttribute(
-      'href',
-      '/settings',
-    );
+    expect(within(menu).getByRole('menuitem', { name: 'Keluar' })).toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: 'Pengaturan' })).not.toBeInTheDocument();
   });
 
-  it('still offers Pengaturan from the profile block in the modal drawer', async () => {
+  it('still offers the account menu from the profile block in the modal drawer', async () => {
     setLarge(false);
     renderShell('/', 'operator', { username: 'adm.contoh', peran: 'operator' });
     await userEvent.click(screen.getByRole('button', { name: 'Buka menu navigasi' }));
     const dialog = await screen.findByRole('dialog', { name: 'Navigasi utama' });
     await userEvent.click(within(dialog).getByRole('button', { name: /Menu akun/ }));
     const menu = await screen.findByRole('menu');
-    expect(within(menu).getByRole('menuitem', { name: 'Pengaturan' })).toHaveAttribute(
-      'href',
-      '/settings',
-    );
+    expect(within(menu).getByRole('menuitem', { name: 'Keluar' })).toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: 'Pengaturan' })).not.toBeInTheDocument();
     setLarge(true);
   });
 

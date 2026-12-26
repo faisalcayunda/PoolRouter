@@ -1,4 +1,4 @@
-//! CRUD endpoint berversi dengan kontrak metadata, plus `setClientEndpoints`
+//! CRUD endpoint berversi dengan kontrak metadata, plus `getClientEndpoints`/`setClientEndpoints`
 //! (ARC-54; AC-25..AC-27).
 //!
 //! Bentuknya sama dengan provider (V-03): `endpoint_config_versi` tidak pernah
@@ -30,7 +30,7 @@ use poolrouter_core::template::rujukan_namespace;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::gerbang::{masuk, periksa_guard_mfa};
+use super::gerbang::masuk;
 use super::pool::{catat, galat_db, galat_field, galat_tulis, periksa_alasan, snapshot, urai_body};
 use super::sesi::{AdminState, Galat};
 use crate::api::admin::{Client, ClientEndpoints, Endpoint, EndpointConfig, MetadataFieldDef};
@@ -47,7 +47,8 @@ const ENDPOINT_WAJIB: [&str; 6] = [
     "metadata_fields",
     "config_schema_version",
 ];
-const ENDPOINT_OPSIONAL: [&str; 1] = ["alasan"];
+const ENDPOINT_OPSIONAL: [&str; 2] = ["alasan", "nama"];
+const NAMA_ENDPOINT_MAX: usize = 80;
 
 /// Field metadata wajib endpoint provider berdata balikan (M-R1).
 const FIELD_STATUS_PENERIMA: &str = "status_penerima_manfaat";
@@ -63,7 +64,7 @@ const NAMA_FIELD_MAX: usize = 64;
 macro_rules! select_endpoint {
     ($ekor:literal) => {
         concat!(
-            "SELECT e.downstream_endpoint_id, e.provider_id, e.downstream_pool_id, e.aktif, \
+            "SELECT e.downstream_endpoint_id, e.nama, e.provider_id, e.downstream_pool_id, e.aktif, \
              v.versi, coalesce(v.log_mode, pv.log_mode) AS log_mode, v.dokumen \
              FROM downstream_endpoint e \
              LEFT JOIN endpoint_config_versi v \
@@ -79,6 +80,7 @@ macro_rules! select_endpoint {
 #[derive(sqlx::FromRow)]
 struct BarisEndpoint {
     downstream_endpoint_id: Uuid,
+    nama: String,
     provider_id: Uuid,
     downstream_pool_id: Uuid,
     aktif: bool,
@@ -168,6 +170,7 @@ fn susun(baris: Vec<BarisEndpoint>, meta: &[BarisMetadata]) -> Vec<Endpoint> {
                 .unwrap_or_default();
             Some(Endpoint {
                 endpoint_id: b.downstream_endpoint_id,
+                nama: b.nama,
                 provider_id: b.provider_id,
                 downstream_pool_id: b.downstream_pool_id,
                 parameter_literal: literal,
@@ -219,8 +222,7 @@ pub(super) async fn list_endpoints(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(&s, &Method::GET, &headers, peer, &PERAN_PA, "listEndpoints").await?;
-    periksa_guard_mfa(&peminta)?;
+    masuk(&s, &Method::GET, &headers, peer, &PERAN_PA, "listEndpoints").await?;
     let mut conn = s.pool.acquire().await.map_err(|e| galat_db(&e))?;
     let baris: Vec<BarisEndpoint> = sqlx::query_as(select_endpoint!(
         " ORDER BY e.dibuat_at, e.downstream_endpoint_id"
@@ -240,8 +242,7 @@ pub(super) async fn get_endpoint(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(&s, &Method::GET, &headers, peer, &PERAN_PA, "getEndpoint").await?;
-    periksa_guard_mfa(&peminta)?;
+    masuk(&s, &Method::GET, &headers, peer, &PERAN_PA, "getEndpoint").await?;
     let mut conn = s.pool.acquire().await.map_err(|e| galat_db(&e))?;
     let entitas = baca_endpoint(&mut conn, id)
         .await?
@@ -300,6 +301,19 @@ fn periksa_endpoint(
     update: bool,
 ) -> (Vec<ValidasiErrorAdmin>, bool) {
     let mut galat = Vec::new();
+    if let Some(nama) = body.nama.as_deref() {
+        let dipangkas = nama.trim();
+        let panjang = dipangkas.chars().count();
+        if panjang == 0 || panjang > NAMA_ENDPOINT_MAX {
+            galat.push(galat_field(
+                "nama",
+                "rentang",
+                Some(NAMA_ENDPOINT_MAX as f64),
+            ));
+        } else if dipangkas.chars().any(char::is_control) {
+            galat.push(galat_field("nama", "format", None));
+        }
+    }
     if body.config_schema_version != 1 {
         galat.push(galat_field("config_schema_version", "rentang", Some(1.0)));
     }
@@ -340,10 +354,10 @@ fn periksa_endpoint(
                 .iter()
                 .filter(|n| !body.parameter_literal.contains_key(*n))
             {
-                galat.push(ValidasiErrorAdmin {
-                    nama: Some(nama.clone()),
-                    ..galat_field("parameter_literal", "literal_tidak_ada", None)
-                });
+                galat.push(
+                    galat_field("parameter_literal", "literal_tidak_ada", None)
+                        .dengan_ctx("name", serde_json::json!(nama)),
+                );
             }
             if p.log_mode == LogMode::MetadataOnly && body.log_mode == LogMode::FullPayload {
                 galat.push(galat_field("log_mode", "lebih_longgar_dari_provider", None));
@@ -355,10 +369,10 @@ fn periksa_endpoint(
                     .any(|m| m.nama_field == FIELD_STATUS_PENERIMA)
             {
                 melanggar_mr1 = true;
-                galat.push(ValidasiErrorAdmin {
-                    nama: Some(FIELD_STATUS_PENERIMA.to_owned()),
-                    ..galat_field("metadata_fields", "metadata_wajib_hilang", None)
-                });
+                galat.push(
+                    galat_field("metadata_fields", "metadata_wajib_hilang", None)
+                        .dengan_ctx("name", serde_json::json!(FIELD_STATUS_PENERIMA)),
+                );
             }
         }
     }
@@ -506,6 +520,7 @@ fn ringkas(e: &Endpoint) -> Value {
     // Nilai literal (mis. `TRESHOLD`) bukan rahasia, tetapi audit cukup memuat
     // kuncinya; definisi field metadata disimpan utuh.
     json!({
+        "nama": e.nama,
         "provider_id": e.provider_id,
         "downstream_pool_id": e.downstream_pool_id,
         "endpoint_config_version": e.endpoint_config_version,
@@ -532,7 +547,7 @@ pub(super) async fn create_endpoint(
         "createEndpoint",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     let body: EndpointConfig = urai_body(body, &ENDPOINT_WAJIB, &ENDPOINT_OPSIONAL, &[])?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
@@ -545,8 +560,13 @@ pub(super) async fn create_endpoint(
          VALUES ($1, $2, $3, $4, true, NULL)",
     )
     .bind(id)
-    // Kontrak tidak punya `nama` endpoint; kolomnya NOT NULL UNIQUE.
-    .bind(format!("endpoint-{id}"))
+    // `nama` opsional; bila tidak dikirim, bawaannya `endpoint-{id}` (kolom NOT NULL UNIQUE).
+    .bind(
+        body.nama
+            .as_deref()
+            .map(str::trim)
+            .map_or_else(|| format!("endpoint-{id}"), str::to_owned),
+    )
     .bind(body.provider_id)
     .bind(body.downstream_pool_id)
     .execute(&mut *tx)
@@ -571,7 +591,10 @@ pub(super) async fn create_endpoint(
             .unwrap_or_else(|| "createEndpoint".to_owned()),
     )
     .await?;
-    tx.commit().await.map_err(|e| galat_db(&e))?;
+    // The one-provider trigger is deferred, so it answers here, at commit.
+    tx.commit()
+        .await
+        .map_err(|e| galat_tulis(&e, "provider_id"))?;
     Ok((StatusCode::CREATED, Json(entitas)).into_response())
 }
 
@@ -592,7 +615,7 @@ pub(super) async fn update_endpoint(
         "updateEndpoint",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     let body: EndpointConfig = urai_body(body, &ENDPOINT_WAJIB, &ENDPOINT_OPSIONAL, &[])?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
@@ -620,11 +643,12 @@ pub(super) async fn update_endpoint(
 
     sqlx::query(
         "UPDATE downstream_endpoint SET provider_id = $2, downstream_pool_id = $3, \
-         diubah_at = now() WHERE downstream_endpoint_id = $1",
+         nama = coalesce($4, nama), diubah_at = now() WHERE downstream_endpoint_id = $1",
     )
     .bind(id)
     .bind(body.provider_id)
     .bind(body.downstream_pool_id)
+    .bind(body.nama.as_deref().map(str::trim))
     .execute(&mut *tx)
     .await
     .map_err(|e| galat_tulis(&e, "provider_id"))?;
@@ -645,13 +669,54 @@ pub(super) async fn update_endpoint(
         body.alasan.clone().unwrap_or_default(),
     )
     .await?;
-    tx.commit().await.map_err(|e| galat_db(&e))?;
+    tx.commit()
+        .await
+        .map_err(|e| galat_tulis(&e, "provider_id"))?;
     Ok((StatusCode::OK, Json(entitas)).into_response())
 }
 
 // ---------------------------------------------------------------------------
-// setClientEndpoints (AC-26)
+// getClientEndpoints / setClientEndpoints (AC-26)
 // ---------------------------------------------------------------------------
+
+/// `getClientEndpoints` (PA). Penugasan saat ini, terurut menurut id endpoint;
+/// bentuknya sama dengan body `setClientEndpoints`. Client tidak ada → 404;
+/// client tanpa penugasan → 200 dengan daftar kosong. Seperti `getClient`,
+/// pembacaan tidak menulis audit konfigurasi.
+pub(super) async fn get_client_endpoints(
+    State(s): State<AdminState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(client_id): Path<Uuid>,
+) -> Result<Response, Galat> {
+    masuk(
+        &s,
+        &Method::GET,
+        &headers,
+        peer,
+        &PERAN_PA,
+        "getClientEndpoints",
+    )
+    .await?;
+
+    let ada: Option<Uuid> = sqlx::query_scalar("SELECT client_id FROM client WHERE client_id = $1")
+        .bind(client_id)
+        .fetch_optional(&s.pool)
+        .await
+        .map_err(|e| galat_db(&e))?;
+    if ada.is_none() {
+        return Err(Galat::tidak_ditemukan());
+    }
+    let endpoint_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT downstream_endpoint_id FROM client_endpoint WHERE client_id = $1 \
+         ORDER BY downstream_endpoint_id",
+    )
+    .bind(client_id)
+    .fetch_all(&s.pool)
+    .await
+    .map_err(|e| galat_db(&e))?;
+    Ok((StatusCode::OK, Json(ClientEndpoints { endpoint_ids })).into_response())
+}
 
 /// `setClientEndpoints` (PA). Mengganti seluruh penugasan dalam satu transaksi;
 /// himpunan kosong mencabut semuanya (U-7). Id endpoint yang tidak ada → 422
@@ -672,7 +737,7 @@ pub(super) async fn set_client_endpoints(
         "setClientEndpoints",
     )
     .await?;
-    periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     let body: ClientEndpoints = urai_body(body, &["endpoint_ids"], &[], &[])?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
@@ -779,9 +844,10 @@ mod tests {
         }
     }
 
+    /// `(jalur, type)` of every item; the path is leaked, which is fine in a test.
     fn kode(g: &[ValidasiErrorAdmin]) -> Vec<(&str, &str)> {
         g.iter()
-            .map(|e| (e.field.as_str(), e.kode.as_str()))
+            .map(|e| (&*Box::leak(e.jalur().into_boxed_str()), e.tipe()))
             .collect()
     }
 
@@ -809,14 +875,17 @@ mod tests {
         assert_eq!(
             kode(&g),
             vec![
-                ("config_schema_version", "rentang"),
-                ("parameter_literal", "literal_tidak_ada"),
-                ("log_mode", "lebih_longgar_dari_provider"),
-                ("metadata_fields", "metadata_wajib_hilang"),
-                ("alasan", "wajib"),
+                ("config_schema_version", "out_of_range"),
+                ("parameter_literal", "literal_missing"),
+                ("log_mode", "looser_than_provider"),
+                ("metadata_fields", "required_metadata_missing"),
+                ("alasan", "missing"),
             ]
         );
-        assert_eq!(g[1].nama.as_deref(), Some("TRESHOLD"));
+        assert_eq!(
+            g[1].ctx.as_ref().and_then(|c| c["name"].as_str()),
+            Some("TRESHOLD")
+        );
     }
 
     #[test]
@@ -838,10 +907,10 @@ mod tests {
         assert_eq!(
             kode(&g),
             vec![
-                ("metadata_fields/1/nama_field", "format"),
-                ("metadata_fields/2/nilai_diizinkan", "wajib"),
-                ("metadata_fields/2/deskripsi", "wajib"),
-                ("metadata_fields/3/nama_field", "sudah_dipakai"),
+                ("metadata_fields/1/nama_field", "string_pattern_mismatch"),
+                ("metadata_fields/2/nilai_diizinkan", "missing"),
+                ("metadata_fields/2/deskripsi", "missing"),
+                ("metadata_fields/3/nama_field", "already_exists"),
             ]
         );
     }
@@ -863,7 +932,7 @@ mod tests {
             "metadata_fields": [], "config_schema_version": 1
         }));
         let (g, mr1) = periksa_endpoint(&b, None, false);
-        assert_eq!(kode(&g), vec![("provider_id", "tidak_ada")]);
+        assert_eq!(kode(&g), vec![("provider_id", "does_not_exist")]);
         assert!(!mr1);
     }
 }

@@ -4,7 +4,8 @@
       "aria": "Breadcrumb",
       "new": "New",
       "credentials": "Credentials",
-      "not_found": "Page not found"
+      "not_found": "Page not found",
+      "security": "Account security"
     },
     "group": {
       "account": "Account",
@@ -14,7 +15,6 @@
       "compliance": "Compliance"
     },
     "drawer": {
-      "settings": "Settings",
       "provider": "Providers",
       "secret": "Secrets",
       "upstream": "Upstream pools",
@@ -30,7 +30,12 @@
       "collapse_menu": "Collapse sidebar",
       "expand_menu": "Expand sidebar",
       "aria": "Main navigation",
-      "endpoint": "Endpoints"
+      "endpoint": "Endpoints",
+      "allowlist": "Webhook allowlist",
+      "dashboard": "Dashboard",
+      "alert": "Alert thresholds",
+      "pengguna": "Users and roles",
+      "arsip": "Archive restore"
     },
     "env_label": "PoC",
     "skip_link": "Skip to content"
@@ -84,7 +89,7 @@
     },
     "pagination": {
       "rows_per_page": "Rows per page",
-      "page_range": "{{dari, number}}–{{sampai, number}} of {{total, number}}",
+      "page_range": "{{dari, number}} to {{sampai, number}} of {{total, number}}",
       "prev_page": "Previous page",
       "next_page": "Next page",
       "page_number": "Page {{ke}} of {{total}}",
@@ -102,12 +107,23 @@
     "date": {
       "order_error": "The end date must be on or after the start date.",
       "only_note": "Choose a start and an end date to search."
+    },
+    "dialog_body": "Dialog content",
+    "error": {
+      "screen_crashed": {
+        "title": "This page could not be displayed",
+        "body": "The rest of the console is still usable. Reload the page, or open another section first.",
+        "reload": "Reload the page"
+      }
     }
   },
   "account": {
     "menu": {
       "menu": "Account menu for {{nama_pengguna}}",
-      "sign_out": "Sign out"
+      "sign_out": "Sign out",
+      "language": "Language",
+      "language_failed": "The language was not saved to your account. Try again.",
+      "security": "Account security"
     }
   },
   "enum": {
@@ -126,19 +142,54 @@
       "cancelled": "Cancelled"
     },
     "status_akses": {
-      "ok": "Successful",
-      "timeout": "Failed: timeout"
+      "berhasil": "Succeeded",
+      "gagal_provider": "Failed at provider",
+      "gagal_jaringan": "Failed on the network",
+      "tidak_diketahui": "Outcome unknown",
+      "ok": "Succeeded",
+      "timeout": "Failed: timeout",
+      "diizinkan": "Allowed",
+      "ditolak": "Denied",
+      "gagal": "Failed",
+      "unknown": "Unrecognised status"
     },
     "aksi_audit": {
       "cari_nik": "Search",
       "ditolak": "Denied",
       "ekspor": "Export",
-      "lihat_payload": "View payload"
+      "ekspor_log": "Export operational log",
+      "lihat_payload": "View payload",
+      "lihat_log": "View log",
+      "cari_log": "Search log",
+      "lihat_audit": "View audit",
+      "restore_arsip": "Restore archive",
+      "ubah_peran": "Change role",
+      "akses_ditolak": "Access denied",
+      "pakai_kode_pemulihan": "Use recovery code",
+      "daftar_mfa": "Register MFA",
+      "terbit_kode_daftar": "Issue registration code",
+      "minta_restore": "Request archive restore",
+      "bootstrap_mfa": "Bootstrap MFA",
+      "reset_mfa": "Reset MFA",
+      "reset_mfa_darurat": "Emergency MFA reset",
+      "unknown": "Unrecognised action",
+      "nonaktifkan_mfa": "Turn off MFA",
+      "ganti_kode_pemulihan": "Replace recovery codes",
+      "verifikasi_mfa": "MFA verification",
+      "tautkan_sso": "Link SSO",
+      "lepas_sso": "Unlink SSO"
     },
     "hasil": {
       "diizinkan": "Allowed",
       "ditolak": "Denied",
       "berhasil": "Succeeded"
+    },
+    "status_restore": {
+      "antre": "Queued",
+      "berjalan": "Running",
+      "siap": "Ready to search",
+      "gagal": "Failed",
+      "kedaluwarsa": "Expired"
     }
   },
   "error": {
@@ -153,30 +204,52 @@
         "title": "Access not allowed",
         "body": "This attempt is recorded. Contact a platform admin if you need access.",
         "action": "Go to home page"
-      }
+      },
+      "bad_request": "The request is not valid. Reload the page, then try again.",
+      "invalid": "The data is not valid. Check what you entered, then try again.",
+      "server": "The request did not succeed. Try again, or contact a platform admin if it keeps happening."
     },
     "throttled_retry": "Too many attempts. Try again later.",
-    "throttled_menit": "Too many attempts. Try again in {{menit}} minutes."
+    "throttled_menit": "Too many attempts. Try again in {{menit}} minutes.",
+    "duplikat": "This value is already in use. Choose another one.",
+    "sudah_dipakai": "This value is already in use. Choose another one.",
+    "mfa_required": "This action needs MFA verification. Try again and enter the code from your authenticator app."
   },
   "login": {
     "page": {
       "brand": "PoolRouter",
-      "env": "PoC · BGN",
+      "env": "PoC",
       "title": "Sign in to your account",
-      "subtitle": "Use the credentials issued by the Pusdatin administrator.",
-      "help": "Need access? Contact the BGN Pusdatin platform admin.",
+      "subtitle": "Use the credentials issued by your administrator.",
+      "sso_subtitle": "Sign in through your organisation's identity provider. You then come back to this console.",
+      "help": "Need access? Contact a platform admin.",
       "username": "Username",
       "password": "Password",
       "submit": "Sign in",
       "session_expired_title": "Your session has ended",
-      "session_expired_body": "The session was inactive for longer than the time limit."
+      "session_expired_body": "The session was inactive for longer than the time limit.",
+      "tagline": "Admin console for the identity verification gateway.",
+      "password_off_title": "Password sign-in is turned off",
+      "password_off_body": "Password sign-in is not available on this service.",
+      "sso_button": "Sign in",
+      "logout_failed_title": "Sign-out not confirmed",
+      "logout_failed_body": "The sign-out request failed, so your session may still be active on the server. Close the browser, or sign in and sign out again.",
+      "password_admin_only": "Password sign-in is for platform admins only. Everyone else uses SSO."
     },
     "error": {
       "invalid": "The username or password doesn't match.",
       "throttled": "Too many attempts. Try again in 15 minutes.",
       "throttled_retry": "Too many attempts. Try again in <b>{{detik}} seconds</b>.",
       "network": "Couldn't connect. Check your network, then try again.",
-      "throttled_menit": "Too many attempts. Try again in <b>{{menit}} minutes</b>."
+      "throttled_menit": "Too many attempts. Try again in <b>{{menit}} minutes</b>.",
+      "bad_request": "The request is not valid. Reload the page, then try again.",
+      "sso": {
+        "tidak_tersedia": "SSO can't be reached right now. Try again shortly.",
+        "ditolak_idp": "The SSO provider refused the sign-in request. Try again, or contact a platform admin.",
+        "akun_tidak_terdaftar": "Your SSO account is not linked to a PoolRouter account. Ask a platform admin to link it.",
+        "kedaluwarsa": "Sign-in took too long and expired. Try signing in again.",
+        "gagal": "SSO sign-in failed. Try again, or contact a platform admin."
+      }
     }
   },
   "provider": {
@@ -185,7 +258,8 @@
       "subtitle": "A provider is a third-party API that PoolRouter calls, such as the Dukcapil API.",
       "add": "Add provider",
       "breadcrumb": "Providers › {{nama}} › Endpoint",
-      "deactivate": "Deactivate provider"
+      "deactivate": "Deactivate provider",
+      "activate": "Activate provider"
     },
     "empty": {
       "title": "No providers yet",
@@ -219,29 +293,17 @@
       "name": "Provider name",
       "url": "Endpoint address (URL)",
       "method": "Method",
-      "auth": {
-        "label": "Authentication",
-        "body": "Credentials in body (secret variables)",
-        "header": "API key in header",
-        "none": "No authentication",
-        "help": "Available in F0: credentials in body, API key in header, or none. JWT/OIDC comes in F2."
-      },
       "identity": {
         "title": "Provider identity",
         "help": "The name and address PoolRouter calls."
       },
       "method_auth": {
-        "title": "Method and authentication"
+        "title": "Call method",
+        "help": "The HTTP method PoolRouter uses when it calls the provider. Provider credentials are written as secret variables in the template."
       },
       "security": {
         "title": "Security and logging",
         "help": "TLS trust, log mode, and configuration schema version. All of them are saved in full each time the provider is saved."
-      },
-      "flag": {
-        "title": "Population data flag",
-        "help": "Decides whether this provider's result may be merged into a blend.",
-        "switch": "Needs a legal basis for blend",
-        "note": "The flag can't be removed for a provider that must log the NIK."
       },
       "status": {
         "title": "Status",
@@ -250,20 +312,7 @@
     },
     "schema": {
       "label": "Response schema (JSON format)",
-      "help": "Output to the client: status and score for each element sent. Elements that weren't sent don't appear.",
-      "add_code": "Add response code",
-      "codes": "Response codes",
-      "col": {
-        "code": "Code",
-        "meaning": "Meaning",
-        "handling": "Handling",
-        "status": "Status meaning",
-        "code_full": "Response code",
-        "middleware": "Middleware handling",
-        "category": "Category"
-      },
-      "success": "Success",
-      "table_title": "Response code handling table"
+      "help": "Output to the client: status and score for each element sent. Elements that weren't sent don't appear."
     },
     "rules": {
       "add": "Add parameter",
@@ -272,7 +321,7 @@
         "param": "Parameter",
         "type": "Rule type",
         "value": "Rule value",
-        "status": "Status",
+        "wajib": "Required",
         "action": "Action"
       },
       "type": {
@@ -288,13 +337,15 @@
       },
       "add_heading": "Add rule: choose a type",
       "type_help": "Options: Regex, Enum, Length, Date format. Custom validation functions aren't available in F0.",
-      "no_defaults": "Rule values stay empty until BGN sets them (K-06). The system doesn't fill in defaults.",
+      "no_defaults": "Rule values stay empty until they are set (K-06). The system doesn't fill in defaults.",
       "no_custom": "Custom validation functions aren't available in this version yet.",
       "empty": {
         "title": "No parameters yet"
       },
       "caption": "Provider parameters and rules",
       "not_set": "Not set yet",
+      "wajib_ya": "Yes",
+      "wajib_tidak": "No",
       "panel_title": "Set the rule type",
       "info_title": "A new rule applies to new requests only",
       "info_body": "Requests already queued use the rule in force when they entered the queue.",
@@ -310,6 +361,8 @@
         "nama_help": "Written exactly as in the provider's documentation, for example USER_ID.",
         "nilai": "Fixed value (optional)",
         "nilai_help": "Leave empty when the client sends the value or it is set later.",
+        "wajib": "Required",
+        "wajib_help": "The client must send this element with a value. When unchecked, the element may be omitted or left empty, and it is sent to the provider as an empty string. Rules apply only to filled values. Mark NIK as Required.",
         "jenis": "Rule type",
         "jenis_none": "No rule",
         "pola": "Regex pattern",
@@ -320,7 +373,10 @@
         "panjang_maks": "Maximum length",
         "format": "Date format",
         "format_help": "Example: yyyy-MM-dd.",
+        "message": "Error message (optional)",
+        "message_help": "Sent to the client as the message when a value breaks this rule; replaces the default message. At most 200 characters. Do not include personal data.",
         "error": {
+          "pesan_panjang": "The message is at most 200 characters and cannot be blank or span several lines.",
           "wajib": "Required.",
           "duplikat": "This parameter name is already used.",
           "bilangan": "Enter a non-negative whole number.",
@@ -350,12 +406,21 @@
       "title_edit": "Edit provider {{nama}}",
       "subtitle": "Each save creates a new version from all the fields below. Earlier versions are kept, and requests already queued use the version in force when they entered the queue.",
       "back": "Back to providers",
-      "url_help": "Must start with https://.",
+      "url_help": "Must start with http:// or https://. Use https:// unless the provider is on a private network.",
       "tls": {
         "label": "TLS trust",
         "system": "System certificates",
         "ca_kustom": "Custom CA",
-        "pin_spki": "SPKI pin"
+        "pin_spki": "SPKI pin",
+        "tanpa_verifikasi": "No verification (insecure)",
+        "http_warning": {
+          "title": "Connection is not encrypted",
+          "body": "The Base URL uses http://, so there is no TLS. NIK and provider credentials travel as plain text. Use it only on a private network. TLS settings do not apply and are sent as System certificates."
+        },
+        "tanpa_verifikasi_warning": {
+          "title": "Server certificate is not checked",
+          "body": "The connection still uses https, but the server certificate and hostname are not verified. An attacker on the network can impersonate the provider and read NIK and credentials. Use it only for testing or on a private network."
+        }
       },
       "tls_ca_pem": {
         "label": "Custom CA certificate (PEM)",
@@ -394,11 +459,11 @@
         "summary": "Check the {{jumlah}} highlighted fields.",
         "umum": "This field isn't valid yet (code {{kode}}, location {{lokasi}}).",
         "wajib": "Required.",
-        "https_wajib": "The address must start with https://.",
+        "https_wajib": "The address must start with http:// or https://.",
         "json_tidak_sah": "The JSON isn't valid. Check the quotes, commas, and brackets.",
         "json_bukan_daftar": "This must be a JSON list (starting with a square bracket).",
         "json_bukan_objek": "This must be a JSON object (starting with a curly brace).",
-        "alasan_rentang": "A reason is required, 10–500 characters.",
+        "alasan_rentang": "A reason is required, 10 to 500 characters.",
         "template_tidak_seimbang": "The placeholder braces in the template aren't balanced.",
         "template_tidak_seimbang_posisi": "The placeholder braces aren't balanced at line {{baris}}, column {{kolom}}.",
         "template_parameter_tidak_ada": "The template refers to parameter {{nama}}, which isn't in the parameter list.",
@@ -409,6 +474,7 @@
         "data_balikan_skema_terlalu_tua": "The return data schema version is too old.",
         "data_balikan_skema_terlalu_baru": "The return data schema version isn't supported yet.",
         "config_schema_version_tidak_didukung": "This configuration schema version isn't supported.",
+        "tidak_untuk_http": "This TLS mode does not apply to an http:// address. Use System certificates.",
         "tidak_untuk_mode": "This field is not used by the selected TLS trust mode.",
         "pem_tidak_sah": "The PEM isn't valid: only CERTIFICATE blocks are accepted, 1 to 10 blocks.",
         "terlalu_besar": "This field is larger than 64 KiB.",
@@ -417,7 +483,6 @@
         "ganda": "This pin appears more than once."
       }
     },
-    "api_pending": "Waiting for API",
     "subtitle": {
       "general": "Changes apply to new requests.",
       "template": "JSON template for the request body.",
@@ -430,6 +495,12 @@
       "edit": "Edit on the Endpoint screen",
       "empty": "This provider has no endpoint yet. Create one on the Endpoint screen to set its constant parameters.",
       "threshold_help": "The TRESHOLD value is sent to Dukcapil straight from the middleware. Clients must not send this value (rejected with 422)."
+    },
+    "deactivate": {
+      "done": "Provider {{nama}} deactivated: {{dibatalkan, number}} cancelled, {{gagal, number}} failed."
+    },
+    "activate": {
+      "done": "Provider {{nama}} activated. Applies to requests that come in after this."
     }
   },
   "secret": {
@@ -506,12 +577,14 @@
       "deactivate": "Deactivate pool",
       "quota_per_day": "{{jumlah, number}} / day",
       "deactivate_row": "Deactivate",
-      "subtitle": "Daily quota, hourly rate limit and sync share per provider."
+      "subtitle": "Daily quota, hourly rate limit and sync share per provider.",
+      "health": "Account health"
     },
     "tab": {
       "aria": "Upstream pool configuration sections",
       "quota": "Quota and rate",
-      "antipattern": "Anti-pattern"
+      "antipattern": "Anti-pattern",
+      "secret": "Account secrets"
     },
     "provider": {
       "help": "Only saved providers are listed."
@@ -523,11 +596,12 @@
       "help": "When sync traffic is low, async may use the remainder. Sync above the share is rejected with 429."
     },
     "col": {
-      "name": "Name",
       "provider": "Provider",
       "quota": "Quota",
       "status": "Status",
-      "actions": "Actions"
+      "actions": "Actions",
+      "name": "Name",
+      "health": "Health"
     },
     "empty": {
       "title": "No upstream pools yet",
@@ -547,7 +621,8 @@
     },
     "deactivate": {
       "title": "Deactivate upstream pool?",
-      "done": "Upstream pool {{nama}} deactivated: {{dibatalkan, number}} cancelled, {{gagal, number}} failed."
+      "done": "Upstream pool {{nama}} deactivated: {{dibatalkan, number}} cancelled, {{gagal, number}} failed.",
+      "done_dipindah": "Upstream pool {{nama}} deactivated: {{dibatalkan, number}} cancelled, {{gagal, number}} failed, {{dipindah, number}} moved to another account."
     },
     "form": {
       "title_edit": "Upstream pool · {{nama}}",
@@ -583,7 +658,8 @@
         "retry_backoff_cap_detik": "Backoff cap (seconds)",
         "retry_min_per_jam": "Minimum retry budget per hour",
         "retry_rasio": "Retry budget ratio (0 to 0.5)",
-        "margin_kuota": "Quota margin (0.001 to 0.2)"
+        "margin_kuota": "Quota margin (0.001 to 0.2)",
+        "nama": "Account name"
       },
       "error": {
         "summary": "{{jumlah}} fields need fixing.",
@@ -597,7 +673,42 @@
         "jeda_melebihi_rate": "The delay may be at most {{batas}} ms for the hourly rate limit to be reachable.",
         "cap_di_bawah_base": "The backoff cap cannot be below {{batas}} seconds (the backoff base).",
         "alasan_rentang": "Write a reason of {{min}} to {{max}} characters.",
-        "server": "The server rejected this value."
+        "server": "The server rejected this value.",
+        "sudah_dipakai": "Another account already uses this name.",
+        "nama_rentang": "The account name is 1 to {{max}} characters."
+      },
+      "nama_help": "Tells this account apart from the others. Empty keeps the current name (a new account is named upstream-ID)."
+    },
+    "secret": {
+      "heading": "Account secrets",
+      "intro": "This list holds the secret names the active provider template refers to. Each account uses the global value unless you override it here. Values cannot be viewed or copied.",
+      "empty": "The active provider template refers to no secret, and this account has no override.",
+      "col": {
+        "source": "Source"
+      },
+      "source": {
+        "override": "Account override",
+        "global": "Global value"
+      },
+      "version": "Version {{versi}}, changed {{waktu}}",
+      "replace": {
+        "title": "Replace secret {{nama}} for this account",
+        "help": "The value is masked. Once saved, it cannot be viewed or copied. The account health starts over."
+      },
+      "delete": {
+        "title": "Remove override {{nama}}?",
+        "body": "This account goes back to the global value of that secret. The account health starts over.",
+        "confirm": "Remove override"
+      },
+      "row": {
+        "delete_aria": "Remove override of secret {{nama}}"
+      },
+      "snackbar": {
+        "saved": "Override {{nama}} saved for this account.",
+        "deleted": "Override {{nama}} removed. The account uses the global value."
+      },
+      "error": {
+        "name_gone": "The global secret with this name no longer exists. Reload the list."
       }
     }
   },
@@ -616,7 +727,7 @@
     "page": {
       "title": "Downstream pools",
       "add": "Add downstream pool",
-      "subtitle": "Each downstream pool is linked to one upstream pool (single allocation). Reserved/shareable allocation and priority come in F1.",
+      "subtitle": "A downstream pool uses one account or several accounts (upstream pools) of the same provider. Budget allocation is only for pools with one account.",
       "ttl_hours_one": "{{count, number}} hour",
       "ttl_hours_other": "{{count, number}} hours",
       "form_heading": "Form: add downstream pool",
@@ -625,13 +736,8 @@
     },
     "col": {
       "name": "Name",
-      "mode": "Mode",
       "upstream": "Upstream pool",
       "ttl": "Queue TTL"
-    },
-    "mode": {
-      "async": "Async",
-      "sync": "Sync"
     },
     "deactivate": {
       "title": "Deactivate downstream pool?",
@@ -640,7 +746,7 @@
     },
     "empty": {
       "title": "No downstream pools yet",
-      "body": "Add a downstream pool and link it to one upstream pool."
+      "body": "Add a downstream pool and link it to one or more upstream pools of the same provider."
     },
     "activate": {
       "done": "Downstream pool {{nama}} activated."
@@ -656,7 +762,8 @@
       "back": "Back to the list",
       "group": {
         "general": "General",
-        "alokasi": "Budget allocation"
+        "alokasi": "Budget allocation",
+        "rute": "Account routes"
       },
       "upstream_placeholder": "Choose an upstream pool",
       "save_new": "Save downstream pool",
@@ -674,7 +781,9 @@
         "sifat_reserved": "Reserved: used by its owner only",
         "sifat_shareable": "Shareable: other downstream pools may borrow",
         "boleh_pinjam": "May borrow the remainder and shareable budgets",
-        "none_help": "Without an allocation the pool uses the remainder and may borrow."
+        "none_help": "Without an allocation the pool uses the remainder and may borrow.",
+        "multi_help": "Budget allocation is only available for pools with one account. Pools with two or more accounts use no allocation.",
+        "multi_removed": "The allocation already filled in for the first account is removed when you save."
       },
       "reason": {
         "heading": "Reason",
@@ -691,7 +800,38 @@
         "alasan_rentang": "Write a reason of {{min}} to {{max}} characters.",
         "alokasi_kelebihan": "Total allocation exceeds the effective quota by {{batas, number}} requests.",
         "alokasi_kelebihan_umum": "Total allocation exceeds the upstream pool effective quota.",
-        "server": "The server rejected this value."
+        "server": "The server rejected this value.",
+        "jumlah": "A pool has 1 to 10 accounts.",
+        "ganda": "This account is already chosen in another row.",
+        "provider_berbeda": "All accounts in one pool must belong to the same provider.",
+        "tidak_diizinkan": "This field cannot be used here.",
+        "tidak_ada": "This account was not found. Choose another account.",
+        "minimal_satu_aktif": "At least one account must be active.",
+        "alokasi_multi_rute_belum_didukung": "Budget allocation is not supported for pools with two or more accounts."
+      },
+      "rute": {
+        "add": "Add account",
+        "help": "Requests go to the accounts by the strategy below. All accounts must belong to the same provider. Turning the Active switch off only takes the account out of this pool and does not cancel requests.",
+        "single_help": "This pool uses one account. Add another account so requests are redirected automatically when one account is full or unhealthy.",
+        "max_reached": "At most {{maks}} accounts per pool.",
+        "account": "Account {{nomor}}",
+        "prioritas": "Priority of account {{nomor}}",
+        "prioritas_help": "1 to 100. A lower number is tried first.",
+        "bobot": "Weight of account {{nomor}}",
+        "bobot_help": "1 to 1000. A higher weight is chosen more often.",
+        "aktif": "Active in this pool",
+        "aktif_aria": "Account {{nomor}} active in this pool",
+        "remove": "Remove",
+        "remove_aria": "Remove account {{nomor}}"
+      },
+      "strategi": {
+        "label": "Account selection strategy",
+        "urutan": "Priority order",
+        "round_robin": "Rotating (round robin)",
+        "berbobot": "Weighted",
+        "urutan_help": "The account with priority 1 is tried first. The next account is used only when the previous one refuses (quota used up, rate limit, or resting).",
+        "round_robin_help": "Accounts are used in turn. An account that refuses is skipped.",
+        "berbobot_help": "An account is picked at random by weight. An account that refuses is skipped."
       }
     }
   },
@@ -708,7 +848,8 @@
         "version": "Version",
         "metadata": "Metadata",
         "status": "Status",
-        "actions": "Actions"
+        "actions": "Actions",
+        "nama": "Endpoint"
       },
       "inactive": "Inactive",
       "metadata_count_one": "{{count, number}} field",
@@ -773,14 +914,17 @@
         "summary": "Check the {{jumlah}} marked fields.",
         "umum": "This field is not valid yet (code {{kode}}).",
         "wajib": "Required.",
-        "alasan_rentang": "A reason is required, 10–500 characters.",
+        "alasan_rentang": "A reason is required, 10 to 500 characters.",
         "log_mode_lebih_longgar": "The endpoint log mode cannot be looser than its provider's. Choose Metadata only or change the provider's log mode.",
         "parameter_format": "Write each parameter as NAME=value. This line does not match: {{nama}}",
         "parameter_duplikat": "Parameter {{nama}} appears more than once.",
         "nama_field_format": "Lowercase letters, digits and underscores only; start with a letter; at most {{batas}} characters.",
         "nama_field_duplikat": "Field name {{nama}} is already used in another row.",
         "nilai_diizinkan_wajib": "Enter at least one value for an enum type.",
-        "wajib_hilang": "A Dukcapil endpoint must include the status_penerima_manfaat field in its metadata contract."
+        "wajib_hilang": "A Dukcapil endpoint must include the status_penerima_manfaat field in its metadata contract.",
+        "nama_rentang": "The endpoint name is {{batas}} characters at most.",
+        "nama_format": "The endpoint name cannot contain control characters.",
+        "nama_sudah_dipakai": "Another endpoint already uses this name."
       },
       "notice": {
         "title": "Platform admin level configuration",
@@ -788,6 +932,11 @@
       },
       "constants": {
         "title": "Endpoint constant parameters"
+      },
+      "nama": {
+        "label": "Endpoint name",
+        "help": "Optional, 1 to 80 characters. Tells endpoints apart in the list. Empty: the server assigns a name.",
+        "placeholder": "Example: Verify NIK MPM"
       }
     },
     "metadata": {
@@ -852,7 +1001,6 @@
       "client": "Client",
       "type": "Credential type",
       "id": "Client ID",
-      "created": "Created",
       "status": "Status",
       "actions": "Actions"
     },
@@ -867,18 +1015,20 @@
     },
     "form": {
       "title": "Add client",
-      "intro": "A client is a BGN application that calls PoolRouter.",
+      "intro": "A client is an application that calls PoolRouter.",
       "name": "Client name",
       "name_help": "A unique name, for example the application name.",
       "cred_type": "Credential type",
-      "pool": "Downstream pool",
-      "pool_help": "A client can only use the pool it is linked to.",
+      "credential_failed": "The client was created, but its credential was not: {{pesan}} Create the credential on the client detail page.",
+      "credential_failed_max": "The client was created, but its credential was not, because the active credential limit was reached. Revoke an old credential on the client detail page.",
+      "pool_hint": "Pool and endpoint assignment happens on the client detail page after creation.",
       "webhook": "Webhook address (optional)",
-      "webhook_help": "Must start with https://",
+      "webhook_help": "Must start with http:// or https://",
       "save": "Save client"
     },
     "snackbar": {
       "saved": "Client saved",
+      "saved_credential_failed": "Client saved, but the credential was not created. Create it on the client credential page.",
       "saved_webhook_failed": "Client saved, but the webhook was not saved. Set it on the client webhook page."
     },
     "empty": {
@@ -901,8 +1051,9 @@
       "address": "Webhook address"
     },
     "address": {
-      "help": "Must start with https://. Addresses without https are rejected.",
-      "error": "The webhook address must start with https://."
+      "help": "Must start with http:// or https://. Prefer https:// so the data travels over TLS.",
+      "error": "The webhook address must start with http:// or https://.",
+      "userinfo": "The address must not contain a user name or password (user:password@). Remove that part from the address."
     },
     "secret": {
       "heading": "Signing secret",
@@ -922,13 +1073,12 @@
     },
     "failures": {
       "heading": "Delivery failures",
-      "alert_one": "{{count, number}} webhook failed in the last 24 hours. A webhook is sent once; you can still fetch the result by polling with queue_id.",
-      "alert_other": "{{count, number}} webhooks failed in the last 24 hours. A webhook is sent once; you can still fetch the result by polling with queue_id."
+      "alert_one": "{{count, number}} webhook failed in the last 24 hours. PoolRouter retries delivery for temporary failures; you can still fetch the result by polling with queue_id.",
+      "alert_other": "{{count, number}} webhooks failed in the last 24 hours. PoolRouter retries delivery for temporary failures; you can still fetch the result by polling with queue_id."
     },
     "col": {
       "time": "Time",
       "queue_id": "queue_id",
-      "request_status": "Request status",
       "reason": "Failure reason",
       "note": "Note"
     },
@@ -937,7 +1087,8 @@
       "http": "HTTP {{kode}}"
     },
     "note": {
-      "not_resent": "Not resent"
+      "not_resent": "Not resent",
+      "retryable": "Can be retried"
     },
     "snackbar": {
       "saved": "Webhook saved"
@@ -950,7 +1101,7 @@
     "inactive": "Inactive",
     "saved": "Client changes saved.",
     "page": {
-      "subtitle": "BGN applications that call PoolRouter. The secret is shown only once, when it is created."
+      "subtitle": "Applications that call PoolRouter. The secret is shown only once, when it is created."
     },
     "empty": {
       "owner": "No client is linked to your account yet. Contact a platform admin."
@@ -988,7 +1139,8 @@
       "name_required": "Client name is required.",
       "name_too_long": "Client name can be at most {{maks}} characters.",
       "burst_range": "Burst must be a whole number from {{min}} to {{maks}}.",
-      "refill_range": "Refill must be {{min}} to {{maks}} per second."
+      "refill_range": "Refill must be {{min}} to {{maks}} per second.",
+      "name_taken": "This client name is already in use. Choose another one."
     },
     "activate": {
       "action": "Activate client",
@@ -1002,9 +1154,9 @@
     },
     "webhook": {
       "subtitle": "Destination address, signing secret, and delivery history of this client's webhook.",
-      "not_configured": "No webhook is set for this client yet. Enter an https address and save.",
+      "not_configured": "No webhook is set for this client yet. Enter an http or https address and save.",
       "active": "Send webhooks to this address",
-      "rejected": "Address rejected. Use https and a domain that is on the allowlist.",
+      "rejected": "Address rejected. Use http or https and a domain that is on the allowlist.",
       "secret_version": "Active secret: version {{versi}}.",
       "no_secret": "No signing secret yet.",
       "hasil": {
@@ -1020,7 +1172,15 @@
         "rate_limit_provider": "Destination rate limit",
         "respons_tidak_valid": "Invalid response",
         "tls": "TLS error",
-        "provider_sementara": "Temporary destination fault"
+        "provider_sementara": "Temporary destination fault",
+        "domain_tidak_diizinkan": "Domain not on the allowlist",
+        "ip_terlarang": "Destination IP address not allowed",
+        "redirect_ditolak": "Redirect refused",
+        "http_bukan_2xx": "Destination replied with a non-2xx status",
+        "gagal_jaringan": "Network failure",
+        "klaim_kedaluwarsa": "Delivery claim expired",
+        "gagal_internal": "Failed inside PoolRouter",
+        "dekripsi_gagal": "Webhook secret could not be decrypted"
       },
       "log": {
         "heading": "Delivery history",
@@ -1033,6 +1193,34 @@
           "result": "Result",
           "version": "Secret version"
         }
+      },
+      "active_help": "While off, results that complete are not sent and are not sent later. Deliveries already waiting are dropped only if they come due while it is off."
+    },
+    "endpoints": {
+      "title": "Accessible endpoints",
+      "description": "The client can call only the endpoints ticked here. Every other endpoint answers 404.",
+      "list_aria": "Endpoint list",
+      "pool": "Downstream pool: {{nama}}",
+      "pool_unknown": "Downstream pool not found",
+      "selected_count": "{{dipilih}} of {{total}} endpoints selected",
+      "dirty": "Not saved",
+      "save": "Save endpoints",
+      "saving": "Saving…",
+      "reset": "Discard changes",
+      "saved": "Client endpoints saved.",
+      "empty": {
+        "title": "No endpoints yet",
+        "body": "There are no endpoints yet. Create one in the Endpoint menu first, then pick it here.",
+        "action": "Open the Endpoint menu"
+      },
+      "confirm": {
+        "title": "Save endpoint changes?",
+        "action": "Save and revoke access",
+        "empty_headline": "This client will receive 404 from every endpoint.",
+        "empty_body": "All assignments are revoked. Any request from the client to any endpoint is rejected until you pick endpoints again.",
+        "remove_headline": "Access to {{jumlah}} endpoints will be revoked.",
+        "remove_body": "Requests from the client to the endpoints below are answered 404 as soon as you save.",
+        "removed_aria": "Endpoints being revoked"
       }
     }
   },
@@ -1076,16 +1264,11 @@
       "reset_at": "resets {{waktu}}",
       "hour": "Current hour ({{rentang}})",
       "sync_heading": "Sync share",
-      "sync_used": "Sync used {{terpakai, number}} of the {{persen, number}}% limit",
+      "sync_used": "Sync used {{terpakai, number}} of the {{batas, number}} per hour limit ({{persen, number}}%)",
       "note": "Figures are counted from attempts to Dukcapil. Small differences from the transaction log can occur.",
       "limit_of": "of {{total, number}}",
-      "trend_heading": "7-day usage",
-      "trend_unit": "% of daily quota",
-      "trend_pending_title": "Waiting for the quota history API",
-      "trend_pending_body": "The 7-day usage history is not available yet.",
       "reload": "Reload",
       "pool_filter": "Pool",
-      "pool_unknown": "Upstream pool",
       "stale": "Showing earlier data. Last loaded {{waktu}}.",
       "empty_action": "Set up an upstream pool"
     },
@@ -1111,17 +1294,27 @@
     "filter": {
       "client": "Client",
       "client_all": "All clients",
+      "pool": "Upstream pool",
+      "pool_all": "All pools",
+      "error_class": "Error class",
+      "error_class_all": "All error classes",
+      "http_status": "HTTP status",
+      "http_status_invalid": "Enter a 3-digit HTTP status (100–599).",
       "range": "Date range",
       "range_picker": "Choose date range",
       "queue": "Queue ID",
       "search_placeholder": "Search transaction code or queue_id"
     },
-    "kpi": {
-      "today": "Transactions today",
-      "success": "Successful",
-      "failed": "Failed",
-      "latency": "Average response time",
-      "pending": "Awaiting API"
+    "export": {
+      "button": "Export CSV",
+      "loading": "Exporting...",
+      "success": "Transaction log CSV downloaded.",
+      "error": {
+        "heading": "CSV export failed",
+        "too_large": "Results exceed the 100,000-row or 31-day limit. Narrow the filters first.",
+        "nik_forbidden": "Filters must not contain NIK fragments.",
+        "generic": "Unable to export logs right now. Try again."
+      }
     },
     "action": {
       "detail": "Details"
@@ -1136,6 +1329,10 @@
       "client": "Client",
       "nik": "NIK",
       "access": "Access status",
+      "pool": "Upstream pool",
+      "http": "HTTP",
+      "error_class": "Error class",
+      "latency": "Latency",
       "requested_at": "Requested at",
       "request_id": "Request ID"
     },
@@ -1146,6 +1343,9 @@
       "summary": "Transaction summary",
       "not_available": "Not available.",
       "error_purged": "Payload has been purged.",
+      "error_not_found": "This transaction was not found. Reload the list and try again.",
+      "error_throttled": "Too many attempts. Try again in a moment.",
+      "error_unavailable": "The service is unavailable. Try again shortly.",
       "input": "Input",
       "metadata": "Metadata",
       "hasil": "Result",
@@ -1179,7 +1379,6 @@
       "range_only_note": "Searching by time range alone isn't available; a NIK is required.",
       "export": "Export results",
       "payload": "Payload",
-      "retention": "Data outside the online retention period can't be searched yet. Archive search arrives in F1.",
       "export_help": "Enter a valid 16-digit NIK to enable export."
     },
     "reason": {
@@ -1205,6 +1404,18 @@
       "title": "Search unavailable",
       "body": "The search results could not be loaded. Try again.",
       "action": "Try again"
+    },
+    "col": {
+      "source": "Source"
+    },
+    "source": {
+      "online": "Online log",
+      "arsip": "Archive"
+    },
+    "retention": {
+      "title": "Some of the data is in the archive",
+      "body": "Your search range starts before the online retention window. Older data only shows up here once you restore it from the archive and its status is Ready to search.",
+      "action": "Restore from archive"
     }
   },
   "audit": {
@@ -1221,16 +1432,12 @@
       "open_logs": "Open transaction logs",
       "range_only": "Range {{rentang}}",
       "range": "Time range",
-      "range_help": "Choose a time range to show access audit records.",
-      "note": "The 'Filter or query' column shows the filter type, not the NIK value."
+      "range_help": "Choose a time range to show access audit records."
     },
     "col": {
       "user": "User",
-      "role": "Role",
       "action": "Action",
-      "filter": "Filter or query",
       "result": "Result",
-      "count": "Record count",
       "time": "Time",
       "reason": "Reason"
     },
@@ -1253,8 +1460,8 @@
       "confirm": "Deactivate pool"
     },
     "upstream": {
-      "scope": "Only requests that have already been routed to this pool are stopped, as counted below. Requests that have not been routed are not cancelled.",
-      "timing_window": "During those 30 seconds, sync requests that were already accepted can still be processed. Async requests that were routed to this pool are stopped without a call to the provider: cancelled, or failed if waiting for a retry. Requests that have not been routed keep waiting, then are processed through an active upstream pool or end as expired once their TTL runs out. Neither group is counted above or recorded in the action audit.",
+      "scope": "Only requests that have already been routed to this pool are affected, as counted below: cancelled, failed, or moved to another active account. Requests that have not been routed are not cancelled.",
+      "timing_window": "During those 30 seconds, sync requests that were already accepted can still be processed. Async requests that were routed to this pool and have no other active account in their downstream pool are stopped without a call to the provider: cancelled, or failed if waiting for a retry. When their downstream pool still has another active account, those requests move to that account and are still processed. Requests that have not been routed keep waiting, then are processed through an active upstream pool or end as expired once their TTL runs out. Neither group is counted above or recorded in the action audit.",
       "cancelled_one": "{{count, number}} request that has been routed to this pool but not yet tried will be cancelled. It has never been sent to the provider and uses no quota.",
       "cancelled_other": "{{count, number}} requests that have been routed to this pool but not yet tried will be cancelled. They have never been sent to the provider and use no quota.",
       "body_zero": "No requests have been routed to this pool.",
@@ -1263,7 +1470,9 @@
       "last_active_waiting": "Waiting requests that have not been routed to this pool are not cancelled. They stay queued, the client can still cancel them, and they are processed as usual if an active upstream pool exists for their downstream pool before their TTL runs out. If none exists, they end as expired.",
       "last_active_stop": "To stop waiting requests, deactivate the downstream pool.",
       "unused": "This pool is not used by any downstream pool, so no new requests are affected.",
-      "done": "Upstream pool deactivated."
+      "done": "Upstream pool deactivated.",
+      "moved_one": "{{count, number}} request that has been routed to this pool or is waiting there will move to another active account in the same downstream pool. It is not cancelled and is still processed.",
+      "moved_other": "{{count, number}} requests that have been routed to this pool or are waiting there will move to another active account in the same downstream pool. They are not cancelled and are still processed."
     },
     "provider": {
       "title": "Deactivate provider?",
@@ -1311,7 +1520,7 @@
       "timing": "New requests are rejected no later than 30 seconds after you confirm.",
       "timing_window": "During those 30 seconds, sync requests that were already accepted can still be processed. Async requests that get through are cancelled and not sent to the provider.",
       "reversible": "A platform admin can activate it again in the Web UI. Activation only applies to new requests. Requests that were cancelled or failed do not come back; the client must send a new request.",
-      "webhook": "Clients whose webhook is active receive one webhook for each request that becomes cancelled or failed, with the status and the reason. A webhook is not sent again if delivery fails.",
+      "webhook": "Clients whose webhook is active receive one webhook for each request that becomes cancelled or failed, with the status and the reason. PoolRouter retries delivery for temporary failures.",
       "audit": "This action is recorded in the configuration audit: who, when, and the old and new values.",
       "action_failed": "The action did not succeed. Try again."
     }
@@ -1330,7 +1539,13 @@
       "log": "Transaction logs · PoolRouter",
       "nik_search": "Search logs by NIK · PoolRouter",
       "audit": "Access audit · PoolRouter",
-      "endpoint": "Endpoints · PoolRouter"
+      "endpoint": "Endpoints · PoolRouter",
+      "allowlist": "Webhook allowlist · PoolRouter",
+      "dashboard": "Dashboard · PoolRouter",
+      "alert": "Alert thresholds · PoolRouter",
+      "security": "Account security · PoolRouter",
+      "pengguna": "Users and roles · PoolRouter",
+      "arsip": "Archive restore · PoolRouter"
     }
   },
   "export": {
@@ -1364,6 +1579,7 @@
       "code": {
         "title": "Two-step verification",
         "subtitle": "Hello, {{username}}. Enter the code from your authenticator app.",
+        "subtitle_anonim": "Enter the code from your authenticator app.",
         "field_label": "Authenticator code",
         "submit": "Verify",
         "verifying": "Verifying…",
@@ -1374,23 +1590,27 @@
         "use_recovery": "Use a recovery code",
         "back_to_login": "Back to login"
       },
-      "registration": {
-        "step": "Step 1 of 3",
-        "title": "Register authenticator",
-        "subtitle": "Enter the registration code from a platform admin.",
-        "field_label": "Registration code",
-        "submit": "Continue"
+      "steps": {
+        "aria": "Authenticator registration steps",
+        "counter": "Step {{current}} of {{total}}",
+        "scan": "Scan and verify",
+        "recovery": "Recovery codes",
+        "done": "done",
+        "password": "Password"
       },
       "qr": {
-        "step": "Step 2 of 3",
         "title": "Scan the QR code",
-        "manual_hint": "Cannot scan? Enter the setup key.",
+        "subtitle": "Open the authenticator app on your phone, add a new account, then scan this QR code.",
+        "manual_hint": "Cannot scan? Type this setup key into your authenticator app.",
+        "code_help": "Enter the 6-digit code the app shows once the account is added.",
         "qr_aria": "PoolRouter registration QR code for the authenticator app. If you cannot scan, use the setup key below.",
         "copied_setup": "Setup key copied",
         "copy_failed": "Copy failed. Select the text manually.",
         "code_label": "Code from authenticator",
         "confirm": "Confirm",
-        "account": "Account: {{account}} · Issuer: {{issuer}}"
+        "account": "Account: {{account}} · Issuer: {{issuer}}",
+        "rotate_hint": "Codes change every 30 seconds, and a code that was just used cannot be used again. If a code is rejected, wait for the next one.",
+        "deadline": "This enrolment is valid until {{waktu}}. After that, start again from the first step."
       },
       "recovery": {
         "title": "Save recovery codes",
@@ -1399,21 +1619,35 @@
         "copied_all": "10 recovery codes copied",
         "copy_failed": "Copy failed. Select the text manually.",
         "copy_all": "Copy all",
-        "acknowledge": "I have saved them"
+        "saved_check": "I have saved these codes",
+        "download": "Download .txt",
+        "done": "Done",
+        "file_header": "PoolRouter recovery codes for {{account}}",
+        "file_note": "Each code works only once. Keep them somewhere safe.",
+        "file_name": "poolrouter-recovery-codes.txt"
       },
       "error": {
         "invalid": "The code does not match or the session has expired. Try again, or go back to sign in.",
-        "invalid_registration": "The registration code does not match or is no longer valid. Try again, or go back to sign in.",
         "throttled": "Too many attempts. Try again in a moment.",
-        "network": "Cannot connect yet. Check the network, then try again."
+        "network": "Cannot connect yet. Check the network, then try again.",
+        "bad_request": "The request is not valid. Reload the page, then try again.",
+        "reautentikasi": "The password or code is wrong.",
+        "kedaluwarsa": "The enrolment has expired. Start again.",
+        "keadaan": "The two-step verification state of your account has changed. The data was refreshed, try again.",
+        "keadaan_muat_ulang": "The two-step verification state of your account has changed. Reload the page, then try again."
       }
+    },
+    "ganti_wajib": {
+      "title": "Change your temporary password",
+      "body": "Your password was created or reset by a platform admin. Change it before using the console.",
+      "keluar": "Sign out"
     }
   },
   "k20": {
     "confirm": "Deactivate pool",
     "impact": {
       "queued": "<b>{{jumlah, number}} requests</b> that are still queued will be cancelled with the reason \"pool inactive\". The requests will not be sent to {{tujuan}} and will not use quota.",
-      "sent": "Requests already sent to {{tujuan}} are unchanged. Clients with a webhook will receive the status <b>Cancelled</b> once."
+      "sent": "Requests already sent to {{tujuan}} are unchanged. Clients with a webhook will receive the status <b>Cancelled</b>. PoolRouter retries delivery for temporary failures."
     },
     "submitting": "Processing…",
     "preview": {
@@ -1430,8 +1664,662 @@
     }
   },
   "recovery": {
-    "warning": "Recovery codes left: {{n}}. Reset MFA to get new codes.",
-    "error": "You have no recovery codes left. Reset MFA.",
-    "info": "You signed in with a recovery code. Generate new recovery codes when you are ready."
+    "warning": "Only {{n}} recovery codes left.",
+    "error": "You have no recovery codes left.",
+    "info": "You signed in with a recovery code. Generate new recovery codes when you are ready.",
+    "new_codes": "Generate new codes"
+  },
+  "allowlist": {
+    "page": {
+      "title": "Webhook allowlist",
+      "subtitle": "Webhook destination domains PoolRouter may deliver to, shared by all clients. The sender checks this list on every delivery and matches the exact host name only, so subdomains are not included."
+    },
+    "col": {
+      "domain": "Domain",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "status": {
+      "inactive": "Inactive"
+    },
+    "add": {
+      "heading": "Add a domain",
+      "field": "Domain",
+      "help": "Host name only, for example mpm.example.go.id. Uppercase is lowercased. Subdomains must be added separately.",
+      "submit": "Add domain"
+    },
+    "error": {
+      "format": "Enter the host name only, for example mpm.example.go.id: letters, digits, dots and hyphens, with no empty part between dots, and no leading or trailing dot, with no https://, path, port or IP address, at most 253 characters.",
+      "exists": "This domain is already in the list. Use Activate or Deactivate in the table."
+    },
+    "row": {
+      "activate": "Activate",
+      "deactivate": "Deactivate",
+      "activate_aria": "Activate domain {{domain}}",
+      "deactivate_aria": "Deactivate domain {{domain}}",
+      "delete_aria": "Delete domain {{domain}}"
+    },
+    "consequence": "Webhook deliveries to clients whose address uses this domain will fail with class domain_tidak_diizinkan. These failures are final and are not retried, even after the domain is allowed again.",
+    "consequence_inactive": "This domain is already inactive, so webhook deliveries to addresses that use it already fail with class domain_tidak_diizinkan. Deleting it does not change that. These failures are final and are not retried, even after the domain is allowed again.",
+    "deactivate": {
+      "title": "Deactivate domain {{domain}}?",
+      "body": "The clients' webhook addresses stay saved. Saving such an address with the webhook enabled is rejected until this domain is active again.",
+      "confirm": "Deactivate domain"
+    },
+    "delete": {
+      "title": "Delete domain {{domain}}?",
+      "body": "The domain must be added again before it can be used. The deletion is recorded in the configuration audit.",
+      "confirm": "Delete domain"
+    },
+    "snackbar": {
+      "added": "Domain {{domain}} added.",
+      "activated": "Domain {{domain}} activated.",
+      "deactivated": "Domain {{domain}} deactivated.",
+      "deleted": "Domain {{domain}} deleted."
+    },
+    "empty": {
+      "title": "No domains yet",
+      "body": "While this list is empty, no client webhook can be enabled or delivered. Add a destination domain with the form above."
+    }
+  },
+  "dashboard": {
+    "page": {
+      "title": "Monitoring dashboard",
+      "subtitle": "Attempts, errors, webhook deliveries and permanently failed return data are counted for the selected time window. Queue, oldest request age, DLQ and pending return data are current values: they do not change with the window.",
+      "reload": "Reload",
+      "computed_at": "Calculated at {{waktu}}"
+    },
+    "rentang": {
+      "legend": "Time window",
+      "15m": "15 min",
+      "1h": "1 hour",
+      "6h": "6 hours",
+      "24h": "24 hours",
+      "7d": "7 days"
+    },
+    "auto_refresh": {
+      "label": "Auto-refresh",
+      "off": "Off"
+    },
+    "filter": {
+      "client": "Client",
+      "pool": "Upstream pool",
+      "endpoint": "Endpoint",
+      "all": "All"
+    },
+    "redis_degraded": {
+      "title": "Redis account health is temporarily unavailable",
+      "body": "PostgreSQL traffic metrics remain available; account circuit breaker state shows unavailable until Redis recovers."
+    },
+    "kpi": {
+      "heading": "Traffic & issue summary",
+      "total_requests": "Total requests",
+      "attempts_note": "{{n}} upstream attempts",
+      "success_rate": "Success rate",
+      "ok_short": "ok",
+      "succeeded_note": "{{n}} succeeded",
+      "upstream_errors": "Upstream errors",
+      "gate_rejected": "Gate rejected",
+      "latency": "Latency p50 / p95",
+      "queue_note": "{{n}} active in queue"
+    },
+    "charts": {
+      "section_heading": "Traffic & latency charts",
+      "traffic_title": "Traffic & error trend",
+      "latency_title": "Latency trend (p50 / p95)",
+      "legend_ok": "Succeeded",
+      "legend_provider": "Provider error",
+      "legend_network": "Network error",
+      "legend_gate": "Gate rejected",
+      "legend_p50": "p50 (ms)",
+      "legend_p95": "p95 (ms)"
+    },
+    "breakdown": {
+      "section_heading": "Issue breakdown",
+      "per_client": "Issues by client",
+      "per_http": "Errors by HTTP status & class",
+      "per_reject": "Gate rejections by reason",
+      "empty": "No issues in this window.",
+      "col_client": "Client",
+      "col_upstream": "Upstream",
+      "col_gate": "Gate",
+      "col_rate": "Error rate",
+      "col_http": "HTTP",
+      "col_error_class": "Error class",
+      "col_reason": "Reject reason",
+      "col_count": "Count"
+    },
+    "recent_issues": {
+      "heading": "Recent issues (latest 30)",
+      "empty": "No recent issues for these filters.",
+      "col_time": "Time",
+      "col_type": "Type",
+      "col_client": "Client",
+      "col_pool": "Upstream pool",
+      "col_http": "HTTP",
+      "col_detail": "Error summary",
+      "col_latency": "Latency",
+      "col_tx": "Transaction code",
+      "type_upstream": "Upstream",
+      "type_gate": "Gate"
+    },
+    "no_data": "No data available",
+    "unavailable": {
+      "title": "Monitoring data is unavailable",
+      "body": "Monitoring data cannot be read from PostgreSQL right now. Try reloading or contact the platform team if this persists."
+    },
+    "pools": {
+      "heading": "Upstream pool health & traffic",
+      "col": {
+        "pool": "Pool",
+        "attempts": "Attempts",
+        "http_split": "HTTP split",
+        "p95": "Latency p95",
+        "errors": "Errors by class",
+        "queue": "Queue by status",
+        "oldest": "Oldest request",
+        "state": "Account status",
+        "selected": "Routes chosen"
+      },
+      "http_2xx": "2xx: {{n}}",
+      "http_4xx": "4xx: {{n}}",
+      "http_5xx": "5xx: {{n}}",
+      "no_http": "No HTTP",
+      "consecutive_fail": "{{n}} consecutive failures",
+      "no_errors": "No errors"
+    },
+    "queue": {
+      "queued": "Queued",
+      "dispatched": "Dispatched",
+      "in_flight": "In flight"
+    },
+    "galat": {
+      "timeout": "Timeout",
+      "koneksi": "Connection failed",
+      "tls": "TLS error",
+      "respons_tidak_valid": "Invalid response",
+      "auth_ditolak": "Authentication rejected",
+      "kuota_provider_habis": "Provider quota exhausted",
+      "rate_limit_provider": "Provider rate limit",
+      "provider_sementara": "Temporary provider fault",
+      "lainnya": "Other"
+    },
+    "empty": {
+      "title": "No upstream pools yet",
+      "body": "Per-pool numbers appear here once a platform admin adds an upstream pool."
+    },
+    "summary": {
+      "heading": "Message queue and return data"
+    },
+    "dlq": {
+      "title": "Messages in the DLQ",
+      "note": "Messages in the dead-letter queues."
+    },
+    "data_balikan": {
+      "pending": "Return data pending",
+      "pending_note": "Requests waiting to be composed into a batch.",
+      "failed": "Return data failed permanently",
+      "failed_note": "Return data batches that ended as permanently failed in the time window."
+    },
+    "webhook": {
+      "heading": "Webhook deliveries"
+    },
+    "quota": {
+      "note": "Quota is not repeated here.",
+      "link": "Open the Quota page"
+    },
+    "now": "now",
+    "duration": {
+      "hour": "{{n}} h",
+      "minute": "{{n}} min",
+      "second": "{{n}} s"
+    }
+  },
+  "alert": {
+    "page": {
+      "title": "Alert thresholds",
+      "subtitle": "Threshold values read by the Prometheus alert rules. The list is always the same five thresholds."
+    },
+    "notice": {
+      "title": "No notification channel in this build yet",
+      "body": "Changing a threshold only changes the number the alert rules read. The new value reaches the rules in about 10 seconds, then applies at the next rule evaluation. This build has no notification channel, so no email or push is sent."
+    },
+    "col": {
+      "name": "Threshold",
+      "value": "Value",
+      "unit": "Unit",
+      "min": "Lower bound",
+      "max": "Upper bound",
+      "changed": "Changed",
+      "actions": "Actions"
+    },
+    "name": {
+      "kuota_peringatan": "Warning when quota used reaches",
+      "kuota_kritis": "Critical when quota used reaches",
+      "dlq_pesan": "Alert when DLQ messages are above",
+      "kredensial_sisa_hari": "Alert when credential days left fall below",
+      "admin_mfa_aktif_min": "Alert when admins with MFA enabled fall below"
+    },
+    "unit": {
+      "rasio": "ratio",
+      "pesan": "messages",
+      "hari": "days",
+      "admin": "admins"
+    },
+    "row": {
+      "edit_aria": "Edit threshold {{nama}}"
+    },
+    "empty": {
+      "title": "No thresholds available",
+      "body": "The server returned no thresholds. Reload the page, or contact a platform admin if it repeats."
+    },
+    "edit": {
+      "title": "Edit threshold: {{nama}}",
+      "confirm": "Save threshold",
+      "effect": "This change is recorded in the configuration audit and only changes the number the alert rules read. The new value reaches the rules in about 10 seconds, then applies at the next evaluation. No notification is sent in this build.",
+      "value": "New value ({{satuan}})",
+      "value_help_int": "A whole number from {{min}} to {{maks}}.",
+      "value_help_ratio": "A ratio from {{min}} to {{maks}}, at most two decimals.",
+      "reason": "Reason for the change",
+      "reason_help": "{{min}} to {{maks}} characters. Recorded in the configuration audit."
+    },
+    "error": {
+      "value_required": "Value is required.",
+      "format_int": "Enter a whole number, no fraction.",
+      "format_ratio": "Enter a number with at most two decimals, for example 0.85.",
+      "range": "The value must be between {{min}} and {{maks}}.",
+      "order_warning": "Warning must stay below critical ({{lain}}).",
+      "order_critical": "Critical must stay above warning ({{lain}}).",
+      "reason": "Enter a reason of {{min}} to {{maks}} characters."
+    },
+    "snackbar": {
+      "saved": "Threshold {{nama}} saved."
+    }
+  },
+  "keamanan": {
+    "page": {
+      "title": "Account security",
+      "subtitle": "Manage two-step verification, password and SSO for your own account."
+    },
+    "status": {
+      "heading": "Two-step verification (TOTP)",
+      "off": "Off",
+      "on_since": "On since {{tanggal}}",
+      "on": "On",
+      "off_hint": "Your account signs in with a password only. Turn on TOTP so sign-in and sensitive actions ask for a code from your authenticator app.",
+      "on_hint": "Sign-in and sensitive actions ask for a code from your authenticator app.",
+      "codes_left": "Recovery codes left: {{n}}",
+      "codes_low": "Only {{n}} recovery codes left. Generate new ones before they run out."
+    },
+    "action": {
+      "enable": "Turn on",
+      "regenerate": "Regenerate codes",
+      "disable": "Turn off",
+      "cancel": "Cancel"
+    },
+    "password": {
+      "title": "Confirm your password",
+      "subtitle": "Enter your account password to start turning on two-step verification. Once it is on, all your other sessions will be signed out.",
+      "next": "Continue",
+      "sending": "Checking…"
+    },
+    "disable": {
+      "title": "Turn off two-step verification?",
+      "consequence": "Your account will no longer ask for a code at sign-in, all your other sessions will be signed out, and the remaining recovery codes are deleted for good.",
+      "submit": "Turn off MFA"
+    },
+    "regenerate": {
+      "title": "Regenerate recovery codes",
+      "body": "Ten new codes are created and the old ones stop working at once. The new codes are shown only once.",
+      "submit": "Generate new codes",
+      "recovery_title": "New recovery codes"
+    },
+    "confirm": {
+      "sending": "Working…"
+    },
+    "snackbar": {
+      "disabled": "Two-step verification turned off",
+      "enabled": "Two-step verification is on",
+      "regenerated": "New recovery codes created"
+    },
+    "sso": {
+      "heading": "Sign in with SSO",
+      "tertaut": "Linked",
+      "belum_tertaut": "Not linked",
+      "tertaut_hint": "This account can sign in through SSO. Unlinking means you sign in another way.",
+      "belum_hint": "Link an SSO account to sign in with one click. You will be sent to the SSO page.",
+      "tautkan": "Link SSO account",
+      "lepas": "Unlink",
+      "tautkan_title": "Link an SSO account",
+      "tautkan_body": "Enter your account password. Then you are sent to the SSO page to finish linking.",
+      "tautkan_submit": "Continue to SSO",
+      "lepas_title": "Unlink SSO?",
+      "lepas_body": "This account can no longer sign in through SSO. Enter your account password to unlink.",
+      "lepas_submit": "Unlink",
+      "snackbar_lepas": "SSO link removed",
+      "status": {
+        "tertaut": "SSO account linked.",
+        "sudah_tertaut": "This account is already linked to SSO.",
+        "tidak_tersedia": "SSO can't be reached right now. Try again shortly.",
+        "ditolak_idp": "The SSO provider refused the link request. Try again.",
+        "gagal": "Linking the SSO account failed. Try again."
+      },
+      "error": {
+        "sso_tidak_aktif": "SSO is not turned on for this service.",
+        "sudah_tertaut": "This account is already linked to SSO. Reload the page.",
+        "tidak_tertaut": "This account is not linked to SSO. Reload the page.",
+        "kata_sandi_dimatikan": "Can't unlink. Password sign-in is turned off for this account, so you would be locked out."
+      }
+    },
+    "ganti_sandi": {
+      "heading": "Change password",
+      "hint": "All your other sessions sign out after the password changes.",
+      "lama": "Current password",
+      "baru": "New password",
+      "baru_help": "At least 15 characters, not too common, and different from the old one.",
+      "ulang": "Repeat the new password",
+      "tidak_sama": "The new password and its repeat do not match.",
+      "submit": "Change password",
+      "sending": "Saving…",
+      "snackbar": "Password changed. Other sessions signed out."
+    }
+  },
+  "stepup": {
+    "title": "Verify again with an MFA code",
+    "body": "This action needs a fresh MFA code, valid for 15 minutes. Enter the code from your authenticator app.",
+    "submit": "Verify and continue",
+    "sending": "Verifying…",
+    "error": {
+      "salah": "The code is wrong or already used. Wait for the next code, then try again."
+    }
+  },
+  "pengguna": {
+    "page": {
+      "title": "Users and roles",
+      "subtitle": "Manage admin accounts, their roles and security.",
+      "tambah": "Add user",
+      "tambah_mati": "Adding users is turned off because password login is not open to every account. The temporary password of a new account could not be used."
+    },
+    "filter": {
+      "cari": "Search users",
+      "peran": "Role filter",
+      "status": "Status filter",
+      "semua_peran": "All roles",
+      "status_semua": "All statuses",
+      "status_aktif": "Active",
+      "status_nonaktif": "Inactive"
+    },
+    "empty": {
+      "title": "No users yet",
+      "body": "Add the first user to give access to this console."
+    },
+    "empty_filter": {
+      "title": "No users match",
+      "body": "Change the search text or the filters."
+    },
+    "col": {
+      "pengguna": "User",
+      "peran": "Roles",
+      "mfa": "MFA",
+      "sso": "SSO",
+      "status": "Status",
+      "aksi": "Actions",
+      "client": "Client"
+    },
+    "row": {
+      "kelola": "Manage",
+      "kelola_aria": "Manage user {{username}}"
+    },
+    "peran": {
+      "heading": "Roles",
+      "beri": "Grant role",
+      "tanpa": "No role",
+      "tanpa_detail": "This user has no role yet, so they cannot use the console.",
+      "sampai": "{{peran}} until {{tanggal}}",
+      "diberikan": "Granted {{tanggal}}",
+      "cabut": "Revoke",
+      "cabut_aria": "Revoke role {{peran}}"
+    },
+    "mfa": {
+      "tidak_ada": "Off",
+      "tertunda": "Enrollment pending",
+      "aktif": "On"
+    },
+    "status": {
+      "heading": "Status",
+      "nonaktif": "Inactive"
+    },
+    "sandi_sementara": {
+      "label": "Temporary password"
+    },
+    "buat": {
+      "title": "Add user",
+      "consequence": "The new user gets a temporary password that is shown once and must replace it at first sign-in. Roles can be picked now or granted later from the user's detail page.",
+      "submit": "Create user",
+      "username": "Username",
+      "username_help": "Lowercase a to z, digits, dots, underscores and hyphens, 3 to 100 characters.",
+      "username_error": "Username must be {{min}} to {{maks}} characters.",
+      "username_format": "Username may only contain lowercase a to z, digits, dots, underscores and hyphens.",
+      "client": "Client (optional)",
+      "tanpa_client": "No client",
+      "client_help": "Required if the user will later get the client owner role. It cannot be changed after the account is created.",
+      "peran_kosong": "With no role, the account cannot use the console until it is given a role.",
+      "client_owner_butuh_client": "Pick a client above to give this role."
+    },
+    "sandi_sekali": {
+      "title": "Temporary password for {{username}}",
+      "field": "Temporary password",
+      "body": "Copy this password and hand it to {{username}} through a safe channel. It is shown only once and cannot be viewed again after this dialog closes.",
+      "copied": "Password copied"
+    },
+    "dialog": {
+      "alasan": "Reason",
+      "alasan_help": "Recorded in the audit trail. 10 to 500 characters.",
+      "alasan_error": "The reason must be 10 to 500 characters."
+    },
+    "beri": {
+      "title": "Grant a role to {{username}}",
+      "consequence": "The role takes effect now and the user's active sessions end, so they sign in again to use it.",
+      "submit": "Grant role",
+      "peran": "Role",
+      "peran_wajib": "Choose a role.",
+      "client_owner_dinonaktifkan": "Client owner needs a user bound to a client. This account has no client.",
+      "berlaku_sampai": "Valid until (optional)",
+      "kalender": "Open calendar",
+      "berlaku_sampai_help": "Required for the auditor role in PoC.",
+      "berlaku_sampai_tanpa": "The platform admin role cannot be time-limited, so there is no valid-until date."
+    },
+    "cabut": {
+      "title": "Revoke the {{peran}} role from {{username}}?",
+      "consequence": "{{username}} loses this role at once and their sessions end. The role can be granted again.",
+      "submit": "Revoke role"
+    },
+    "reset_sandi": {
+      "title": "Reset the password of {{username}}?",
+      "consequence": "The old password stops working and all sessions of {{username}} end. A new temporary password is created and shown only once. {{username}} must replace it at sign-in.",
+      "submit": "Reset password"
+    },
+    "reset_mfa": {
+      "title": "Reset MFA for {{username}}?",
+      "consequence": "MFA, recovery codes and all sessions of {{username}} are deleted. They sign in with the password, then can enroll again from Account security.",
+      "submit": "Reset MFA"
+    },
+    "lepas_sso": {
+      "title": "Unlink SSO for {{username}}?",
+      "consequence": "{{username}} can no longer sign in with SSO and signs in with the password. All current sessions of {{username}} also end.",
+      "submit": "Unlink SSO"
+    },
+    "nonaktif": {
+      "title": "Deactivate {{username}}?",
+      "consequence": "{{username}} cannot sign in and all sessions end. Roles and other data stay, and the account can be activated again.",
+      "submit": "Deactivate account"
+    },
+    "aktif": {
+      "title": "Activate {{username}}?",
+      "consequence": "{{username}} can sign in again with the current password and roles.",
+      "submit": "Activate account"
+    },
+    "detail": {
+      "subtitle": "Roles, security and account status.",
+      "tidak_ada_body": "This account does not exist or is no longer available.",
+      "kembali": "Back to the user list"
+    },
+    "akun": {
+      "heading": "Account",
+      "tanpa_client": "Not bound to a client",
+      "dibuat": "Created",
+      "sandi": "Password",
+      "sandi_diganti": "Already replaced"
+    },
+    "keamanan": {
+      "heading": "Security",
+      "sso_sejak": "Linked since {{tanggal}}"
+    },
+    "diri": {
+      "ke_keamanan": "Manage in Account security",
+      "catatan": "This is your own account. Manage your password, MFA and SSO from Account security.",
+      "cabut_admin": "You cannot revoke the platform admin role from your own account.",
+      "nonaktif": "You cannot deactivate your own account."
+    },
+    "snackbar": {
+      "beri_peran": "Role granted to {{username}}",
+      "cabut_peran": "Role revoked from {{username}}",
+      "reset_sandi": "Password of {{username}} reset",
+      "reset_mfa": "MFA of {{username}} reset",
+      "lepas_sso": "SSO link of {{username}} removed",
+      "nonaktif": "{{username}} deactivated",
+      "aktif": "{{username}} activated"
+    },
+    "error": {
+      "diri_sendiri": "This action is not allowed on your own account. Use Account security.",
+      "reautentikasi": "The current password is wrong.",
+      "tidak_ada": "User not found.",
+      "keadaan": {
+        "umum": "The user's state has changed. The data was reloaded, try again.",
+        "peran_sudah_ada": "The user already holds this role.",
+        "peran_tidak_ada": "The user does not hold this role.",
+        "sudah_aktif": "The user is already active.",
+        "sudah_nonaktif": "The user is already inactive.",
+        "mfa_tidak_ada": "The user has no MFA to reset.",
+        "sso_tidak_ada": "The user has no SSO link to remove.",
+        "kata_sandi_dimatikan": "Password login is turned off for this account. A temporary password or removing the SSO link would leave it unable to sign in.",
+        "password_berubah": "An admin just reset your password. Sign in again with the temporary password from the admin."
+      },
+      "validasi": {
+        "username": {
+          "sudah_dipakai": "That username is taken. Choose another.",
+          "format": "The username format is not valid. Use lowercase a to z, digits, dots, underscores and hyphens, 3 to 100 characters."
+        },
+        "client_id": {
+          "tidak_ditemukan": "Client not found."
+        },
+        "alasan": {
+          "rentang": "The reason must be 10 to 500 characters."
+        },
+        "peran": {
+          "butuh_client": "Client owner needs a user bound to a client.",
+          "tidak_dikenal": "Unknown role.",
+          "sudah_dipakai": "This role is already selected. Each role can only be picked once."
+        },
+        "berlaku_sampai": {
+          "wajib": "The auditor role needs a valid-until date.",
+          "lewat": "The valid-until date must be in the future.",
+          "tidak_diizinkan": "The platform admin role cannot have a valid-until date."
+        },
+        "password_baru": {
+          "rentang": "The new password length is not accepted.",
+          "rentang_batas": "The new password length is not accepted. The limit is {{batas}} characters.",
+          "terlalu_umum": "The new password is too common. Choose another.",
+          "sama_dengan_lama": "The new password must differ from the old one.",
+          "wajib": "The new password is required."
+        }
+      }
+    }
+  },
+  "arsip": {
+    "page": {
+      "title": "Log archive restore",
+      "subtitle": "Restore old transaction logs from the archive so they can be searched in the NIK log search. Only you can see the result, and it is deleted automatically when it expires."
+    },
+    "form": {
+      "title": "New request",
+      "provider": "Provider",
+      "provider_help": "Choose the provider whose logs you want restored.",
+      "provider_placeholder": "Choose a provider",
+      "provider_error": "Choose a provider from the list.",
+      "range": "Date range (WIB)",
+      "range_help": "With a NIK up to {{bulan}} months, without a NIK up to {{hari}} days. Both dates count.",
+      "range_long": "The range is too long. Narrow the dates.",
+      "range_long_nik": "With a NIK, the range can be at most {{batas}} months.",
+      "range_long_all": "Without a NIK, the range can be at most {{batas}} days.",
+      "nik": "NIK (optional)",
+      "nik_help": "Filled in: only that NIK's rows are restored. Empty: every row in the range. The NIK is not stored, never goes into the URL, and this field is cleared after sending.",
+      "nik_error": "The NIK must be 16 digits, or leave it empty.",
+      "alasan": "Reason (10 to 500 characters)",
+      "alasan_help": "For example a ticket number or the purpose of the check. The reason is written to the access audit.",
+      "alasan_error": "The reason must be {{min}} to {{maks}} characters.",
+      "submit": "Request restore",
+      "sending": "Sending"
+    },
+    "error": {
+      "provider_tidak_ditemukan": "This provider is not known. Choose another provider from the list.",
+      "batas_aktif": "You have reached the limit of active restore requests (queued, running or ready). Wait for one to finish or expire, then try again.",
+      "kunci_hmac": "Some archive objects in this range use a NIK key version the server does not hold. Narrow the range, or ask a platform admin to install that key version.",
+      "layanan": "The restore service is not available. Try again later, or contact a platform admin if it keeps happening."
+    },
+    "snackbar": {
+      "queued": "Restore request queued"
+    },
+    "list": {
+      "title": "Your restore requests",
+      "filter": "Status",
+      "empty_filtered": "No requests have this status. Choose All statuses to see them all.",
+      "filter_all": "All statuses",
+      "empty_title": "No restore requests yet",
+      "empty_body": "Requests you make appear here with their status.",
+      "more": "Load more",
+      "polling": "Status refreshes automatically every {{detik}} seconds while a request is queued or running.",
+      "next_step": "Once the status is Ready to search, look for the rows in"
+    },
+    "col": {
+      "range": "Range",
+      "provider": "Provider",
+      "nik": "NIK",
+      "nik_all": "All rows",
+      "status": "Status",
+      "requested": "Requested",
+      "expires": "Expires",
+      "rows": "Rows restored",
+      "error_code": "Error code",
+      "empty": "None yet"
+    }
+  },
+  "akun": {
+    "keadaan": {
+      "tertutup": "Healthy",
+      "istirahat": "Resting",
+      "terbuka": "Open",
+      "setengah_terbuka": "Half open",
+      "istirahat_sampai": "Resting until {{waktu}}",
+      "istirahat_selesai": "Rest over",
+      "terbuka_sampai": "Open until {{waktu}}",
+      "terbuka_menunggu": "Open, waiting for a probe",
+      "memuat": "Loading…",
+      "tidak_tersedia": "Status unavailable"
+    },
+    "penjelasan": {
+      "tertutup": "The account receives requests as usual.",
+      "istirahat": "The account is not chosen until its rest ends.",
+      "terbuka": "The circuit breaker is open. The account is not chosen until one probe request succeeds.",
+      "setengah_terbuka": "One request is testing this account. No other request is sent to it."
+    },
+    "alasan": {
+      "label": "Last cause: {{alasan}}.",
+      "rate_limit": "the provider answered 429 (rate limit)",
+      "kuota_provider": "the provider quota is used up",
+      "auth": "the provider rejected authentication (401 or 403)",
+      "gagal_sementara": "repeated temporary failures (timeout, connection, or 5xx)",
+      "lainnya": "another cause"
+    }
   }
 }

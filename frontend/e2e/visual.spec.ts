@@ -1,5 +1,16 @@
-import { expect, stubSesi, test } from './fixtures';
-import type { Page } from '@playwright/test';
+import {
+  expect,
+  picuStepUp,
+  sampaiPemulihan,
+  sampaiQr,
+  stubKeamanan,
+  stubSegar,
+  stubSesi,
+  stubTanpaSesi,
+  test,
+  tungguAnimasiSelesai,
+} from './fixtures';
+import type { Locator, Page } from '@playwright/test';
 
 /**
  * Visual evidence at six widths (handoff spec section 4 / AC 1; ui-v3 ARC-363 §8 menambah 390).
@@ -83,7 +94,14 @@ const QUOTA = [
   },
 ];
 
+/**
+ * Jam dibekukan supaya layar yang memakai "hari ini" (rentang tanggal log dan audit) tidak berubah
+ * tiap hari. Hanya `Date` yang dibekukan; timer tetap jalan. Sesuai data sintetis 3 Nov 2026.
+ */
+const JAM_BEKU = new Date('2026-11-03T09:00:00.000Z');
+
 async function stub(page: Page, logPage: unknown = LOG_PAGE) {
+  await page.clock.setFixedTime(JAM_BEKU);
   await page.route('**/admin/v1/**', async (route) => {
     const url = route.request().url();
     // R-16: the payload answer must state `no-store`; the client rejects one that omits it.
@@ -98,6 +116,7 @@ async function stub(page: Page, logPage: unknown = LOG_PAGE) {
     if (url.includes('/payload')) return json(PAYLOAD, { 'cache-control': 'no-store' });
     if (url.includes('/audit')) return json(AUDIT_PAGE);
     if (url.includes('/kuota')) return json(QUOTA);
+    if (url.includes('/providers')) return json([]);
     if (url.includes('/upstream')) return json([]);
     return json(logPage);
   });
@@ -150,6 +169,7 @@ async function shoot(page: Page, screen: string, width: number) {
       expect(m.luap, `isi medan rentang meluap ${m.luap}px pada ${width}px`).toBeLessThanOrEqual(0);
     }
   }
+  await tungguAnimasiSelesai(page);
   await page.screenshot({
     path: `e2e/screenshots/${screen}@${width}.png`,
     fullPage: true,
@@ -351,6 +371,7 @@ const PROVIDER_V3 = {
 };
 
 const UPSTREAM = {
+  nama: 'upstream-contoh-a',
   upstream_pool_id: UP_ID,
   provider_id: PROVIDER_ID_V3,
   aktif: true,
@@ -379,6 +400,19 @@ const DOWNSTREAM = {
   prioritas: 1,
   ttl_antrean_detik: 86_400,
   upstream_pool_ids: [UP_ID],
+  strategi_rute: 'urutan',
+  rute: [
+    {
+      upstream_pool_id: UP_ID,
+      prioritas_rute: 1,
+      bobot: 1,
+      aktif: true,
+      alokasi_jenis: 'persen',
+      alokasi_nilai: 25,
+      sifat: 'reserved',
+      boleh_pinjam: false,
+    },
+  ],
   alokasi_jenis: 'persen',
   alokasi_nilai: 25,
   sifat: 'reserved',
@@ -386,6 +420,7 @@ const DOWNSTREAM = {
 
 const ENDPOINT = {
   endpoint_id: ENDPOINT_ID,
+  nama: 'Verifikasi NIK MPM',
   provider_id: PROVIDER_ID_V3,
   downstream_pool_id: DOWN_ID,
   parameter_literal: { TRESHOLD: '90' },
@@ -424,7 +459,104 @@ const CREDS = [
   },
 ];
 
+const ALLOWLIST = [
+  { domain: 'mpm.example.go.id', aktif: true },
+  { domain: 'lama.example.go.id', aktif: false },
+];
+
 const WEBHOOK = { aktif: true, webhook_url: 'https://client.example.test/hook', secret_versi: 2 };
+
+/** Dashboard monitoring (US-11): satu pool lengkap, satu pool dengan seri `null`, satu pool nol terukur. */
+const DASHBOARD = {
+  dihitung_pada: '2026-11-03T08:59:30Z',
+  upstream_pools: [
+    {
+      upstream_pool_id: UP_ID,
+      nama: 'dukcapil-utama',
+      percobaan: 1234,
+      galat: [
+        { error_class: 'timeout', jumlah: 17 },
+        { error_class: 'rate_limit_provider', jumlah: 3 },
+      ],
+      antrean: { queued: 41, dispatched: 5, in_flight: 2 },
+      umur_tertua_detik: 96.4,
+      keadaan: 'tertutup',
+      rute_dipilih: 120,
+    },
+    {
+      upstream_pool_id: '00000000-0000-4000-8000-0000000000b2',
+      nama: 'dukcapil-cadangan',
+      percobaan: 0,
+      galat: [],
+      antrean: { queued: 0, dispatched: 0, in_flight: 0 },
+      umur_tertua_detik: 0,
+      keadaan: 'terbuka',
+      rute_dipilih: 0,
+    },
+    {
+      upstream_pool_id: '00000000-0000-4000-8000-0000000000b3',
+      nama: 'dukcapil-baru',
+      percobaan: null,
+      galat: null,
+      antrean: { queued: null, dispatched: null, in_flight: null },
+      umur_tertua_detik: null,
+      keadaan: null,
+      rute_dipilih: null,
+    },
+  ],
+  webhook: {
+    terkirim: 900,
+    gagal_http: 11,
+    gagal_jaringan: 12,
+    ditolak_allowlist: 13,
+    gagal_internal: null,
+  },
+  dlq_pesan: 77,
+  data_balikan: { tertunda: 88, gagal_permanen: null },
+};
+
+const AMBANG = [
+  {
+    nama: 'kuota_peringatan',
+    nilai: 0.8,
+    satuan: 'rasio',
+    batas_min: 0.5,
+    batas_maks: 0.99,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'kuota_kritis',
+    nilai: 0.95,
+    satuan: 'rasio',
+    batas_min: 0.51,
+    batas_maks: 1,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'dlq_pesan',
+    nilai: 0,
+    satuan: 'pesan',
+    batas_min: 0,
+    batas_maks: 10000,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'kredensial_sisa_hari',
+    nilai: 30,
+    satuan: 'hari',
+    batas_min: 1,
+    batas_maks: 365,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'admin_mfa_aktif_min',
+    nilai: 2,
+    satuan: 'admin',
+    batas_min: 1,
+    batas_maks: 10,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+];
 
 const WEBHOOK_LOG = [
   {
@@ -439,6 +571,7 @@ const WEBHOOK_LOG = [
 
 /** Satu stub untuk semua path admin; jawaban dipilih dari path, bukan urutan pemanggilan. */
 async function stubSemua(page: Page, peran: string): Promise<void> {
+  await page.clock.setFixedTime(JAM_BEKU);
   await page.route('**/admin/v1/**', (route) => {
     const path = new URL(route.request().url()).pathname.replace('/admin/v1', '');
     const json = (body: unknown) =>
@@ -447,8 +580,24 @@ async function stubSemua(page: Page, peran: string): Promise<void> {
         headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
         body: JSON.stringify(body),
       });
+    if (/\/pratinjau-(nonaktif|cabut)$/.test(path)) {
+      return json({
+        akan_cancelled: 7,
+        akan_failed: 3,
+        dihitung_pada: '2026-11-03T07:30:00.000Z',
+        dipakai_oleh_downstream_pool_count: 2,
+        upstream_aktif_terakhir_untuk: path.startsWith('/upstream-pools')
+          ? [{ downstream_pool_id: DOWN_ID, nama: 'pool-hilir-contoh' }]
+          : null,
+      });
+    }
     if (path.startsWith('/auditor/audit-akses')) return json(AUDIT_V3);
     if (path.startsWith('/kuota')) return json(QUOTA_V3);
+    if (path.startsWith('/dashboard')) return json(DASHBOARD);
+    if (path.startsWith('/alert/ambang')) return json(AMBANG);
+    if (/^\/upstream-pools\/[^/]+\/kesehatan$/.test(path)) {
+      return json({ keadaan: 'tertutup', alasan: null, gagal_beruntun: 0, sampai: null });
+    }
     if (/^\/upstream-pools\/[^/]+$/.test(path)) return json(UPSTREAM);
     if (path.startsWith('/upstream-pools')) return json([UPSTREAM]);
     if (/^\/downstream-pools\/[^/]+$/.test(path)) return json(DOWNSTREAM);
@@ -458,6 +607,8 @@ async function stubSemua(page: Page, peran: string): Promise<void> {
     if (/^\/endpoints\/[^/]+$/.test(path)) return json(ENDPOINT);
     if (path.startsWith('/endpoints')) return json([ENDPOINT]);
     if (path.startsWith('/secrets')) return json(SECRETS);
+    if (path.startsWith('/webhook-allowlist')) return json(ALLOWLIST);
+    if (/^\/clients\/[^/]+\/endpoints$/.test(path)) return json({ endpoint_ids: [ENDPOINT_ID] });
     if (/^\/clients\/[^/]+\/credentials$/.test(path)) return json(CREDS);
     if (/^\/clients\/[^/]+\/webhook\/log$/.test(path)) return json(WEBHOOK_LOG);
     if (/^\/clients\/[^/]+\/webhook$/.test(path)) return json(WEBHOOK);
@@ -474,6 +625,8 @@ const RUTE_V3 = [
   { berkas: 'v3-nik', path: '/nik', peran: 'auditor' },
   { berkas: 'v3-audit', path: '/audit', peran: 'auditor' },
   { berkas: 'v3-kuota', path: '/kuota', peran: 'operator' },
+  { berkas: 'v3-dashboard', path: '/dashboard', peran: 'platform_admin' },
+  { berkas: 'v3-alert', path: '/alert', peran: 'platform_admin' },
   { berkas: 'v3-provider', path: '/provider', peran: 'platform_admin' },
   { berkas: 'v3-provider-form', path: `/provider/${PROVIDER_ID_V3}`, peran: 'platform_admin' },
   { berkas: 'v3-provider-baru', path: '/provider/baru', peran: 'platform_admin' },
@@ -481,6 +634,7 @@ const RUTE_V3 = [
   { berkas: 'v3-endpoint-form', path: `/endpoint/${ENDPOINT_ID}`, peran: 'platform_admin' },
   { berkas: 'v3-endpoint-baru', path: '/endpoint/baru', peran: 'platform_admin' },
   { berkas: 'v3-secret', path: '/secret', peran: 'platform_admin' },
+  { berkas: 'v3-webhook-allowlist', path: '/webhook-allowlist', peran: 'platform_admin' },
   { berkas: 'v3-client', path: '/client', peran: 'platform_admin' },
   { berkas: 'v3-client-detail', path: `/client/${CLIENT_ID}`, peran: 'platform_admin' },
   {
@@ -498,7 +652,26 @@ const RUTE_V3 = [
   { berkas: 'v3-notfound', path: '/halaman-tidak-ada', peran: 'platform_admin' },
 ] as const;
 
-const MFA_RAHASIA = 'CONTOHSECRETSINTETISBUKANASLI234';
+/** Kolom alasan dan tombol Batal serta konfirmasi berada utuh di viewport (tidak terpotong di 390). */
+async function expectFooterInViewport(
+  page: Page,
+  dialog: Locator,
+  alasan: string,
+  konfirmasi: string,
+): Promise<void> {
+  const vp = page.viewportSize()!;
+  for (const [label, el] of [
+    ['kolom alasan', dialog.getByLabel(alasan, { exact: true })],
+    ['tombol Batal', dialog.getByRole('button', { name: 'Batal', exact: true })],
+    [`tombol ${konfirmasi}`, dialog.getByRole('button', { name: konfirmasi, exact: true })],
+  ] as const) {
+    await expect(el, label).toBeInViewport({ ratio: 1 });
+    const box = await el.boundingBox();
+    expect(box!.x + box!.width, `${label} melewati tepi kanan ${vp.width}px`).toBeLessThanOrEqual(
+      vp.width + 0.5,
+    );
+  }
+}
 
 for (const width of [1440, 390] as const) {
   test.describe(`bukti visual ui-v3 @${width}`, () => {
@@ -515,38 +688,236 @@ for (const width of [1440, 390] as const) {
       });
     }
 
+    test(`v3-dialog-upstream @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/upstream?peran=platform_admin');
+      await page.getByRole('button', { name: /Nonaktifkan upstream pool/ }).click();
+      const dialog = page.getByRole('dialog', { name: 'Nonaktifkan upstream pool?' });
+      await expect(
+        dialog.getByText(/Request yang belum diteruskan tidak dibatalkan/),
+      ).toBeVisible();
+      await shoot(page, 'v3-dialog-upstream', width);
+    });
+
+    test(`v3-dialog-provider @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/provider/${PROVIDER_ID_V3}?peran=platform_admin`);
+      await page.getByRole('button', { name: 'Nonaktifkan provider' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Nonaktifkan provider?' });
+      await expect(dialog.getByText(/Rute langsung pulih/)).toBeVisible();
+      await shoot(page, 'v3-dialog-provider', width);
+    });
+
+    test(`v3-dialog-client-k20 @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/client/${CLIENT_ID}?peran=platform_admin`);
+      await page.getByRole('button', { name: 'Nonaktifkan client' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Nonaktifkan client?' });
+      await expect(
+        dialog.getByText('Semua request milik client ini ikut terdampak.'),
+      ).toBeVisible();
+      await expect(dialog.getByText(/7 request menunggu akan dibatalkan/)).toBeVisible();
+      await expectFooterInViewport(page, dialog, 'Alasan', 'Nonaktifkan client');
+      await shoot(page, 'v3-dialog-client-k20', width);
+    });
+
+    test(`v3-dialog-credential-revoke @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/client/${CLIENT_ID}/kredensial?peran=platform_admin`);
+      await page
+        .getByRole('button', { name: /Cabut kredensial/ })
+        .first()
+        .click();
+      const dialog = page.getByRole('dialog', { name: 'Cabut kredensial?' });
+      await expect(dialog.getByText(/Pencabutan tidak bisa dibatalkan/)).toBeVisible();
+      await expect(dialog.getByText(/7 request menunggu akan dibatalkan/)).toBeVisible();
+      await expectFooterInViewport(page, dialog, 'Alasan', 'Cabut kredensial');
+      await shoot(page, 'v3-dialog-credential-revoke', width);
+    });
+
+    test(`v3-dialog-payload-alasan @${width}`, async ({ page }) => {
+      await stubSemua(page, 'auditor');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/?peran=auditor');
+      await page.getByRole('button', { name: 'Lihat payload — TRX-2026-0042' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Alasan membuka payload' });
+      await expect(
+        dialog.getByText('Wajib diisi. Pembukaan payload tercatat di audit.'),
+      ).toBeVisible();
+      await expectFooterInViewport(page, dialog, 'Alasan membuka payload', 'Lihat payload');
+      await shoot(page, 'v3-dialog-payload-alasan', width);
+    });
+
+    test(`v3-dashboard-503 @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.route('**/admin/v1/dashboard**', (route) =>
+        route.fulfill({
+          status: 503,
+          headers: {
+            'content-type': 'application/problem+json',
+            'cache-control': 'no-store',
+            'retry-after': '5',
+          },
+          body: JSON.stringify({
+            title: 'Service Unavailable',
+            status: 503,
+            code: 'service_unavailable',
+          }),
+        }),
+      );
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/dashboard?peran=platform_admin');
+      await expect(page.getByText('Data monitoring tidak tersedia')).toBeVisible();
+      await shoot(page, 'v3-dashboard-503', width);
+    });
+
+    test(`v3-dashboard-kosong @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.route('**/admin/v1/dashboard**', (route) =>
+        route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+          body: JSON.stringify({ ...DASHBOARD, upstream_pools: [] }),
+        }),
+      );
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/dashboard?peran=platform_admin');
+      await expect(page.getByText('Belum ada upstream pool')).toBeVisible();
+      await shoot(page, 'v3-dashboard-kosong', width);
+    });
+
+    test(`v3-dialog-alert @${width}`, async ({ page }) => {
+      await stubSemua(page, 'platform_admin');
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/alert?peran=platform_admin');
+      await page
+        .getByRole('button', { name: 'Ubah ambang Peringatan bila kuota terpakai mencapai' })
+        .click();
+      const dialog = page.getByRole('dialog', {
+        name: 'Ubah ambang: Peringatan bila kuota terpakai mencapai',
+      });
+      await expect(dialog.getByText(/Tidak ada notifikasi yang dikirim/)).toBeVisible();
+      await expectFooterInViewport(page, dialog, 'Alasan perubahan', 'Simpan ambang');
+      await shoot(page, 'v3-dialog-alert', width);
+    });
+
     test(`v3-login @${width}`, async ({ page }) => {
+      await stubTanpaSesi(page);
       await page.setViewportSize({ width, height: 900 });
       await page.goto('/login');
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.locator('input[type="password"]')).toBeVisible();
       await shoot(page, 'v3-login', width);
     });
 
-    for (const langkah of ['mfa', 'daftar_mfa'] as const) {
-      test(`v3-${langkah} @${width}`, async ({ page }) => {
-        const json = (body: unknown) => ({
+    test(`v3-login-sso @${width}`, async ({ page }) => {
+      await stubTanpaSesi(page);
+      await page.route('**/admin/v1/auth/metode', (route) =>
+        route.fulfill({
           status: 200,
           headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-          body: JSON.stringify(body),
-        });
-        await page.route('**/admin/v1/auth/login', (route) => route.fulfill(json({ langkah })));
-        await page.route('**/admin/v1/auth/mfa/daftar', (route) =>
-          route.fulfill(
-            json({
-              otpauth_uri: `otpauth://totp/PoolRouter:a?secret=${MFA_RAHASIA}&issuer=PoolRouter`,
-              rahasia_base32: MFA_RAHASIA,
-            }),
-          ),
-        );
-        await page.setViewportSize({ width, height: 900 });
-        await page.goto('/login');
-        await page.getByRole('textbox').first().fill('a');
-        await page.locator('input[type="password"]').fill('b');
-        await page.locator('form button[type="submit"]').click();
-        await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-        await expect(page.locator('input[type="password"]')).toHaveCount(0);
-        await shoot(page, `v3-${langkah.replace('_', '-')}`, width);
-      });
-    }
+          body: JSON.stringify({ sso: true, password: 'semua' }),
+        }),
+      );
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/login');
+      await expect(page.getByRole('link', { name: 'Masuk' })).toBeVisible();
+      await expect(page.locator('input[type="password"]')).toHaveCount(0);
+      await shoot(page, 'v3-login-sso', width);
+    });
+
+    test(`v3-mfa @${width}`, async ({ page }) => {
+      await stubTanpaSesi(page);
+      await page.route('**/admin/v1/auth/login', (route) =>
+        route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+          body: JSON.stringify({ langkah: 'mfa' }),
+        }),
+      );
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/login');
+      await page.getByRole('textbox').first().fill('a');
+      await page.locator('input[type="password"]').fill('b');
+      await page.locator('form button[type="submit"]').click();
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(page.locator('input[type="password"]')).toHaveCount(0);
+      await shoot(page, 'v3-mfa', width);
+    });
+  });
+}
+
+/**
+ * Keamanan akun (ADR-0011): tujuh keadaan di 1440 dan 390. Jam dibekukan di 3 Nov 2026 oleh
+ * `stubKeamanan`; semua nilai MFA sintetis.
+ */
+for (const width of [1440, 390] as const) {
+  test.describe(`bukti visual keamanan @${width}`, () => {
+    test(`v3-keamanan-nonaktif @${width}`, async ({ page }) => {
+      await stubKeamanan(page, { aktif: false });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/keamanan');
+      await expect(page.getByRole('heading', { level: 1, name: 'Keamanan akun' })).toBeVisible();
+      await expect(page.getByText('Nonaktif')).toBeVisible();
+      await shoot(page, 'v3-keamanan-nonaktif', width);
+    });
+
+    test(`v3-keamanan-aktif @${width}`, async ({ page }) => {
+      await stubKeamanan(page, { aktif: true, sisa: 2 });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/keamanan');
+      await expect(page.getByText('Aktif sejak 3 Nov 2026')).toBeVisible();
+      await shoot(page, 'v3-keamanan-aktif', width);
+    });
+
+    test(`v3-keamanan-sandi @${width}`, async ({ page }) => {
+      await stubKeamanan(page, { aktif: false });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/keamanan');
+      await page.getByRole('button', { name: 'Aktifkan' }).click();
+      await expect(page.getByRole('heading', { name: 'Konfirmasi kata sandi' })).toBeVisible();
+      await shoot(page, 'v3-keamanan-sandi', width);
+    });
+
+    test(`v3-keamanan-qr @${width}`, async ({ page }) => {
+      await stubKeamanan(page, { aktif: false });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/keamanan');
+      await sampaiQr(page);
+      await expect(page.getByRole('heading', { name: 'Pindai kode QR' })).toBeVisible();
+      await shoot(page, 'v3-keamanan-qr', width);
+    });
+
+    test(`v3-keamanan-pemulihan @${width}`, async ({ page }) => {
+      await stubKeamanan(page, { aktif: false });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/keamanan');
+      await sampaiPemulihan(page);
+      await expect(page.getByText('CONTOHPM09')).toBeVisible();
+      await shoot(page, 'v3-keamanan-pemulihan', width);
+    });
+
+    test(`v3-keamanan-nonaktifkan @${width}`, async ({ page }) => {
+      await stubKeamanan(page, { aktif: true });
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/keamanan');
+      await page.getByRole('button', { name: 'Nonaktifkan' }).click();
+      await expect(
+        page.getByRole('alertdialog', { name: 'Nonaktifkan verifikasi dua langkah?' }),
+      ).toBeVisible();
+      await shoot(page, 'v3-keamanan-nonaktifkan', width);
+    });
+
+    test(`v3-keamanan-segar @${width}`, async ({ page }) => {
+      await stubSegar(page);
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/secret?peran=platform_admin');
+      await picuStepUp(page);
+      await shoot(page, 'v3-keamanan-segar', width);
+    });
   });
 }

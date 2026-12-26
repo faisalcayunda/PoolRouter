@@ -29,17 +29,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use poolrouter_core::config::{Component, Config, DbRole};
+use poolrouter_core::arsip::{
+    PembacaArsip, PembungkusDek, PembungkusKekAwal, PenyimpanArsip, S3, pastikan_sidik_kek,
+};
+use poolrouter_core::config::{ArsipConfig, Component, Config, KredensialBucket};
 use poolrouter_core::kuota::metrik::Komponen;
 use poolrouter_core::kuota::store::KuotaRedis;
-use poolrouter_core::queue::{StatusKonsumen, nama_antrean_upstream};
+use poolrouter_core::nik_hmac::{KunciNikHmac, pastikan_sidik};
+use poolrouter_core::queue::{
+    ANTREAN_ARSIP, JobConsumer, QueueError, StatusKonsumen, nama_antrean_upstream,
+};
 use poolrouter_core::retry::AcakAwsLc;
 use poolrouter_core::runtime::{self, DependencyReadiness};
 use poolrouter_core::secret::Brankas;
 use poolrouter_queue_apalis::{ApalisQueue, PREFETCH_BAWAAN, TOLERANSI_LIVENESS};
+use poolrouter_worker::arsip::{HasilUnit, JobArsip, PREFETCH_ARSIP};
 use poolrouter_worker::handler::Handler;
 use poolrouter_worker::konsumen;
 use poolrouter_worker::liveness::tunggu_mati;
+use poolrouter_worker::restore::JobRestore;
 use poolrouter_worker::upstream::PemanggilReqwest;
 use redis::IntoConnectionInfo;
 use secrecy::ExposeSecret;
@@ -52,6 +60,9 @@ const TIMEOUT_AKUISISI: Duration = Duration::from_secs(5);
 
 /// Interval baca ulang daftar upstream pool.
 const INTERVAL_DAFTAR_POOL: Duration = Duration::from_secs(60);
+
+/// Seberapa sering worker restore memeriksa tabel permintaan.
+const INTERVAL_RESTORE: Duration = Duration::from_secs(5);
 
 /// Seberapa sering pengawas memeriksa liveness. Toleransi 90 detik sudah
 /// ada di [`StatusKonsumen`]; ini hanya menambah keterlambatan deteksi.
@@ -83,7 +94,7 @@ async fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let readiness = match DependencyReadiness::from_config(Component::Worker, &cfg) {
+    let readiness = match DependencyReadiness::from_config(&cfg) {
         Ok(readiness) => readiness,
         Err(err) => {
             tracing::error!(component = "worker", error = %err, "readiness setup failed");
@@ -116,6 +127,12 @@ async fn jalankan(cfg: &Config, status: Arc<StatusKonsumen>) -> Result<(), Strin
     });
 
     let pool = pg_pool(cfg)?;
+    poolrouter_core::skema::pastikan_skema(
+        &pool,
+        poolrouter_core::skema::PERCOBAAN_BAWAAN,
+        poolrouter_core::skema::JEDA_BAWAAN,
+    )
+    .await?;
     let redis = redis_client(cfg)?;
     let koneksi_redis = redis::aio::ConnectionManager::new(redis)
         .await
@@ -127,7 +144,7 @@ async fn jalankan(cfg: &Config, status: Arc<StatusKonsumen>) -> Result<(), Strin
     let kek = cfg
         .secrets
         .get("POOLROUTER_KEK")
-        .ok_or("POOLROUTER_KEK_FILE missing")?;
+        .ok_or("POOLROUTER_KEK missing")?;
     let brankas = Brankas::dari_isi_kek(kek.expose_secret()).map_err(|e| e.to_string())?;
     let handler = Arc::new(Handler::baru(
         pool.clone(),
@@ -143,11 +160,16 @@ async fn jalankan(cfg: &Config, status: Arc<StatusKonsumen>) -> Result<(), Strin
             .map_err(|e| e.to_string())?
             .dengan_penghenti(berhenti.clone())
             .dengan_prefetch(prefetch())
-            .dengan_status(status),
+            .dengan_status(Arc::clone(&status)),
     );
 
     let mut sudah: HashSet<Uuid> = HashSet::new();
     let mut consumer = tokio::task::JoinSet::new();
+    if let Some(arsip) = cfg.arsip.as_ref() {
+        mulai_jalur_arsip(cfg, arsip, &berhenti, &status, &mut consumer).await?;
+    } else {
+        tracing::info!("worker: jalur arsip mati (POOLROUTER_ARSIP_* tidak diisi)");
+    }
     loop {
         match daftar_pool(&pool).await {
             Ok(daftar) => {
@@ -178,6 +200,155 @@ async fn jalankan(cfg: &Config, status: Arc<StatusKonsumen>) -> Result<(), Strin
     }
     tracing::info!("worker berhenti");
     Ok(())
+}
+
+/// Jalur arsip (BE-4): consumer `pr.jobs.arsip` dengan peran `pr_job_arsip`, dan loop restore dengan peran
+/// `pr_restore`. Dua pool terpisah dari pool `pr_worker` (ADR-0006 bagian 8 butir 1). Keduanya berhenti lewat
+/// token `berhenti` dan ikut di-join saat shutdown.
+///
+/// Consumer arsip memakai koneksi broker sendiri dengan prefetch [`PREFETCH_ARSIP`] (1), bukan prefetch consumer upstream
+/// (bawaan 4): satu unit arsip hidup di memori sekaligus (sampai beberapa kali ukuran provider-hari terbesar), jadi satu
+/// pesan, satu provider, satu unit pada satu waktu per proses worker.
+///
+/// Kunci HMAC NIK dicocokkan dengan sidik yang tercatat di basis data sebelum apa pun jalan (S5): kunci lain berarti
+/// pseudonim yang tidak cocok dengan arsip dan audit yang ada, jadi worker menolak start.
+async fn mulai_jalur_arsip(
+    cfg: &Config,
+    arsip: &ArsipConfig,
+    berhenti: &CancellationToken,
+    status: &Arc<StatusKonsumen>,
+    tugas: &mut tokio::task::JoinSet<()>,
+) -> Result<(), String> {
+    // Two clients, two bucket credentials (ADR-0006 amendment): the archive lane's may put, get and head, the restore
+    // lane's may only get and head. The restore code is handed the read trait alone, so it cannot reach `put`.
+    let klien_s3 = |k: &KredensialBucket, jalur: &str| {
+        S3::dari_pengaturan(
+            &arsip.bucket,
+            arsip.endpoint.as_deref(),
+            &arsip.region,
+            arsip.allow_http,
+            k.access_key_id.expose_secret(),
+            k.secret_access_key.expose_secret(),
+            format!("bucket {} ({jalur})", arsip.bucket),
+        )
+        .map_err(|e| e.to_string())
+    };
+    let penyimpan: Arc<dyn PenyimpanArsip> = Arc::new(klien_s3(&arsip.job, "arsip")?);
+    let pembaca_restore: Arc<dyn PembacaArsip> = Arc::new(klien_s3(&arsip.restore, "restore")?);
+    let pembungkus: Arc<dyn PembungkusDek> = Arc::new(
+        PembungkusKekAwal::dari_isi_kek(arsip.kek.expose_secret()).map_err(|e| e.to_string())?,
+    );
+    let kunci_nik = Arc::new(
+        KunciNikHmac::dari_secret(arsip.nik_hmac_key.expose_secret()).map_err(|e| e.to_string())?,
+    );
+    let pool_job = pg_pool(cfg)?;
+    pastikan_sidik(&pool_job, &kunci_nik)
+        .await
+        .map_err(|e| format!("POOLROUTER_NIK_HMAC_KEY ditolak: {e}"))?;
+    pastikan_sidik_kek(&pool_job, &*pembungkus)
+        .await
+        .map_err(|e| format!("POOLROUTER_ARSIP_KEK ditolak: {e}"))?;
+    let job = Arc::new(JobArsip::baru(
+        pool_job,
+        Arc::clone(&penyimpan),
+        Arc::clone(&pembungkus),
+        kunci_nik,
+    ));
+    let antrean = Arc::new(
+        ApalisQueue::connect(&rabbitmq_uri(cfg)?)
+            .await
+            .map_err(|e| e.to_string())?
+            .dengan_penghenti(berhenti.clone())
+            .dengan_prefetch(PREFETCH_ARSIP)
+            .dengan_status(Arc::clone(status)),
+    );
+    let restore = Arc::new(JobRestore::baru(pg_pool(cfg)?, pembaca_restore, pembungkus));
+
+    tugas.spawn(async move {
+        tracing::info!(antrean = ANTREAN_ARSIP, "worker: consumer arsip mulai");
+        let hasil = antrean
+            .run(ANTREAN_ARSIP, move |provider_id| {
+                let job = Arc::clone(&job);
+                async move {
+                    arsipkan_provider(&job, provider_id).await;
+                    Ok::<(), QueueError>(())
+                }
+            })
+            .await;
+        if let Err(galat) = hasil {
+            tracing::error!(error = %galat, "worker: consumer arsip berhenti");
+        }
+    });
+
+    let berhenti = berhenti.clone();
+    tugas.spawn(async move {
+        tracing::info!("worker: loop restore mulai");
+        loop {
+            match restore.jalankan_siklus().await {
+                Ok(r) if !(r.siap.is_empty() && r.gagal.is_empty() && r.kedaluwarsa == 0) => {
+                    tracing::info!(
+                        siap = r.siap.len(),
+                        gagal = r.gagal.len(),
+                        kedaluwarsa = r.kedaluwarsa,
+                        "restore: siklus selesai"
+                    );
+                }
+                Ok(_) => {}
+                Err(galat) => tracing::warn!(error = %galat, "restore: siklus gagal"),
+            }
+            tokio::select! {
+                _ = berhenti.cancelled() => break,
+                _ = tokio::time::sleep(INTERVAL_RESTORE) => {}
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Satu pesan arsip: unit yang jatuh tempo, lalu pelepasan baris yang tadinya ditahan data balikan. Hasil dicatat ke log; pesan selalu di-ack. Kegagalan satu unit tidak boleh menjadi pesan DLQ yang
+/// menumpuk setiap siklus controller: controller menerbitkan ulang provider yang masih punya unit jatuh tempo, itulah
+/// jadwal coba ulangnya. Log tidak memuat NIK, payload, atau kunci.
+async fn arsipkan_provider(job: &JobArsip, provider_id: Uuid) {
+    match job.jalankan_provider(provider_id).await {
+        Ok(hasil) => {
+            for (tanggal, h) in hasil {
+                match h {
+                    Ok(HasilUnit::Selesai { baris, dihapus }) => {
+                        tracing::info!(provider_id = %provider_id, tanggal = %tanggal, baris, dihapus, "arsip: unit selesai");
+                    }
+                    Ok(HasilUnit::Dilewati(alasan)) => {
+                        tracing::debug!(provider_id = %provider_id, tanggal = %tanggal, alasan = ?alasan, "arsip: unit dilewati");
+                    }
+                    Err(galat) => {
+                        tracing::error!(provider_id = %provider_id, tanggal = %tanggal, error = %galat, "arsip: unit gagal");
+                    }
+                }
+            }
+        }
+        Err(galat) => {
+            tracing::error!(provider_id = %provider_id, error = %galat, "arsip: daftar unit gagal dibaca");
+        }
+    }
+    // The second pass: rows data balikan held at the first pass and no longer holds (same message, same lane: switching
+    // the archive lane off stops it with the rest).
+    match job.lepas_ditahan_provider(provider_id).await {
+        Ok(hasil) => {
+            for (tanggal, h) in hasil {
+                match h {
+                    Ok(dilepas) if dilepas > 0 => {
+                        tracing::info!(provider_id = %provider_id, tanggal = %tanggal, dilepas, "arsip: baris tahanan data balikan dilepas");
+                    }
+                    Ok(_) => {}
+                    Err(galat) => {
+                        tracing::error!(provider_id = %provider_id, tanggal = %tanggal, error = %galat, "arsip: pelepasan baris tahanan gagal");
+                    }
+                }
+            }
+        }
+        Err(galat) => {
+            tracing::error!(provider_id = %provider_id, error = %galat, "arsip: daftar unit pelepasan gagal dibaca");
+        }
+    }
 }
 
 /// Saat liveness gagal: tandai `mati`, hentikan consumer lewat `berhenti`
@@ -222,18 +393,14 @@ fn prefetch() -> u16 {
         .unwrap_or(PREFETCH_BAWAAN)
 }
 
+/// Pool lazy. Job arsip dan restore membuka pool sendiri (akun basis data yang sama) hanya bila jalur arsip menyala.
 fn pg_pool(cfg: &Config) -> Result<sqlx::PgPool, String> {
-    let role = DbRole::Worker;
-    let password = cfg
-        .postgres
-        .password(role)
-        .ok_or_else(|| format!("missing password for the {} role", role.role_name()))?;
     let opts = PgConnectOptions::new()
         .host(&cfg.postgres.host)
         .port(cfg.postgres.port)
         .database(&cfg.postgres.name)
-        .username(role.role_name())
-        .password(password)
+        .username(&cfg.postgres.user)
+        .password(cfg.postgres.password())
         .ssl_mode(ssl_mode(&cfg.postgres.sslmode)?);
     Ok(PgPoolOptions::new()
         .max_connections(10)

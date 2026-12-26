@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/m3/Button';
+import { Checkbox } from '../../components/m3/Checkbox';
 import { Dialog } from '../../components/m3/Dialog';
 import { Select, SelectItem } from '../../components/m3/Select';
 import { TextArea, TextField } from '../../components/m3/TextField';
@@ -27,6 +28,7 @@ const ERROR_KEY = {
   duplikat: 'provider.rules.editor.error.duplikat',
   bilangan: 'provider.rules.editor.error.bilangan',
   rentang: 'provider.rules.editor.error.rentang',
+  pesan_panjang: 'provider.rules.editor.error.pesan_panjang',
 } as const;
 
 const NONE = 'none';
@@ -84,6 +86,7 @@ export function RuleDialog({
       }}
       title={initial ? t('provider.rules.editor.title_edit') : t('provider.rules.editor.title_add')}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={
         <>
           <Button variant="text" onPress={onCancel}>
@@ -107,6 +110,18 @@ export function RuleDialog({
           value={draft.nilai}
           onChange={(v) => set('nilai', v)}
         />
+        <div className="flex flex-col gap-1">
+          <Checkbox
+            isSelected={draft.wajib}
+            onChange={(v) => set('wajib', v)}
+            aria-describedby="rule-wajib-help"
+          >
+            {t('provider.rules.editor.wajib')}
+          </Checkbox>
+          <p id="rule-wajib-help" className="typescale-body-small px-1 text-on-surface-variant">
+            {t('provider.rules.editor.wajib_help')}
+          </p>
+        </div>
         <Select
           label={t('provider.rules.editor.jenis')}
           selectedKey={draft.jenis === '' ? NONE : draft.jenis}
@@ -164,6 +179,16 @@ export function RuleDialog({
             value={draft.formatTanggal}
             onChange={(v) => set('formatTanggal', v)}
             {...err('formatTanggal')}
+          />
+        ) : null}
+        {draft.jenis !== '' ? (
+          <TextField
+            label={t('provider.rules.editor.message')}
+            description={t('provider.rules.editor.message_help')}
+            value={draft.pesan}
+            onChange={(v) => set('pesan', v)}
+            maxLength={200}
+            {...err('pesan')}
           />
         ) : null}
       </div>

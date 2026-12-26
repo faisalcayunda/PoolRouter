@@ -85,6 +85,7 @@ const PROVIDER = {
 };
 
 const UPSTREAM = {
+  nama: 'upstream-contoh-a',
   upstream_pool_id: UP_ID,
   provider_id: PROVIDER_ID,
   aktif: true,
@@ -113,6 +114,19 @@ const DOWNSTREAM = {
   prioritas: 1,
   ttl_antrean_detik: 86_400,
   upstream_pool_ids: [UP_ID],
+  strategi_rute: 'urutan',
+  rute: [
+    {
+      upstream_pool_id: UP_ID,
+      prioritas_rute: 1,
+      bobot: 1,
+      aktif: true,
+      alokasi_jenis: 'persen',
+      alokasi_nilai: 25,
+      sifat: 'reserved',
+      boleh_pinjam: false,
+    },
+  ],
   alokasi_jenis: 'persen',
   alokasi_nilai: 25,
   sifat: 'reserved',
@@ -120,6 +134,7 @@ const DOWNSTREAM = {
 
 const ENDPOINT = {
   endpoint_id: ENDPOINT_ID,
+  nama: 'Verifikasi NIK MPM',
   provider_id: PROVIDER_ID,
   downstream_pool_id: DOWN_ID,
   parameter_literal: { TRESHOLD: '90' },
@@ -158,6 +173,11 @@ const CREDS = [
   },
 ];
 
+const ALLOWLIST = [
+  { domain: 'mpm.example.go.id', aktif: true },
+  { domain: 'lama.example.go.id', aktif: false },
+];
+
 const WEBHOOK = { aktif: true, webhook_url: 'https://client.example.test/hook', secret_versi: 2 };
 
 const WEBHOOK_LOG = [
@@ -183,6 +203,9 @@ async function stubSemua(page: Page, peran: string): Promise<void> {
       });
     if (path.startsWith('/auditor/audit-akses')) return json(AUDIT_PAGE);
     if (path.startsWith('/kuota')) return json(QUOTA);
+    if (/^\/upstream-pools\/[^/]+\/kesehatan$/.test(path)) {
+      return json({ keadaan: 'tertutup', alasan: null, gagal_beruntun: 0, sampai: null });
+    }
     if (/^\/upstream-pools\/[^/]+$/.test(path)) return json(UPSTREAM);
     if (path.startsWith('/upstream-pools')) return json([UPSTREAM]);
     if (/^\/downstream-pools\/[^/]+$/.test(path)) return json(DOWNSTREAM);
@@ -192,6 +215,8 @@ async function stubSemua(page: Page, peran: string): Promise<void> {
     if (/^\/endpoints\/[^/]+$/.test(path)) return json(ENDPOINT);
     if (path.startsWith('/endpoints')) return json([ENDPOINT]);
     if (path.startsWith('/secrets')) return json(SECRETS);
+    if (path.startsWith('/webhook-allowlist')) return json(ALLOWLIST);
+    if (/^\/clients\/[^/]+\/endpoints$/.test(path)) return json({ endpoint_ids: [ENDPOINT_ID] });
     if (/^\/clients\/[^/]+\/credentials$/.test(path)) return json(CREDS);
     if (/^\/clients\/[^/]+\/webhook\/log$/.test(path)) return json(WEBHOOK_LOG);
     if (/^\/clients\/[^/]+\/webhook$/.test(path)) return json(WEBHOOK);
@@ -223,6 +248,7 @@ const RUTE: Rute[] = [
   { path: `/endpoint/${ENDPOINT_ID}`, peran: ADMIN, form: true },
   { path: '/endpoint/baru', peran: ADMIN, form: true },
   { path: '/secret', peran: ADMIN },
+  { path: '/webhook-allowlist', peran: ADMIN },
   { path: '/client', peran: ADMIN },
   { path: `/client/${CLIENT_ID}`, peran: ADMIN, form: true },
   { path: `/client/${CLIENT_ID}/kredensial`, peran: ADMIN },
@@ -401,7 +427,7 @@ for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(`/client/${CLIENT_ID}?peran=${ADMIN}`);
       await siap(page);
-      const simpan = page.getByRole('button', { name: 'Simpan' });
+      const simpan = page.getByRole('button', { name: 'Simpan', exact: true });
       const nonaktifkan = page.getByRole('button', { name: 'Nonaktifkan client' });
       await expect(simpan).toBeVisible();
       await expect(nonaktifkan).toBeVisible();

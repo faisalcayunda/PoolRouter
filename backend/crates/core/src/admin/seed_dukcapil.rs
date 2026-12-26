@@ -30,6 +30,32 @@ pub const SEED_ENDPOINT: &str = "seed-dukcapil-endpoint";
 
 const ALASAN_SEED: &str = "seed dukcapil sintetis dev/ci (ARC-237)";
 const KUOTA_HARIAN_SEED: i32 = 1000;
+/// Laju, porsi sync, dan jeda seed. Nilainya sah menurut `UpstreamPoolConfig::validate` (jeda di bawah
+/// `3_600_000 / rate_limit_per_jam` ms) dan dipetakan ke `parameter_dispatch` dengan bentuk yang sama
+/// dengan upsert admin (`KonfigurasiAdmin::gabung_ke`); uji di `webserver::admin::pool` mengunci
+/// keduanya. Tanpa jendela `rate`, skrip token menolak argumen dan pool dilewati dispatcher.
+pub const RATE_LIMIT_PER_JAM_SEED: i64 = 3600;
+pub const PORSI_SYNC_SEED: f64 = 0.2;
+pub const JEDA_MIN_MS_SEED: i64 = 0;
+pub const JEDA_MAKS_MS_SEED: i64 = 500;
+pub const AMBANG_BERDAMPINGAN_SEED: i64 = 4;
+
+/// `upstream_pool.parameter_dispatch` untuk pool seed: satu jendela `tph` dari `RATE_LIMIT_PER_JAM_SEED`,
+/// jeda acak, konkurensi, dan `konfigurasi_admin` supaya GET admin mengembalikan angka yang sama.
+pub fn parameter_dispatch_seed() -> Value {
+    json!({
+        "rate": { "tph": { "t_mikro": 3_600_000_000_i64 / RATE_LIMIT_PER_JAM_SEED, "burst": 1 } },
+        "jeda_acak_min_mikro": JEDA_MIN_MS_SEED * 1_000,
+        "jeda_acak_maks_mikro": JEDA_MAKS_MS_SEED * 1_000,
+        "maks_konkurensi": AMBANG_BERDAMPINGAN_SEED,
+        "konfigurasi_admin": {
+            "rate_limit_per_jam": RATE_LIMIT_PER_JAM_SEED,
+            "jeda_min": JEDA_MIN_MS_SEED,
+            "jeda_maks": JEDA_MAKS_MS_SEED,
+            "ambang_berdampingan": AMBANG_BERDAMPINGAN_SEED,
+        }
+    })
+}
 /// Kunci advisory untuk menyerialkan dua seed yang berjalan bersamaan ("POOLSDKP").
 const KUNCI_SEED_DUKCAPIL: i64 = 0x504f_4f4c_5344_4b50;
 
@@ -58,14 +84,7 @@ pub fn dokumen_provider() -> Value {
         "base_url": "https://dukcapil-sintetis.example.test/api",
         "body_template": TEMPLATE_SEED,
         "parameters": parameter,
-        "respons_skema": {
-            "parser": "status_skor",
-            "literal": [
-                { "teks": "Sesuai", "status": "sesuai" },
-                { "teks": "Tidak Sesuai", "status": "tidak_sesuai" }
-            ],
-            "parameter_output": [{ "nama": "NAMA_LGKP" }]
-        },
+        "respons_skema": {},
         "tls_trust": "system",
         "log_mode": "metadata_only"
     })
@@ -189,13 +208,16 @@ pub async fn seed_dukcapil(
         None => {
             let id = Uuid::now_v7();
             sqlx::query(
-                "INSERT INTO upstream_pool (upstream_pool_id, provider_id, nama, kuota_harian) \
-                 VALUES ($1, $2, $3, $4)",
+                "INSERT INTO upstream_pool \
+                 (upstream_pool_id, provider_id, nama, kuota_harian, porsi_sync_maks, parameter_dispatch) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(id)
             .bind(provider)
             .bind(SEED_UPSTREAM)
             .bind(KUOTA_HARIAN_SEED)
+            .bind(PORSI_SYNC_SEED)
+            .bind(sqlx::types::Json(parameter_dispatch_seed()))
             .execute(&mut *tx)
             .await?;
             catat(

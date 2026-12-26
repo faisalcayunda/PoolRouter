@@ -1,10 +1,12 @@
 //! Header constraints that the `params(..)`/`headers(..)` attributes cannot
 //! express, applied as `Modify` passes after the documents are assembled.
 
-/// `Idempotency-Key` bounds (ADR-0001 section 4.1): 1–128 printable ASCII
-/// characters. The attribute syntax only carries a type and a description, so
-/// `minLength`, `maxLength` and `pattern` are attached here.
-pub const IDEMPOTENCY_POLA: &str = "^[ -~]{1,128}$";
+/// `Idempotency-Key` bounds (ADR-0001 section 4.1): 1 to 128 visible ASCII
+/// characters, 0x21 to 0x7E, no space (the same set as the `request.idempotency_key`
+/// CHECK and `downstream::intake::baca_idempotency_key`). The attribute syntax only
+/// carries a type and a description, so `minLength`, `maxLength` and `pattern` are
+/// attached here.
+pub const IDEMPOTENCY_POLA: &str = "^[!-~]{1,128}$";
 
 /// Apply the `Idempotency-Key` bounds to every header of that name.
 pub fn rapi_idempotency_key(openapi: &mut utoipa::openapi::OpenApi) {
@@ -56,13 +58,12 @@ pub fn rapi_idempotency_key(openapi: &mut utoipa::openapi::OpenApi) {
 /// accepts a free-form map. The set is applied here instead.
 pub const TERTUTUP: &[&str] = &[
     "SubmitRequest",
-    "FieldInput",
-    "FieldMetadata",
-    "HasilElemen",
-    "SyncResult",
+    "InputField",
+    "MetadataField",
+    "ProviderResponse",
     "EnqueueResponse",
     "RequestStatus",
-    "EndpointKontrak",
+    "EndpointContract",
     "TokenResponse",
     "SesiStatus",
     "Me",

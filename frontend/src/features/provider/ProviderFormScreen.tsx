@@ -7,7 +7,6 @@ import { Card } from '../../components/m3/Card';
 import { InlineAlert } from '../../components/m3/InlineAlert';
 import { Select, SelectItem } from '../../components/m3/Select';
 import { StatusLabel } from '../../components/m3/StatusLabel';
-import { Switch } from '../../components/m3/Switch';
 import { Tab, TabList, TabPanel, Tabs } from '../../components/m3/Tabs';
 import { TextArea, TextField } from '../../components/m3/TextField';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
@@ -16,6 +15,7 @@ import { errorMessage, LoadingState, PageHeader, QueryError } from '../common/pa
 import { useRole } from '../common/RoleContext';
 import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
+import { NonaktifkanDialog } from '../pool/NonaktifkanDialog';
 import { Forbidden } from './Forbidden';
 import { FieldGrid, SectionCard, SELECT_FILL } from '../common/layout';
 import { FormSection } from './FormSection';
@@ -33,6 +33,7 @@ import {
   parsePins,
   serverErrors,
   TLS_TRUST,
+  isPlainHttp,
   toProviderConfig,
   type DraftErrors,
   type DraftField,
@@ -40,6 +41,7 @@ import {
   type ProviderDraft,
 } from './providerForm';
 import { parseParameters, serializeParameters, type ParameterRule } from './ruleEditor';
+import { useMfaSegar } from '../auth/useMfaSegar';
 
 /** Tab detail provider (Penpot F0 / S03a, S03, S04, S03b, S04b); urutan = urutan di layar. */
 const TABS = ['umum', 'template', 'parameter', 'respons', 'endpoint'] as const;
@@ -74,7 +76,6 @@ const FIELD_TAB: Record<DraftField, ProviderTab> = {
   alasan: 'umum',
   body_template: 'template',
   parameters: 'parameter',
-  respons_skema: 'respons',
   data_balikan: 'respons',
 };
 
@@ -160,8 +161,9 @@ interface ProviderFormProps {
   initial: Provider | null;
 }
 
-function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
+function ProviderForm({ client: clientProp, initial }: ProviderFormProps): ReactNode {
   const { t, i18n } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const snackbar = useSnackbar();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
   const [current, setCurrent] = useState<Provider | null>(initial);
@@ -176,6 +178,8 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
   const pendingFocus = useRef<DraftField | null>(null);
   /** Editor rule terbuka: `index` null = parameter baru. */
   const [ruleDialog, setRuleDialog] = useState<{ index: number | null } | null>(null);
+  const [deactivating, setDeactivating] = useState(false);
+  const [activating, setActivating] = useState(false);
 
   const mode = current ? 'update' : 'create';
   useDocumentTitle(t('title.page.provider'));
@@ -223,6 +227,21 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
     focusField(field);
   });
 
+  async function aktifkan() {
+    if (!current || activating) return;
+    setActivating(true);
+    setFailure(null);
+    try {
+      const saved = await client.aktifkanProvider(current.provider_id);
+      setCurrent({ ...current, aktif: saved.aktif });
+      snackbar.notify(t('provider.activate.done', { nama: current.nama }));
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      setActivating(false);
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (saving) return;
@@ -268,6 +287,7 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
   }
 
   const invalidCount = Object.keys(errors).length;
+  const plainHttp = isPlainHttp(draft.base_url);
   const err = (field: DraftField) => {
     const issue = errors[field];
     return {
@@ -292,6 +312,7 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
 
   return (
     <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
+      {dialogMfa}
       <PageHeader
         title={current ? current.nama : t('provider.page.add')}
         subtitle={tDynamic(i18n, TAB_SUBTITLE[tab])}
@@ -390,7 +411,7 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
 
             <FormSection
               title={t('provider.general.method_auth.title')}
-              help={t('provider.general.auth.help')}
+              help={t('provider.general.method_auth.help')}
             >
               <FieldGrid>
                 <div data-field="metode">
@@ -410,22 +431,6 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                     ))}
                   </Select>
                 </div>
-                {/* Pilihan autentikasi belum ada di kontrak API: tampil seperti di Penpot, tidak bisa diubah. */}
-                <div className="flex flex-col gap-1">
-                  <Select
-                    className={SELECT_FILL}
-                    label={t('provider.general.auth.label')}
-                    selectedKey="body"
-                    isDisabled
-                  >
-                    <SelectItem id="body" textValue={t('provider.general.auth.body')}>
-                      {t('provider.general.auth.body')}
-                    </SelectItem>
-                  </Select>
-                  <p className="typescale-body-small text-on-surface-variant">
-                    {t('provider.api_pending')}
-                  </p>
-                </div>
               </FieldGrid>
             </FormSection>
 
@@ -434,24 +439,43 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
               help={t('provider.general.security.help')}
             >
               <FieldGrid>
-                <div data-field="tls_trust">
-                  <Select
-                    className={SELECT_FILL}
-                    label={t('provider.form.tls.label')}
-                    selectedKey={draft.tls_trust}
-                    onSelectionChange={(key) => {
-                      const found = TLS_TRUST.find((v) => v === key);
-                      if (found) set('tls_trust', found);
-                    }}
-                  >
-                    {TLS_TRUST.map((v) => (
-                      <SelectItem key={v} id={v}>
-                        {tDynamic(i18n, `provider.form.tls.${v}`)}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                </div>
-                {draft.tls_trust === 'ca_kustom' ? (
+                {plainHttp ? (
+                  <div className="col-span-full">
+                    <InlineAlert tone="warning" heading={t('provider.form.tls.http_warning.title')}>
+                      {t('provider.form.tls.http_warning.body')}
+                    </InlineAlert>
+                  </div>
+                ) : null}
+                {!plainHttp ? (
+                  <div data-field="tls_trust">
+                    <Select
+                      className={SELECT_FILL}
+                      label={t('provider.form.tls.label')}
+                      selectedKey={draft.tls_trust}
+                      onSelectionChange={(key) => {
+                        const found = TLS_TRUST.find((v) => v === key);
+                        if (found) set('tls_trust', found);
+                      }}
+                    >
+                      {TLS_TRUST.map((v) => (
+                        <SelectItem key={v} id={v}>
+                          {tDynamic(i18n, `provider.form.tls.${v}`)}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                  </div>
+                ) : null}
+                {!plainHttp && draft.tls_trust === 'tanpa_verifikasi' ? (
+                  <div className="col-span-full">
+                    <InlineAlert
+                      tone="warning"
+                      heading={t('provider.form.tls.tanpa_verifikasi_warning.title')}
+                    >
+                      {t('provider.form.tls.tanpa_verifikasi_warning.body')}
+                    </InlineAlert>
+                  </div>
+                ) : null}
+                {!plainHttp && draft.tls_trust === 'ca_kustom' ? (
                   <div data-field="tls_ca_pem" className="col-span-full">
                     <TextArea
                       label={t('provider.form.tls_ca_pem.label')}
@@ -464,7 +488,7 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                     />
                   </div>
                 ) : null}
-                {draft.tls_trust === 'pin_spki' ? (
+                {!plainHttp && draft.tls_trust === 'pin_spki' ? (
                   <div data-field="tls_pin_spki" className="col-span-full flex flex-col gap-3">
                     <TextArea
                       label={t('provider.form.tls_pin_spki.label')}
@@ -519,17 +543,6 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
               </FieldGrid>
             </FormSection>
 
-            <FormSection
-              title={t('provider.general.flag.title')}
-              help={t('provider.general.flag.help')}
-            >
-              {/* Penanda blend belum ada di kontrak API: saklar tampil nonaktif. */}
-              <Switch isDisabled>{t('provider.general.flag.switch')}</Switch>
-              <p className="typescale-body-medium text-on-surface-variant">
-                {`${t('provider.general.flag.note')} (${t('provider.api_pending')})`}
-              </p>
-            </FormSection>
-
             {current ? (
               <FormSection
                 title={t('provider.general.status.title')}
@@ -539,10 +552,25 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                   <StatusLabel tone={current.aktif ? 'success' : 'neutral'}>
                     {current.aktif ? t('common.state.active') : t('provider.list.inactive')}
                   </StatusLabel>
-                  {/* Belum ada operasi nonaktifkan provider di API. */}
-                  <Button variant="outlined" isDisabled>
-                    {t('provider.page.deactivate')}
-                  </Button>
+                  {/* Nonaktifkan lewat dialog K-20 (pratinjau, alasan, konfirmasi); aktifkan langsung (ADR-0001 3a.1). */}
+                  {current.aktif ? (
+                    <Button
+                      variant="outlined"
+                      destructive
+                      isDisabled={activating}
+                      onPress={() => setDeactivating(true)}
+                    >
+                      {t('provider.page.deactivate')}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outlined"
+                      isDisabled={activating}
+                      onPress={() => void aktifkan()}
+                    >
+                      {activating ? t('provider.form.saving') : t('provider.page.activate')}
+                    </Button>
+                  )}
                 </div>
               </FormSection>
             ) : null}
@@ -604,20 +632,35 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                   <table className="w-full border-collapse text-left">
                     <caption className="sr-only">{t('provider.rules.caption')}</caption>
                     <thead>
-                      <tr className="typescale-label-small text-on-surface-variant">
-                        <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
+                      <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
+                        <th
+                          scope="col"
+                          className="border-b border-outline-variant px-4 py-1.5 font-semibold"
+                        >
                           {t('provider.rules.col.param')}
                         </th>
-                        <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
+                        <th
+                          scope="col"
+                          className="border-b border-outline-variant px-4 py-1.5 font-semibold"
+                        >
+                          {t('provider.rules.col.wajib')}
+                        </th>
+                        <th
+                          scope="col"
+                          className="border-b border-outline-variant px-4 py-1.5 font-semibold"
+                        >
                           {t('provider.rules.col.type')}
                         </th>
-                        <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
+                        <th
+                          scope="col"
+                          className="border-b border-outline-variant px-4 py-1.5 font-semibold"
+                        >
                           {t('provider.rules.col.value')}
                         </th>
-                        <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
-                          {t('provider.rules.col.status')}
-                        </th>
-                        <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
+                        <th
+                          scope="col"
+                          className="border-b border-outline-variant px-4 py-1.5 font-semibold"
+                        >
                           {t('provider.rules.col.action')}
                         </th>
                       </tr>
@@ -635,6 +678,14 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                             {rule.nama}
                           </td>
                           <td
+                            data-label={t('provider.rules.col.wajib')}
+                            className="typescale-body-medium px-5 py-4 align-middle"
+                          >
+                            {rule.wajib
+                              ? t('provider.rules.wajib_ya')
+                              : t('provider.rules.wajib_tidak')}
+                          </td>
+                          <td
                             data-label={t('provider.rules.col.type')}
                             className="typescale-body-medium px-5 py-4 align-middle"
                           >
@@ -645,12 +696,6 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                             className="typescale-body-medium px-5 py-4 align-middle text-on-surface-variant"
                           >
                             {ruleValueLabel(i18n, rule) ?? t('provider.rules.not_set')}
-                          </td>
-                          <td
-                            data-label={t('provider.rules.col.status')}
-                            className="typescale-body-medium px-5 py-4 align-middle text-on-surface-variant"
-                          >
-                            {t('provider.api_pending')}
                           </td>
                           <td
                             data-label={t('provider.rules.col.action')}
@@ -680,7 +725,7 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
             </Card>
             <Card variant="container" className="flex flex-col gap-4 p-6">
               <div className="flex flex-col gap-1">
-                <h2 className="typescale-title-large text-primary-text">
+                <h2 className="typescale-title-large text-brand-navy">
                   {t('provider.rules.panel_title')}
                 </h2>
                 <p className="typescale-body-medium text-on-surface-variant">
@@ -713,25 +758,9 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
 
         <TabPanel id="respons" shouldForceMount className="pt-4">
           <div className="flex flex-col gap-6">
-            <Card variant="container" className="p-6">
-              <div className="flex flex-col gap-3 rounded-large border border-outline-variant bg-surface p-4">
-                <div data-field="respons_skema">
-                  <TextArea
-                    label={t('provider.schema.label')}
-                    description={t('provider.schema.help')}
-                    value={draft.respons_skema}
-                    onChange={(v) => set('respons_skema', v)}
-                    rows={6}
-                    textAreaClassName="font-code"
-                    {...err('respons_skema')}
-                  />
-                </div>
-              </div>
-            </Card>
-
             {showDataBalikan ? (
               <Card variant="container" className="flex flex-col gap-4 p-6">
-                <h2 className="typescale-title-large text-primary-text">
+                <h2 className="typescale-title-large text-brand-navy">
                   {t('provider.form.data_balikan.heading')}
                 </h2>
                 <div data-field="data_balikan">
@@ -746,47 +775,13 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
                   />
                 </div>
               </Card>
-            ) : null}
-
-            <SectionCard
-              title={t('provider.schema.table_title')}
-              actions={
-                // Kode respons belum ada di kontrak API: tombol tampil nonaktif.
-                <Button isDisabled>{t('provider.schema.add_code')}</Button>
-              }
-            >
-              <div className="table-card">
-                <table className="w-full border-collapse text-left">
-                  <caption className="sr-only">{t('provider.schema.table_title')}</caption>
-                  <thead>
-                    <tr className="typescale-label-small text-on-surface-variant">
-                      <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
-                        {t('provider.schema.col.code_full')}
-                      </th>
-                      <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
-                        {t('provider.schema.col.status')}
-                      </th>
-                      <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
-                        {t('provider.schema.col.middleware')}
-                      </th>
-                      <th scope="col" className="border-b border-outline-variant px-5 py-3.5">
-                        {t('provider.schema.col.category')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td
-                        colSpan={4}
-                        className="typescale-body-medium px-5 py-6 text-on-surface-variant"
-                      >
-                        {t('provider.api_pending')}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </SectionCard>
+            ) : (
+              <Card variant="container" className="p-6">
+                <p className="typescale-body-medium text-on-surface-variant">
+                  {t('provider.schema.help')}
+                </p>
+              </Card>
+            )}
           </div>
         </TabPanel>
 
@@ -799,6 +794,28 @@ function ProviderForm({ client, initial }: ProviderFormProps): ReactNode {
         </TabPanel>
       </Tabs>
       <SnackbarRegion queue={snackbar.queue} />
+      {deactivating && current ? (
+        <NonaktifkanDialog
+          kind="provider"
+          title={t('risk.provider.title')}
+          loadPreview={(signal) =>
+            client.pratinjauNonaktifProvider(current.provider_id, { signal })
+          }
+          onConfirm={(alasan) => client.nonaktifkanProvider(current.provider_id, alasan)}
+          onClose={() => setDeactivating(false)}
+          onDone={(hasil) => {
+            setDeactivating(false);
+            setCurrent({ ...current, aktif: false });
+            snackbar.notify(
+              t('provider.deactivate.done', {
+                nama: current.nama,
+                dibatalkan: hasil.jumlah_cancelled,
+                gagal: hasil.jumlah_failed,
+              }),
+            );
+          }}
+        />
+      ) : null}
       {ruleDialog ? (
         <RuleDialog
           initial={ruleDialog.index === null ? null : (rules?.[ruleDialog.index] ?? null)}
@@ -855,9 +872,10 @@ function EndpointTab({
             variant="container"
             className="flex flex-col items-start gap-4 p-6"
           >
-            <h2 className="typescale-title-large text-primary-text">
+            <h2 className="typescale-title-large text-brand-navy">{endpoint.nama}</h2>
+            <p className="typescale-body-small text-on-surface-variant">
               {`${t('endpoint.form.constants.title')} ${provider?.nama ?? ''}`}
-            </h2>
+            </p>
             <TextField
               label="TRESHOLD"
               value={endpoint.parameter_literal['TRESHOLD'] ?? ''}

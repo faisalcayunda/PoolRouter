@@ -143,7 +143,9 @@ test.describe('S11 log transaksi (auditor)', () => {
     const confirm = dialog.getByRole('button', { name: 'Lihat payload' });
     await expect(confirm).toBeEnabled();
     await confirm.click();
-    await expect(dialog.getByText('Alasan wajib diisi dengan 10–500 karakter.')).toBeVisible();
+    await expect(
+      dialog.getByText('Alasan wajib diisi dengan 10 sampai 500 karakter.'),
+    ).toBeVisible();
     expect(calls.filter((c) => c.url.includes('/auditor/payload'))).toHaveLength(0);
 
     await dialog.getByLabel('Alasan membuka payload').fill('Tindak lanjut aduan W-2026-09');

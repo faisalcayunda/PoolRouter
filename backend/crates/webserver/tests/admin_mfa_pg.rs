@@ -1,5 +1,5 @@
-//! The two-step login and MFA enrollment over HTTP against real PostgreSQL and
-//! Redis (ARC-128, ADR-0006 §9, AC-9..AC-14).
+//! The two-step login over HTTP against real PostgreSQL and Redis (ARC-128, ADR-0006 §9, AC-9..AC-14,
+//! ADR-0011). Self-service enrolment, disabling and step-up are in `admin_mfa_mandiri_pg.rs`.
 //!
 //! The seam is the admin `Router` from `admin::sesi::router(state)`, driven with
 //! `tower::ServiceExt::oneshot` and real cookies and `Origin` headers — the same
@@ -18,11 +18,12 @@ use axum::body::{Body, to_bytes};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use poolrouter_core::admin::mfa::totp;
+use poolrouter_core::admin::mfa::{Konteks, totp};
 use poolrouter_core::admin::origin::AsalUi;
 use poolrouter_core::admin::password::{KebijakanPassword, ParameterArgon2, hash_password};
 use poolrouter_core::admin::pra_sesi::UMUR_DETIK;
 use poolrouter_core::admin::sesi_store::SesiStore;
+use poolrouter_core::audit::Peran;
 use poolrouter_core::secret::Brankas;
 use poolrouter_webserver::admin::pembatas::PembatasLogin;
 use poolrouter_webserver::admin::sesi::{AdminState, COOKIE_SESI, router};
@@ -53,14 +54,11 @@ struct Uji {
     jam: Arc<Mutex<DateTime<Utc>>>,
     username: String,
     pengguna_id: Uuid,
-    /// A second account, referenced by the enrollment flow's issuer column.
-    #[allow(dead_code)]
-    penerbit_id: Uuid,
 }
 
-/// A user with the given roles and a known password, plus an issuer account
-/// (the contract forbids a user issuing its own registration code, MF-10 ii).
-async fn siapkan(peran: &[&str], mfa_wajib: bool) -> Uji {
+/// A user with the given roles and a known password, plus two accounts that propose and approve the
+/// role grants (A-02: nobody grants a role to themselves).
+async fn siapkan(peran: &[&str]) -> Uji {
     let url = std::env::var("POOLROUTER_TEST_DATABASE_URL").expect(
         "POOLROUTER_TEST_DATABASE_URL belum diset; jalankan lewat `make -C backend uji-pg`",
     );
@@ -138,7 +136,6 @@ async fn siapkan(peran: &[&str], mfa_wajib: bool) -> Uji {
         PembatasLogin::baru(redis::Client::open(redis_url.clone()).unwrap(), KUNCI_HMAC),
         Brankas::dari_isi_kek(&"5a".repeat(32)).unwrap(),
         redis::Client::open(redis_url).unwrap(),
-        mfa_wajib,
     )
     .dengan_jam(Arc::new({
         let jam = jam.clone();
@@ -152,7 +149,6 @@ async fn siapkan(peran: &[&str], mfa_wajib: bool) -> Uji {
         jam,
         username,
         pengguna_id: uid,
-        penerbit_id: penerbit,
     }
 }
 
@@ -218,19 +214,6 @@ impl Uji {
             })
     }
 
-    /// Issue a registration code the enrollment flow will accept (AC-8).
-    async fn kode_pendaftaran(&self) -> String {
-        let store = poolrouter_core::admin::mfa::MfaStore::baru(
-            self.pool.clone(),
-            Brankas::dari_isi_kek(&"5a".repeat(32)).unwrap(),
-        );
-        let (_, kode) = store
-            .terbit_kode_daftar(self.penerbit_id, self.pengguna_id, t0())
-            .await
-            .unwrap();
-        kode.expose().to_owned()
-    }
-
     /// Seed an active MFA enrollment and return its base32 secret, so the
     /// verification path can be tested without going through enrollment. The
     /// secret is written by the store, so the ciphertext really decrypts.
@@ -239,13 +222,16 @@ impl Uji {
             self.pool.clone(),
             Brankas::dari_isi_kek(&"5a".repeat(32)).unwrap(),
         );
-        let pendaftaran = store.daftar(self.pengguna_id).await.unwrap();
+        let konteks = Konteks {
+            pengguna_id: self.pengguna_id,
+            peran: Peran::Auditor,
+            sesi_id: Uuid::now_v7(),
+            sumber_ip: "203.0.113.9".into(),
+        };
+        let pendaftaran = store.daftar(&konteks, t0()).await.unwrap();
         let rahasia = pendaftaran.rahasia().to_owned();
         let kode = self.kode_sekarang(&rahasia);
-        store
-            .konfirmasi(self.pengguna_id, &kode, t0())
-            .await
-            .unwrap();
+        store.konfirmasi(&konteks, &kode, t0()).await.unwrap();
         // Anti-replay (MF-03): the confirmation spent step 0, so move the clock
         // forward one step before the test logs in and needs a fresh code.
         self.maju(Duration::seconds(30));
@@ -253,68 +239,93 @@ impl Uji {
     }
 }
 
-// --- AC-9: password alone never issues a session for MFA roles --------------
+// --- AC-9, ADR-0011: the code step is decided by TOTP status, never by role ------------
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn auditor_tanpa_mfa_mendapat_langkah_daftar_dan_token_pra_sesi() {
-    let u = siapkan(&["auditor"], true).await;
-    let (status, headers, body) = u.login(PASSWORD).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["langkah"], "daftar_mfa");
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).expect("cookie pra-sesi");
-    assert!(!token.is_empty());
-    // No session cookie at all.
-    assert!(Uji::cookie(&headers, COOKIE_SESI).is_none());
-    // The pre-session cookie is hardened like the session cookie.
-    let raw = headers
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .find(|v| v.starts_with(COOKIE_PRA_SESI))
-        .unwrap()
-        .to_owned();
-    assert!(raw.contains("HttpOnly") && raw.contains("Secure") && raw.contains("SameSite=Strict"));
-    assert!(raw.contains(&format!("Max-Age={UMUR_DETIK}")));
-    assert!(raw.contains("Path=/"));
-    // AC-2: no-store on this response too.
-    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+async fn pengguna_tanpa_totp_login_satu_langkah_tanpa_stempel_untuk_semua_peran() {
+    // MFA is optional for every role: no pre-session, a session at once, and the session carries
+    // no MFA stamp.
+    for peran in ["auditor", "platform_admin", "operator", "client_owner"] {
+        let u = siapkan(&[peran]).await;
+        let (status, headers, _) = u.login(PASSWORD).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{peran}");
+        let sesi = Uji::cookie(&headers, COOKIE_SESI).unwrap_or_else(|| panic!("{peran}: sesi"));
+        assert!(Uji::cookie(&headers, COOKIE_PRA_SESI).is_none(), "{peran}");
+        let stempel: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT mfa_terverifikasi_at FROM admin_session WHERE token_sha256 = decode($1, 'hex')",
+        )
+        .bind(hash_dari(&sesi))
+        .fetch_one(&u.pool)
+        .await
+        .unwrap();
+        assert!(stempel.is_none(), "{peran}: tanpa TOTP tidak ada stempel");
+    }
 }
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn operator_tetap_login_satu_langkah_walau_mfa_wajib() {
-    let u = siapkan(&["operator"], true).await;
-    let (status, headers, _) = u.login(PASSWORD).await;
-    // AC-9's policy covers auditor/platform_admin; operator is untouched.
+async fn pengguna_dengan_totp_selalu_mendapat_langkah_mfa_untuk_semua_peran() {
+    // Regression of login.rs:102 (the early return when MFA was not mandatory): an enrolled
+    // user must be asked for the code whatever the role.
+    for peran in ["auditor", "platform_admin", "operator", "client_owner"] {
+        let u = siapkan(&[peran]).await;
+        u.pasang_mfa_aktif().await;
+        let (status, headers, body) = u.login(PASSWORD).await;
+        assert_eq!(status, StatusCode::OK, "{peran}");
+        assert_eq!(body["langkah"], "mfa", "{peran}");
+        let token = Uji::cookie(&headers, COOKIE_PRA_SESI).expect("cookie pra-sesi");
+        assert!(!token.is_empty());
+        // No session cookie at all.
+        assert!(Uji::cookie(&headers, COOKIE_SESI).is_none(), "{peran}");
+        // The pre-session cookie is hardened like the session cookie.
+        let raw = headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|v| v.starts_with(COOKIE_PRA_SESI))
+            .unwrap()
+            .to_owned();
+        assert!(
+            raw.contains("HttpOnly") && raw.contains("Secure") && raw.contains("SameSite=Strict")
+        );
+        assert!(raw.contains(&format!("Max-Age={UMUR_DETIK}")));
+        assert!(raw.contains("Path=/"));
+        // AC-2: no-store on this response too.
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    }
+}
+
+#[tokio::test]
+#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
+async fn totp_tertunda_belum_menjadi_langkah_mfa() {
+    // A secret that was never confirmed is not a factor: the password alone still logs in.
+    let u = siapkan(&["auditor"]).await;
+    let store = poolrouter_core::admin::mfa::MfaStore::baru(
+        u.pool.clone(),
+        Brankas::dari_isi_kek(&"5a".repeat(32)).unwrap(),
+    );
+    store
+        .daftar(
+            &Konteks {
+                pengguna_id: u.pengguna_id,
+                peran: Peran::Auditor,
+                sesi_id: Uuid::now_v7(),
+                sumber_ip: "203.0.113.9".into(),
+            },
+            t0(),
+        )
+        .await
+        .unwrap();
+    let (status, _, _) = u.login(PASSWORD).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(Uji::cookie(&headers, COOKIE_SESI).is_some());
-    assert!(Uji::cookie(&headers, COOKIE_PRA_SESI).is_none());
-}
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn policy_mati_membuat_auditor_login_satu_langkah() {
-    let u = siapkan(&["auditor"], false).await;
-    let (status, headers, _) = u.login(PASSWORD).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(Uji::cookie(&headers, COOKIE_SESI).is_some());
-}
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn auditor_terdaftar_mendapat_langkah_mfa() {
-    let u = siapkan(&["auditor"], true).await;
-    u.pasang_mfa_aktif().await;
-    let (status, _, body) = u.login(PASSWORD).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["langkah"], "mfa");
 }
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn password_salah_tetap_401_tanpa_token_pra_sesi() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
+    u.pasang_mfa_aktif().await;
     let (status, headers, _) = u.login("kata-sandi-salah").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(Uji::cookie(&headers, COOKIE_PRA_SESI).is_none());
@@ -325,14 +336,15 @@ async fn password_salah_tetap_401_tanpa_token_pra_sesi() {
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn kode_salah_generik_dan_kelima_menghanguskan_token() {
-    let u = siapkan(&["auditor"], true).await;
+async fn kode_salah_generik_dan_bucket_mengunci_sebelum_token_hangus() {
+    let u = siapkan(&["auditor"]).await;
     let rahasia = u.pasang_mfa_aktif().await;
     let (_, headers, _) = u.login(PASSWORD).await;
     let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
     let cookie = format!("{COOKIE_PRA_SESI}={token}");
 
-    // Four failures keep the token; the fifth destroys it.
+    // The login took the first slot of the user's bucket (5 per window, shared with the password
+    // and the self-service calls), so four wrong codes are verified and generic...
     for _ in 0..4 {
         let (status, _, body) = u
             .kirim(
@@ -343,19 +355,21 @@ async fn kode_salah_generik_dan_kelima_menghanguskan_token() {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         // Generic: no hint which code kind failed.
-        assert_eq!(body["kode"], "kredensial_salah");
+        assert_eq!(body["code"], "invalid_credentials");
     }
-    let (status, _, body) = u
+    // ...and the next attempt is refused before any code work (AC-11).
+    let (status, headers, body) = u
         .kirim(
             "/admin/v1/auth/mfa",
             Some(&cookie),
             Some(serde_json::json!({ "kode": "000000" })),
         )
         .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["kode"], "kredensial_salah");
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["code"], "login_rate_limited");
+    assert!(headers.get(header::RETRY_AFTER).is_some());
 
-    // The token is gone: even a valid code is refused now (AC-11).
+    // Locked: even a valid code is refused now.
     let kode_sah = u.kode_sekarang(&rahasia);
     let (status, _, _) = u
         .kirim(
@@ -364,13 +378,13 @@ async fn kode_salah_generik_dan_kelima_menghanguskan_token() {
             Some(serde_json::json!({ "kode": kode_sah })),
         )
         .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn kode_totp_sah_menerbitkan_sesi_dengan_mfa_terverifikasi() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
     let rahasia = u.pasang_mfa_aktif().await;
     let (_, headers, _) = u.login(PASSWORD).await;
     let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
@@ -408,7 +422,7 @@ async fn kode_totp_sah_menerbitkan_sesi_dengan_mfa_terverifikasi() {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn token_pra_sesi_hanya_bisa_dipakai_sekali() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
     let rahasia = u.pasang_mfa_aktif().await;
     let (_, headers, _) = u.login(PASSWORD).await;
     let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
@@ -438,7 +452,7 @@ async fn token_pra_sesi_hanya_bisa_dipakai_sekali() {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn token_kedaluwarsa_setelah_lima_menit() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
     let rahasia = u.pasang_mfa_aktif().await;
     let (_, headers, _) = u.login(PASSWORD).await;
     let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
@@ -462,7 +476,7 @@ async fn token_kedaluwarsa_setelah_lima_menit() {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn tanpa_cookie_pra_sesi_auth_mfa_401() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
     let (status, _, _) = u
         .kirim(
             "/admin/v1/auth/mfa",
@@ -475,26 +489,8 @@ async fn tanpa_cookie_pra_sesi_auth_mfa_401() {
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn token_daftar_mfa_ditolak_di_auth_mfa() {
-    let u = siapkan(&["auditor"], true).await;
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    // The user has no active MFA, so this is a `daftar_mfa` token; AC-10 says
-    // `/auth/mfa` must refuse it rather than verify anything.
-    let (status, _, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa",
-            Some(&format!("{COOKIE_PRA_SESI}={token}")),
-            Some(serde_json::json!({ "kode": "123456" })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn percobaan_kode_tercatat_di_audit_login() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
     u.pasang_mfa_aktif().await;
     let (_, headers, _) = u.login(PASSWORD).await;
     let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
@@ -522,31 +518,34 @@ async fn percobaan_kode_tercatat_di_audit_login() {
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn setiap_respons_auth_tanpa_tembolok() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
     let (_, _, _) = u.login(PASSWORD).await;
-    let (_, headers, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa",
-            None,
-            Some(serde_json::json!({ "kode": "123456" })),
-        )
-        .await;
-    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
-    let (_, headers, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            None,
-            Some(serde_json::json!({ "kode_pendaftaran": "AAAA" })),
-        )
-        .await;
-    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    for path in [
+        "/admin/v1/auth/mfa",
+        "/admin/v1/auth/me/mfa/daftar",
+        "/admin/v1/auth/me/mfa/daftar/konfirmasi",
+        "/admin/v1/auth/me/mfa/nonaktifkan",
+        "/admin/v1/auth/me/mfa/kode-pemulihan",
+        "/admin/v1/auth/me/mfa/verifikasi",
+    ] {
+        // Without any cookie: the 401 must not be cacheable either.
+        let (status, headers, _) = u
+            .kirim(path, None, Some(serde_json::json!({ "kode": "123456" })))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).unwrap(),
+            "no-store",
+            "{path}"
+        );
+    }
 }
 
-// --- AC-3: no code, secret, URI or recovery code in the log ------------------
+// --- AC-3: no password, code, secret, URI, recovery code or token in the log ----------
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn kode_dan_secret_tidak_muncul_di_log() {
+async fn kode_secret_kata_sandi_dan_token_tidak_muncul_di_log() {
     use tracing_subscriber::fmt::MakeWriter;
 
     #[derive(Clone, Default)]
@@ -564,7 +563,6 @@ async fn kode_dan_secret_tidak_muncul_di_log() {
     impl<'a> MakeWriter<'a> for Penyangga {
         type Writer = Penulis;
         fn make_writer(&'a self) -> Self::Writer {
-            let _ = self.0.lock().map(|mut b| b.clear());
             Penulis(Arc::clone(&self.0))
         }
     }
@@ -577,28 +575,109 @@ async fn kode_dan_secret_tidak_muncul_di_log() {
         .finish();
     let _penjaga = tracing::subscriber::set_default(subscriber);
 
-    let u = siapkan(&["auditor"], true).await;
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let cookie = format!("{COOKIE_PRA_SESI}={token}");
+    let u = siapkan(&["auditor"]).await;
+    let (status, headers, _) = u.login(PASSWORD).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let sesi = Uji::cookie(&headers, COOKIE_SESI).unwrap();
+    let cookie = format!("{COOKIE_SESI}={sesi}");
 
-    let kode_daftar = u.kode_pendaftaran().await;
+    // Wrong password first, so the failure paths are logged too.
+    let (status, _, _) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/daftar",
+            Some(&cookie),
+            Some(serde_json::json!({ "password": "kata-sandi-salah-sekali" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     let (status, _, body) = u
         .kirim(
-            "/admin/v1/auth/mfa/daftar",
+            "/admin/v1/auth/me/mfa/daftar",
             Some(&cookie),
-            Some(serde_json::json!({ "kode_pendaftaran": kode_daftar })),
+            Some(serde_json::json!({ "password": PASSWORD })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     let uri = body["otpauth_uri"].as_str().unwrap().to_owned();
     let rahasia = body["rahasia_base32"].as_str().unwrap().to_owned();
 
-    // A wrong code forces the failure log paths too.
+    let (status, _, _) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/daftar/konfirmasi",
+            Some(&cookie),
+            Some(serde_json::json!({ "kode_totp": "000000" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let kode_totp = u.kode_sekarang(&rahasia);
+    let (status, _, body) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/daftar/konfirmasi",
+            Some(&cookie),
+            Some(serde_json::json!({ "kode_totp": kode_totp })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let kode_pemulihan: Vec<String> = body["kode_pemulihan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kode_pemulihan.len(), 10);
+
+    // Step-up with a wrong code, then with a recovery code; regenerate; disable with a wrong
+    // password: every path that handles a secret runs.
+    let (status, _, _) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/verifikasi",
+            Some(&cookie),
+            Some(serde_json::json!({ "kode": "000000" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/verifikasi",
+            Some(&cookie),
+            Some(serde_json::json!({ "kode_pemulihan": kode_pemulihan[0] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    u.maju(Duration::seconds(60));
+    let kode_lagi = u.kode_sekarang(&rahasia);
+    let (status, _, body) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/kode-pemulihan",
+            Some(&cookie),
+            Some(serde_json::json!({ "password": PASSWORD, "kode": kode_lagi })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let kode_baru: Vec<String> = body["kode_pemulihan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    let (status, _, _) = u
+        .kirim(
+            "/admin/v1/auth/me/mfa/nonaktifkan",
+            Some(&cookie),
+            Some(
+                serde_json::json!({ "password": "bukan-kata-sandi-yang-benar", "kode": "000000" }),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // And the second step of a login with a wrong code.
+    let (_, headers, _) = u.login(PASSWORD).await;
+    let pra = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
     let (status, _, _) = u
         .kirim(
             "/admin/v1/auth/mfa",
-            Some(&cookie),
+            Some(&format!("{COOKIE_PRA_SESI}={pra}")),
             Some(serde_json::json!({ "kode": "000000" })),
         )
         .await;
@@ -606,199 +685,67 @@ async fn kode_dan_secret_tidak_muncul_di_log() {
 
     let log = String::from_utf8(penyangga.0.lock().unwrap().clone()).unwrap();
     assert!(!log.is_empty(), "penangkap log bekerja");
-    // AC-3: none of the sensitive values reached the log.
-    assert!(!log.contains(&rahasia), "secret tidak boleh muncul di log");
-    assert!(!log.contains(&uri), "URI otpauth tidak boleh muncul di log");
+    let mut rahasia_log: Vec<(&str, &str)> = vec![
+        ("secret TOTP", rahasia.as_str()),
+        ("URI otpauth", uri.as_str()),
+        ("kata sandi", PASSWORD),
+        ("kata sandi salah", "kata-sandi-salah-sekali"),
+        ("kode TOTP", kode_totp.as_str()),
+        ("kode TOTP kedua", kode_lagi.as_str()),
+        ("token sesi", sesi.as_str()),
+        ("token pra-sesi", pra.as_str()),
+    ];
+    for k in kode_pemulihan.iter().chain(kode_baru.iter()) {
+        rahasia_log.push(("kode pemulihan", k.as_str()));
+    }
+    for (nama, nilai) in rahasia_log {
+        assert!(!log.contains(nilai), "{nama} tidak boleh muncul di log");
+    }
     assert!(!log.contains("otpauth://"), "URI tidak boleh muncul di log");
-    assert!(
-        !log.contains(&kode_daftar),
-        "kode pendaftaran tidak boleh di log"
-    );
-    assert!(
-        !log.contains(PASSWORD),
-        "kata sandi tidak boleh muncul di log"
-    );
 }
 
-// --- AC-12: enrollment needs a registration code ---------------------------
+// --- AC-14: /auth/me carries the mfa object, the login method and the SSO link -----------
 
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn daftar_mengembalikan_uri_otpauth_sekali() {
-    let u = siapkan(&["auditor"], true).await;
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let kode_daftar = u.kode_pendaftaran().await;
-    let (status, _, body) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            Some(&format!("{COOKIE_PRA_SESI}={token}")),
-            Some(serde_json::json!({ "kode_pendaftaran": kode_daftar })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let uri = body["otpauth_uri"].as_str().unwrap();
-    assert!(uri.starts_with("otpauth://totp/PoolRouter:"));
-    assert!(uri.contains("issuer=PoolRouter"));
-    assert!(!uri.contains("http"));
-    // AC-3: the secret is in the body only, under the dedicated field.
-    assert!(!body["rahasia_base32"].as_str().unwrap().is_empty());
+async fn ambil_me(u: &Uji, cookie: &str) -> Value {
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/admin/v1/auth/me")
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    let res = u.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
 }
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn daftar_tanpa_kode_atau_kode_salah_ditolak() {
-    let u = siapkan(&["auditor"], true).await;
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let cookie = format!("{COOKIE_PRA_SESI}={token}");
-
-    // A wrong code: refused, and the refusal is on record (AC-12).
-    let (status, _, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            Some(&cookie),
-            Some(serde_json::json!({ "kode_pendaftaran": "ZZZZZZZZZZZZZZZZ" })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let ditolak: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_akses WHERE aksi = 'daftar_mfa' AND hasil = 'ditolak'",
-    )
-    .fetch_one(&u.su)
-    .await
-    .unwrap();
-    assert!(ditolak >= 1, "penolakan daftar_mfa harus tercatat");
-
-    // A missing body is 422, not a silent success.
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token2 = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let (status, _, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            Some(&format!("{COOKIE_PRA_SESI}={token2}")),
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-}
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn kode_pendaftaran_milik_orang_lain_ditolak() {
-    let lain = siapkan(&["auditor"], true).await;
-    let u = siapkan(&["auditor"], true).await;
-    // A code issued to another user must not start this user's enrollment.
-    let kode_asing = lain.kode_pendaftaran().await;
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let (status, _, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            Some(&format!("{COOKIE_PRA_SESI}={token}")),
-            Some(serde_json::json!({ "kode_pendaftaran": kode_asing })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-// --- AC-13: confirmation activates, returns 10 codes, issues a session ------
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn konfirmasi_mengaktifkan_dan_mengembalikan_sepuluh_kode() {
-    let u = siapkan(&["auditor"], true).await;
-    let (_, headers, _) = u.login(PASSWORD).await;
-    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let cookie = format!("{COOKIE_PRA_SESI}={token}");
-    let kode_daftar = u.kode_pendaftaran().await;
-    let (status, _, body) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            Some(&cookie),
-            Some(serde_json::json!({ "kode_pendaftaran": kode_daftar })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let rahasia = body["rahasia_base32"].as_str().unwrap().to_owned();
-
-    // `daftar` seeds `langkah_terakhir = 0`, and confirmation requires a strictly
-    // greater step (MF-03 anti-replay), so confirm on the next step.
-    u.maju(Duration::seconds(30));
-    let kode = u.kode_sekarang(&rahasia);
-    let (status, headers, body) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar/konfirmasi",
-            Some(&cookie),
-            Some(serde_json::json!({ "kode_totp": kode })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["kode_pemulihan"].as_array().map(Vec::len),
-        Some(10),
-        "10 kode pemulihan"
-    );
-    // The session is issued with the MFA stamp (AC-13).
-    let sesi_token = Uji::cookie(&headers, COOKIE_SESI).expect("cookie sesi");
-    let terverifikasi: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT mfa_terverifikasi_at FROM admin_session WHERE token_sha256 = decode($1, 'hex')",
-    )
-    .bind(hash_dari(&sesi_token))
-    .fetch_one(&u.pool)
-    .await
-    .unwrap();
-    assert!(terverifikasi.is_some());
-    // `pengguna_mfa` is active.
-    let aktif: bool =
-        sqlx::query_scalar("SELECT status = 'aktif' FROM pengguna_mfa WHERE pengguna_id = $1")
-            .bind(u.pengguna_id)
-            .fetch_one(&u.pool)
-            .await
-            .unwrap();
-    assert!(aktif);
-
-    // Confirming again with the same token is 401 (AC-13).
-    let (status, _, _) = u
-        .kirim(
-            "/admin/v1/auth/mfa/daftar/konfirmasi",
-            Some(&cookie),
-            Some(serde_json::json!({ "kode_totp": kode })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-// --- AC-14: /auth/me carries the mfa object --------------------------------
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
 async fn me_setelah_login_kode_pemulihan_melaporkan_sisa_sembilan() {
-    let u = siapkan(&["auditor"], true).await;
+    let u = siapkan(&["auditor"]).await;
 
-    // Enroll through the real endpoints so the recovery codes are genuine.
+    // Enrol through the real endpoints so the recovery codes are genuine.
     let (_, headers, _) = u.login(PASSWORD).await;
-    let pra = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
-    let cookie = format!("{COOKIE_PRA_SESI}={pra}");
-    let kode_daftar = u.kode_pendaftaran().await;
+    let sesi0 = Uji::cookie(&headers, COOKIE_SESI).unwrap();
+    let cookie0 = format!("{COOKIE_SESI}={sesi0}");
     let (status, _, body) = u
         .kirim(
-            "/admin/v1/auth/mfa/daftar",
-            Some(&cookie),
-            Some(serde_json::json!({ "kode_pendaftaran": kode_daftar })),
+            "/admin/v1/auth/me/mfa/daftar",
+            Some(&cookie0),
+            Some(serde_json::json!({ "password": PASSWORD })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     let rahasia = body["rahasia_base32"].as_str().unwrap().to_owned();
 
-    // `daftar` seeds `langkah_terakhir = 0`, and confirmation requires a strictly
-    // greater step (MF-03 anti-replay), so confirm on the next step.
+    // The pending secret starts at step 0, and confirmation needs a strictly greater step
+    // (MF-03 anti-replay), so confirm on the next step.
     u.maju(Duration::seconds(30));
     let kode = u.kode_sekarang(&rahasia);
     let (status, _, body) = u
         .kirim(
-            "/admin/v1/auth/mfa/daftar/konfirmasi",
-            Some(&cookie),
+            "/admin/v1/auth/me/mfa/daftar/konfirmasi",
+            Some(&cookie0),
             Some(serde_json::json!({ "kode_totp": kode })),
         )
         .await;
@@ -823,240 +770,35 @@ async fn me_setelah_login_kode_pemulihan_melaporkan_sisa_sembilan() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let sesi_token = Uji::cookie(&headers, COOKIE_SESI).unwrap();
 
-    let req = Request::builder()
-        .method(Method::GET)
-        .uri("/admin/v1/auth/me")
-        .header(header::COOKIE, format!("{COOKIE_SESI}={sesi_token}"))
-        .body(Body::empty())
-        .unwrap();
-    let res = u.app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["mfa"]["wajib"], true);
+    let body = ambil_me(&u, &format!("{COOKIE_SESI}={sesi_token}")).await;
     assert_eq!(body["mfa"]["aktif"], true);
+    assert!(body["mfa"]["dikonfirmasi_at"].is_string());
     // AC-14: one of the ten has been spent.
     assert_eq!(body["mfa"]["sisa_kode_pemulihan"], 9);
+    // ADR-0011: no policy flags; the login method and the SSO link are reported.
+    assert!(body["mfa"].get("wajib").is_none());
+    assert!(body["mfa"].get("kelola_sendiri").is_none());
+    assert_eq!(body["metode_login"], "password");
+    assert_eq!(body["sso"]["tertaut"], false);
 }
 
 #[tokio::test]
 #[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn me_auditor_tanpa_mfa_melaporkan_wajib_tapi_belum_aktif() {
-    let u = siapkan(&["auditor"], true).await;
+async fn me_tanpa_mfa_melaporkan_belum_aktif() {
+    let u = siapkan(&["auditor"]).await;
     let store = SesiStore::baru(u.pool.clone());
     let token = poolrouter_core::admin::TokenSesi::baru();
     store
         .terbitkan(u.pengguna_id, &token.hash(), None, t0())
         .await
         .unwrap();
-    let req = Request::builder()
-        .method(Method::GET)
-        .uri("/admin/v1/auth/me")
-        .header(
-            header::COOKIE,
-            format!("{COOKIE_SESI}={}", token.sebagai_b64()),
-        )
-        .body(Body::empty())
-        .unwrap();
-    let res = u.app.clone().oneshot(req).await.unwrap();
-    let bytes = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["mfa"]["wajib"], true);
+    let body = ambil_me(&u, &format!("{COOKIE_SESI}={}", token.sebagai_b64())).await;
     assert_eq!(body["mfa"]["aktif"], false);
+    assert!(body["mfa"].get("dikonfirmasi_at").is_none());
     assert_eq!(body["mfa"]["sisa_kode_pemulihan"], 0);
-}
-
-/// Badan JSON sah untuk operasi yang extractor-nya `axum::Json<T>` polos dan T
-/// punya field wajib (`deny_unknown_fields` untuk ClientConfig dan
-/// WebhookConfigPut). Extractor itu jalan sebelum guard MFA, jadi `{}` ditolak
-/// 422 lebih dulu dan 403 tak pernah tercapai. Operasi lain cukup `{}`.
-fn badan_sah(metode: &Method, path: &str) -> &'static str {
-    if *metode == Method::POST && path == "/admin/v1/clients" {
-        r#"{"nama":"Klien Uji MFA"}"#
-    } else if *metode == Method::PUT && path.ends_with("/webhook") {
-        r#"{"webhook_url":"https://uji.example.test/webhook","aktif":false}"#
-    } else if *metode == Method::PUT && path.starts_with("/admin/v1/clients/") {
-        r#"{"nama":"Klien Uji MFA"}"#
-    } else if *metode == Method::PUT && path.starts_with("/admin/v1/webhook-allowlist/") {
-        r#"{"aktif":true}"#
-    } else if (*metode == Method::POST && path == "/admin/v1/providers")
-        || (*metode == Method::PUT && path.starts_with("/admin/v1/providers/"))
-    {
-        BADAN_PROVIDER
-    } else {
-        "{}"
-    }
-}
-
-/// Badan `ProviderConfig` yang lolos deserialisasi (`deny_unknown_fields`,
-/// semua field wajib terisi). Isinya tak perlu lolos validasi template: dengan
-/// MFA, 422 atau 404 sudah cukup membuktikan guard tidak menolak.
-const BADAN_PROVIDER: &str = r#"{"nama":"provider-uji-mfa","metode":"GET","base_url":"https://uji.example.test/api","body_template":"{}","parameters":[],"respons_skema":{},"tls_trust":"ca_kustom","log_mode":"metadata_only","config_schema_version":1,"alasan":"uji guard MFA provider"}"#;
-
-/// Kirim satu permintaan dengan cookie sesi dan `Origin` sah. Badannya JSON sah
-/// per operasi (lihat `badan_sah`) dengan Content-Type, karena handler yang
-/// memakai `axum::Json` menolak 415 (tanpa Content-Type) atau 422 (field wajib
-/// hilang) sebelum guard tercapai, sehingga 403 tak bisa teramati.
-async fn minta(u: &Uji, metode: Method, path: &str, cookie: &str) -> StatusCode {
-    let badan = badan_sah(&metode, path);
-    let req = Request::builder()
-        .method(metode)
-        .uri(path)
-        .header(header::ORIGIN, ASAL)
-        .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(badan))
-        .unwrap();
-    u.app.clone().oneshot(req).await.unwrap().status()
-}
-
-/// AC-15: the 16 platform-admin and 4 auditor operations answer 403 for a
-/// session without `mfa_terverifikasi_at`, and not 403 once it carries one.
-async fn periksa_guard_kelas(peran: &str, operasi: &[(Method, String)]) {
-    let u = siapkan(&[peran], true).await;
-    periksa_guard_pada(&u, operasi).await;
-}
-
-async fn periksa_guard_pada(u: &Uji, operasi: &[(Method, String)]) {
-    let store = SesiStore::baru(u.pool.clone());
-
-    let tanpa = poolrouter_core::admin::TokenSesi::baru();
-    store
-        .terbitkan(u.pengguna_id, &tanpa.hash(), None, t0())
-        .await
-        .unwrap();
-    let cookie_tanpa = format!("{COOKIE_SESI}={}", tanpa.sebagai_b64());
-
-    let dengan = poolrouter_core::admin::TokenSesi::baru();
-    store
-        .terbitkan_terverifikasi_mfa(u.pengguna_id, &dengan.hash(), None, t0())
-        .await
-        .unwrap();
-    let cookie_dengan = format!("{COOKIE_SESI}={}", dengan.sebagai_b64());
-
-    for (metode, path) in operasi {
-        assert_eq!(
-            minta(u, metode.clone(), path, &cookie_tanpa).await,
-            StatusCode::FORBIDDEN,
-            "{metode} {path} tanpa MFA harus 403"
-        );
-        assert_ne!(
-            minta(u, metode.clone(), path, &cookie_dengan).await,
-            StatusCode::FORBIDDEN,
-            "{metode} {path} dengan MFA tidak boleh 403"
-        );
-    }
-}
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn platform_admin_tanpa_mfa_ditolak_di_enam_belas_operasi() {
-    let id = Uuid::now_v7();
-    let operasi: Vec<(Method, String)> = vec![
-        (Method::GET, "/admin/v1/secrets".into()),
-        (Method::PUT, "/admin/v1/secrets/nama-uji".into()),
-        (Method::DELETE, "/admin/v1/secrets/nama-uji".into()),
-        (Method::GET, "/admin/v1/clients".into()),
-        (Method::GET, format!("/admin/v1/clients/{id}")),
-        (Method::POST, "/admin/v1/clients".into()),
-        (Method::PUT, format!("/admin/v1/clients/{id}")),
-        (Method::GET, format!("/admin/v1/clients/{id}/webhook")),
-        (Method::PUT, format!("/admin/v1/clients/{id}/webhook")),
-        (
-            Method::POST,
-            format!("/admin/v1/clients/{id}/webhook/rotasi-secret"),
-        ),
-        (Method::GET, format!("/admin/v1/clients/{id}/webhook/log")),
-        (Method::GET, "/admin/v1/webhook-allowlist".into()),
-        (
-            Method::PUT,
-            "/admin/v1/webhook-allowlist/uji.example.test".into(),
-        ),
-        (
-            Method::DELETE,
-            "/admin/v1/webhook-allowlist/uji.example.test".into(),
-        ),
-        // ARC-231: operasi tulis provider ikut dijaga.
-        (Method::POST, "/admin/v1/providers".into()),
-        (Method::PUT, format!("/admin/v1/providers/{id}")),
-    ];
-    periksa_guard_kelas("platform_admin", &operasi).await;
-}
-
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn auditor_tanpa_mfa_ditolak_di_empat_operasi() {
-    let operasi: Vec<(Method, String)> = vec![
-        (Method::POST, "/admin/v1/auditor/log/cari-nik".into()),
-        (Method::POST, "/admin/v1/auditor/payload".into()),
-        (Method::POST, "/admin/v1/auditor/log/ekspor".into()),
-        (Method::POST, "/admin/v1/auditor/audit-akses/cari".into()),
-    ];
-    periksa_guard_kelas("auditor", &operasi).await;
-}
-
-/// Sesi `client_owner` tanpa stempel MFA tidak diblok guard di rute klien dan
-/// webhook bersama: respons boleh 404 (bukan miliknya), tetapi tidak 403.
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn client_owner_tanpa_mfa_tidak_diblok_guard() {
-    let u = siapkan(&["client_owner"], true).await;
-    let store = SesiStore::baru(u.pool.clone());
-    let token = poolrouter_core::admin::TokenSesi::baru();
-    store
-        .terbitkan(u.pengguna_id, &token.hash(), None, t0())
-        .await
-        .unwrap();
-    let cookie = format!("{COOKIE_SESI}={}", token.sebagai_b64());
-    let id = Uuid::now_v7();
-    for (metode, path) in [
-        (Method::GET, "/admin/v1/clients".to_owned()),
-        (Method::GET, format!("/admin/v1/clients/{id}")),
-        (Method::GET, format!("/admin/v1/clients/{id}/webhook")),
-    ] {
-        assert_ne!(
-            minta(&u, metode.clone(), &path, &cookie).await,
-            StatusCode::FORBIDDEN,
-            "{metode} {path} untuk client_owner tanpa MFA tidak boleh 403"
-        );
-    }
-}
-
-/// Dengan `mfa_wajib=false` login tak pernah menerbitkan stempel MFA, jadi guard
-/// tidak boleh menolak: platform_admin tanpa stempel lolos dari 403.
-#[tokio::test]
-#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
-async fn mfa_wajib_mati_guard_tidak_menolak() {
-    let u = siapkan(&["platform_admin"], false).await;
-    let store = SesiStore::baru(u.pool.clone());
-    let token = poolrouter_core::admin::TokenSesi::baru();
-    store
-        .terbitkan(u.pengguna_id, &token.hash(), None, t0())
-        .await
-        .unwrap();
-    let cookie = format!("{COOKIE_SESI}={}", token.sebagai_b64());
-    for path in [
-        "/admin/v1/secrets",
-        "/admin/v1/clients",
-        "/admin/v1/webhook-allowlist",
-    ] {
-        assert_ne!(
-            minta(&u, Method::GET, path, &cookie).await,
-            StatusCode::FORBIDDEN,
-            "GET {path} dengan mfa_wajib=false tidak boleh 403"
-        );
-    }
-    let id = Uuid::now_v7();
-    for (metode, path) in [
-        (Method::POST, "/admin/v1/providers".to_owned()),
-        (Method::PUT, format!("/admin/v1/providers/{id}")),
-    ] {
-        assert_ne!(
-            minta(&u, metode.clone(), &path, &cookie).await,
-            StatusCode::FORBIDDEN,
-            "{metode} {path} dengan mfa_wajib=false tidak boleh 403"
-        );
-    }
+    assert!(body["mfa"].get("wajib").is_none());
+    assert_eq!(body["metode_login"], "password");
+    assert_eq!(body["sso"]["tertaut"], false);
 }
 
 /// The `token_sha256` value for a base64url session token, without pulling
@@ -1067,4 +809,224 @@ fn hash_dari(token: &str) -> String {
         .hash()
         .as_str()
         .to_owned()
+}
+
+#[derive(Clone)]
+struct PenangkapLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for PenangkapLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for PenangkapLog {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Item 3: the password step of an MFA role must not try to write a `berhasil`
+/// `audit_login` row without a session (`chk_sesi_wajib` refuses it, the row is
+/// lost and the log fills with errors). The `berhasil` row is written once, when
+/// the second step issues the session, and it carries that session id.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
+async fn langkah_password_mfa_tanpa_error_audit_dan_berhasil_dicatat_saat_sesi_terbit() {
+    use tracing_subscriber::filter::LevelFilter;
+
+    let penangkap = PenangkapLog(Arc::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(LevelFilter::ERROR)
+        .with_writer(penangkap.clone())
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let u = siapkan(&["auditor"]).await;
+    let rahasia = u.pasang_mfa_aktif().await;
+
+    let (status, headers, body) = u.login(PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["langkah"], "mfa");
+    let token = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
+
+    let berhasil_sebelum: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_login WHERE pengguna_id = $1 AND hasil = 'berhasil' AND aksi = 'login'",
+    )
+    .bind(u.pengguna_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(
+        berhasil_sebelum, 0,
+        "belum ada sesi, belum ada baris berhasil"
+    );
+
+    u.maju(Duration::seconds(60));
+    let kode = u.kode_sekarang(&rahasia);
+    let (status, headers, _) = u
+        .kirim(
+            "/admin/v1/auth/mfa",
+            Some(&format!("{COOKIE_PRA_SESI}={token}")),
+            Some(serde_json::json!({ "kode": kode })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(Uji::cookie(&headers, COOKIE_SESI).is_some());
+
+    let baris: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT sesi_id FROM audit_login WHERE pengguna_id = $1 AND hasil = 'berhasil' AND aksi = 'login'",
+    )
+    .bind(u.pengguna_id)
+    .fetch_all(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(baris.len(), 1, "tepat satu baris berhasil");
+    assert!(baris[0].is_some(), "baris berhasil membawa sesi_id");
+
+    let log = String::from_utf8_lossy(&penangkap.0.lock().unwrap()).to_string();
+    assert!(
+        !log.contains("audit_login gagal ditulis"),
+        "langkah password tidak boleh menghasilkan galat audit: {log}"
+    );
+}
+
+// --- B1: the limiter bounds code guessing across logins and under parallel load ---------
+
+#[tokio::test]
+#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
+async fn kode_salah_tidak_pernah_lebih_dari_lima_per_jendela_walau_login_diulang() {
+    // Every login whose password is right used to clear the bucket before the code step, so each
+    // login bought more wrong codes. Now the bucket is cleared only by a full success.
+    let u = siapkan(&["auditor"]).await;
+    u.pasang_mfa_aktif().await;
+    let mut diverifikasi = 0;
+    let mut dibatasi = false;
+    for _ in 0..12 {
+        let (status, headers, _) = u.login(PASSWORD).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            dibatasi = true;
+            break;
+        }
+        assert_eq!(status, StatusCode::OK);
+        let pra = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
+        let (status, _, _) = u
+            .kirim(
+                "/admin/v1/auth/mfa",
+                Some(&format!("{COOKIE_PRA_SESI}={pra}")),
+                Some(serde_json::json!({ "kode": "000000" })),
+            )
+            .await;
+        match status {
+            StatusCode::UNAUTHORIZED => diverifikasi += 1,
+            StatusCode::TOO_MANY_REQUESTS => {
+                dibatasi = true;
+                break;
+            }
+            s => panic!("status tak terduga {s}"),
+        }
+    }
+    assert!(dibatasi, "bucket harus akhirnya mengunci");
+    assert!(
+        diverifikasi <= 5,
+        "{diverifikasi} kode salah sampai ke pemeriksaan"
+    );
+}
+
+#[tokio::test]
+#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
+async fn empat_kode_salah_lalu_password_benar_lalu_satu_kode_salah_terkunci() {
+    let u = siapkan(&["operator"]).await;
+    u.pasang_mfa_aktif().await;
+    // Four wrong codes on one pre-session (the login itself took the first slot of the bucket).
+    let (_, headers, _) = u.login(PASSWORD).await;
+    let pra = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
+    let cookie = format!("{COOKIE_PRA_SESI}={pra}");
+    for _ in 0..4 {
+        let (status, _, _) = u
+            .kirim(
+                "/admin/v1/auth/mfa",
+                Some(&cookie),
+                Some(serde_json::json!({ "kode": "000000" })),
+            )
+            .await;
+        assert!(
+            matches!(
+                status,
+                StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS
+            ),
+            "{status}"
+        );
+    }
+    // A correct password must not give the attacker a fresh bucket: either the login itself is
+    // refused, or the next wrong code is.
+    let (status, headers, _) = u.login(PASSWORD).await;
+    if status == StatusCode::OK {
+        let pra2 = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
+        let (status, _, _) = u
+            .kirim(
+                "/admin/v1/auth/mfa",
+                Some(&format!("{COOKIE_PRA_SESI}={pra2}")),
+                Some(serde_json::json!({ "kode": "000000" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    } else {
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "butuh PostgreSQL dan Redis; jalankan lewat make -C backend uji-pg"]
+async fn dua_puluh_kode_salah_serentak_pada_satu_token_pra_sesi_hanya_lima_sampai_ke_pemeriksaan() {
+    let u = siapkan(&["auditor"]).await;
+    u.pasang_mfa_aktif().await;
+    let (_, headers, _) = u.login(PASSWORD).await;
+    let pra = Uji::cookie(&headers, COOKIE_PRA_SESI).unwrap();
+    let cookie = format!("{COOKIE_PRA_SESI}={pra}");
+
+    let mut tugas = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let app = u.app.clone();
+        let cookie = cookie.clone();
+        tugas.spawn(async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/admin/v1/auth/mfa")
+                .header(header::ORIGIN, ASAL)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "kode": "000000" }).to_string(),
+                ))
+                .unwrap();
+            app.oneshot(req).await.unwrap().status()
+        });
+    }
+    let mut status = Vec::new();
+    while let Some(r) = tugas.join_next().await {
+        status.push(r.unwrap());
+    }
+    let dibatasi = status
+        .iter()
+        .filter(|s| **s == StatusCode::TOO_MANY_REQUESTS)
+        .count();
+    // A guess that reached verification and failed writes one `gagal` row in `audit_login`.
+    let gagal: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_login WHERE pengguna_id = $1 AND hasil = 'gagal'",
+    )
+    .bind(u.pengguna_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert!(
+        gagal <= 5,
+        "{gagal} tebakan sampai ke pemeriksaan: {status:?}"
+    );
+    assert!(dibatasi >= 15, "{status:?}");
 }

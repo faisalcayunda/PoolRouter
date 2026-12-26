@@ -9,7 +9,7 @@
 //!   filter, and decodes only the groups that might contain a key (AC-17). This
 //!   is the reason the format has a bloom filter at all.
 //!
-//! Both go through [`PenyimpanArsip::get_range`] via an [`AsyncFileReader`]
+//! Both go through [`PembacaArsip::get_range`] via an [`AsyncFileReader`]
 //! adapter, so the ranges counter in [`super::Memori`] sees exactly the reads
 //! the object costs. Streaming through `object_store` directly instead would
 //! hide that from the only test that can prove the claim.
@@ -35,7 +35,7 @@ use parquet::file::metadata::ParquetMetaData;
 use crate::admin::aman::{Nik, NilaiAman};
 use crate::arsip::galat::GalatArsip;
 use crate::arsip::kunci::{Dek, PembungkusDek};
-use crate::arsip::port::PenyimpanArsip;
+use crate::arsip::port::PembacaArsip;
 use crate::arsip::tulis::{
     KOLOM_KODE_TRANSAKSI, KOLOM_KUNCI_HMAC_VERSI, KOLOM_NIK, KOLOM_NIK_HMAC, KOLOM_PAYLOAD,
     KOLOM_TERJADI_AT, META_DEK, META_FORMAT, META_KEK_ID, META_KUNCI_HMAC_VERSI, META_TABEL,
@@ -77,7 +77,7 @@ pub struct BacaArsip;
 impl BacaArsip {
     /// Decode every row of the object, in stored order.
     pub async fn baca_semua(
-        penyimpan: Arc<dyn PenyimpanArsip>,
+        penyimpan: Arc<dyn PembacaArsip>,
         kunci: Arc<KunciObjek>,
         pembungkus: &dyn PembungkusDek,
     ) -> Result<Vec<BarisArsip>, GalatArsip> {
@@ -85,8 +85,36 @@ impl BacaArsip {
             baca_metadata(PembacaPort::baru(penyimpan.clone(), kunci.clone())).await?;
         let dek = dek_dari_meta(&meta, pembungkus)?;
         let versi = versi_dari_meta(&meta)?;
-        let batch = baca_batch(pembaca, meta, None).await?;
+        let batch = baca_batch(pembaca, meta, None, None).await?;
         baris_dari_batch(&batch, &dek, versi)
+    }
+
+    /// Proof that the KEK of this process opens the object and that its sealed cells are intact: unwrap the DEK from the
+    /// footer and decrypt the cells of the **first row of the first row group** (the authentication tag of AES-GCM fails
+    /// on any changed byte of that cell, and on a DEK or KEK that is not the one that sealed it). It decodes one row, not
+    /// the object, so it costs one row group's first page. [`super::Verifikasi`] cannot do this: it never holds the KEK.
+    ///
+    /// Errors: [`GalatArsip::Pembungkus`] (the KEK does not open the wrapped DEK), [`GalatArsip::DekSalah`] and
+    /// [`GalatArsip::EnkripsiTidakUtuh`] (the cell is not what was sealed) say something about the object;
+    /// [`GalatArsip::Parquet`] and [`GalatArsip::Penyimpanan`] only say the store did not answer once the digest has
+    /// already matched, so a caller retries those.
+    pub async fn periksa_dekripsi(
+        penyimpan: Arc<dyn PembacaArsip>,
+        kunci: Arc<KunciObjek>,
+        pembungkus: &dyn PembungkusDek,
+    ) -> Result<(), GalatArsip> {
+        let (pembaca, meta) =
+            baca_metadata(PembacaPort::baru(penyimpan.clone(), kunci.clone())).await?;
+        if meta.num_row_groups() == 0 {
+            return Err(GalatArsip::Format("objek arsip tanpa row group".to_owned()));
+        }
+        let dek = dek_dari_meta(&meta, pembungkus)?;
+        let versi = versi_dari_meta(&meta)?;
+        let batch = baca_batch(pembaca, meta, Some(vec![0]), Some(1)).await?;
+        if batch.num_rows() == 0 {
+            return Err(GalatArsip::Format("row group pertama kosong".to_owned()));
+        }
+        baris_dari_batch(&batch.slice(0, 1), &dek, versi).map(|_| ())
     }
 
     /// Rows whose `nik_hmac` is in `saring`, reading only the row groups whose
@@ -96,7 +124,7 @@ impl BacaArsip {
     /// compare against the total, and what the job can log so an operator sees
     /// a search that suddenly reads every group.
     pub async fn cari(
-        penyimpan: Arc<dyn PenyimpanArsip>,
+        penyimpan: Arc<dyn PembacaArsip>,
         kunci: Arc<KunciObjek>,
         saring: &SaringanNik,
         pembungkus: &dyn PembungkusDek,
@@ -116,7 +144,7 @@ impl BacaArsip {
         let dibaca = kandidat.len();
         let (pembaca, meta) =
             baca_metadata(PembacaPort::baru(penyimpan.clone(), kunci.clone())).await?;
-        let batch = baca_batch(pembaca, meta, Some(kandidat)).await?;
+        let batch = baca_batch(pembaca, meta, Some(kandidat), None).await?;
         let semua = baris_dari_batch(&batch, &dek, versi)?;
         // The bloom filter is probabilistic: it can say "maybe" for a key that is
         // absent. Filter exactly so a caller never sees a false positive.
@@ -132,7 +160,7 @@ impl BacaArsip {
     /// The footer metadata, for a caller that needs the summary fields without
     /// decoding rows.
     pub async fn metadata(
-        penyimpan: Arc<dyn PenyimpanArsip>,
+        penyimpan: Arc<dyn PembacaArsip>,
         kunci: Arc<KunciObjek>,
     ) -> Result<ParquetMetaData, GalatArsip> {
         let (_, meta) = baca_metadata(PembacaPort::baru(penyimpan.clone(), kunci.clone())).await?;
@@ -149,6 +177,29 @@ impl BacaArsip {
             .map(|kv| kv.value.clone().unwrap_or_default())
     }
 
+    /// The wrapped DEK recorded in the footer of an object that is still in memory, so the job can copy it into the
+    /// manifest (`chk_manifest_enkripsi`) without reading the object back. The DEK is still wrapped: only the KEK opens it.
+    pub fn dek_terbungkus_dari_bytes(
+        bytes: &[u8],
+    ) -> Result<crate::arsip::kunci::DekTerbungkus, GalatArsip> {
+        let b = bytes::Bytes::copy_from_slice(bytes);
+        let meta = parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&b)
+            .map_err(|e| GalatArsip::Parquet(e.to_string()))?;
+        let kv = meta
+            .file_metadata()
+            .key_value_metadata()
+            .ok_or_else(|| GalatArsip::Format("objek tanpa metadata".to_owned()))?;
+        let b64 = kv
+            .iter()
+            .find(|x| x.key == META_DEK)
+            .and_then(|x| x.value.clone())
+            .ok_or_else(|| GalatArsip::Format("dek_terbungkus hilang".to_owned()))?;
+        Ok(crate::arsip::kunci::DekTerbungkus::dari_bytes(
+            base64_decode(&b64)?,
+        ))
+    }
+
     /// The source table recorded when the object was written.
     pub fn tabel(meta: &ParquetMetaData) -> Option<String> {
         meta.file_metadata()
@@ -159,15 +210,15 @@ impl BacaArsip {
     }
 }
 
-/// An [`AsyncFileReader`] over [`PenyimpanArsip`], so every byte the Parquet
+/// An [`AsyncFileReader`] over [`PembacaArsip`], so every byte the Parquet
 /// code asks for goes through the port's `get_range` and is counted there.
 struct PembacaPort {
-    penyimpan: Arc<dyn PenyimpanArsip>,
+    penyimpan: Arc<dyn PembacaArsip>,
     kunci: Arc<KunciObjek>,
 }
 
 impl PembacaPort {
-    fn baru(penyimpan: Arc<dyn PenyimpanArsip>, kunci: Arc<KunciObjek>) -> Self {
+    fn baru(penyimpan: Arc<dyn PembacaArsip>, kunci: Arc<KunciObjek>) -> Self {
         Self { penyimpan, kunci }
     }
 }
@@ -215,7 +266,7 @@ impl AsyncFileReader for PembacaPort {
 
 /// Adapts the port to the footer reader's fetch interface.
 struct FetchPort {
-    penyimpan: Arc<dyn PenyimpanArsip>,
+    penyimpan: Arc<dyn PembacaArsip>,
     kunci: Arc<KunciObjek>,
 }
 
@@ -330,7 +381,7 @@ fn versi_dari_meta(meta: &ParquetMetaData) -> Result<VersiKunciHmac, GalatArsip>
 /// Which row groups could hold one of the search keys, by bloom filter.
 ///
 /// Uses the Parquet reader's own bloom-filter fetch, which goes through the
-/// same [`AsyncFileReader`] and therefore through [`PenyimpanArsip::get_range`].
+/// same [`AsyncFileReader`] and therefore through [`PembacaArsip::get_range`].
 /// A group with no filter cannot be ruled out and is read.
 async fn row_group_kandidat(
     meta: &ParquetMetaData,
@@ -370,11 +421,15 @@ async fn baca_batch(
     pembaca: PembacaPort,
     meta: Arc<ParquetMetaData>,
     row_group: Option<Vec<usize>>,
+    batas_baris: Option<usize>,
 ) -> Result<RecordBatch, GalatArsip> {
     let arrow_meta = ArrowReaderMetadata::try_new(meta, ArrowReaderOptions::new())?;
     let mut builder = ParquetRecordBatchStreamBuilder::new_with_metadata(pembaca, arrow_meta);
     if let Some(g) = row_group {
         builder = builder.with_row_groups(g);
+    }
+    if let Some(n) = batas_baris {
+        builder = builder.with_limit(n).with_batch_size(n);
     }
     let reader = builder.build()?;
     let schema = reader.schema().clone();

@@ -15,6 +15,7 @@ Generated files (`docs/api/`, `docs/kode-error.md`) are gitignored.
 
 ## Notes
 
-- `package.json` pins webpack to 5.108.4 through `pnpm.overrides`. With webpack 5.112.2 the client bundle fails with "Cannot get final name for export '__esModule'" on the CommonJS files of `docusaurus-theme-openapi-docs`. Remove the override once a fixed webpack is in range of Docusaurus.
+- `package.json` has a `browserslist` field. Without it, Docusaurus 3.10 builds the client with Babel's old default targets, which inject `@babel/runtime/helpers/esm/*` imports into the CommonJS files of `docusaurus-theme-openapi-docs`. Webpack then treats those files as ES modules, leaves `exports.x = ...` as is, and the browser throws "ReferenceError: exports is not defined" (`ApiExplorer/Authorization/slice.js`). The same cause made webpack 5.112 fail the build with "Cannot get final name for export '__esModule'", so no webpack pin is needed. Do not remove `browserslist` or add `"type": "module"` to `package.json`.
+- In `pnpm start` the browser console shows a React warning "Each child in a list should have a unique key prop" from `ResponseHeaders` in `docusaurus-theme-openapi-docs` 5.2.0 (`lib/theme/ResponseHeaders/index.js`, no `key` on the mapped items). It is a development-only warning in the theme and does not appear in the production build.
 - Search is local (`@easyops-cn/docusaurus-search-local`). `lunr-languages` has no Indonesian module, so the config uses `language: ['en']` with the stemmer and stop word filter off. Indonesian queries match whole words only, without stemming.
-- `url` in `docusaurus.config.ts` is a placeholder; set it before any deploy.
+- `url` and `baseUrl` come from `DOCS_SITE_URL` (default `http://localhost:3000`) and `DOCS_BASE_URL` (default `/`; must start and end with `/`). The container image builds with `DOCS_BASE_URL=/docs/`; see `docs/runbook/deploy.md`, section "Docs site".

@@ -19,19 +19,21 @@ import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { Forbidden } from '../provider/Forbidden';
 import { LinkButton } from '../provider/LinkButton';
+import { KesehatanAkun } from './KesehatanAkun';
 import { NonaktifkanDialog } from './NonaktifkanDialog';
 
 export interface UpstreamListScreenProps {
   client?: ApiClient;
 }
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 /**
- * S06 daftar upstream pool (ARC-102, ARC-247). Hanya platform admin. Entitas upstream pool belum
- * punya nama sendiri di kontrak: kolom Nama tampil sebagai placeholder seperti frame, dan aksi
- * baris memakai nama providernya; bila daftar provider gagal dibaca, jatuh ke id pool.
+ * S06 daftar upstream pool (ARC-102, ARC-247). Hanya platform admin. Satu upstream pool adalah satu
+ * akun provider (ADR-0014), jadi baris dan aksinya memakai `nama` akun; dua akun satu provider tidak
+ * bisa dibedakan lewat nama providernya. Kolom Kesehatan membaca keadaan tiap akun sendiri-sendiri,
+ * dan satu bacaan yang gagal tidak mengganggu baris lain.
  */
 export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): ReactNode {
   const { t, i18n } = useTranslation();
@@ -61,8 +63,7 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
   const providerNames = new Map(
     (providers.status === 'success' ? providers.data : []).map((p) => [p.provider_id, p.nama]),
   );
-  const nameOf = (pool: UpstreamPool) =>
-    providerNames.get(pool.provider_id) ?? pool.upstream_pool_id;
+  const nameOf = (pool: UpstreamPool) => pool.nama;
 
   async function aktifkan(pool: UpstreamPool) {
     setBusy(pool.upstream_pool_id);
@@ -81,11 +82,18 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
   function selesai(pool: UpstreamPool, hasil: HasilK20) {
     setDialog(null);
     snackbar.notify(
-      t('upstream.deactivate.done', {
-        nama: nameOf(pool),
-        dibatalkan: hasil.jumlah_cancelled,
-        gagal: hasil.jumlah_failed,
-      }),
+      (hasil.jumlah_dipindah ?? 0) > 0
+        ? t('upstream.deactivate.done_dipindah', {
+            nama: nameOf(pool),
+            dibatalkan: hasil.jumlah_cancelled,
+            gagal: hasil.jumlah_failed,
+            dipindah: hasil.jumlah_dipindah,
+          })
+        : t('upstream.deactivate.done', {
+            nama: nameOf(pool),
+            dibatalkan: hasil.jumlah_cancelled,
+            gagal: hasil.jumlah_failed,
+          }),
     );
     pools.reload();
   }
@@ -124,7 +132,7 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('upstream.page.title')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('upstream.col.name')}
                     </th>
@@ -138,6 +146,9 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
                       {t('upstream.col.status')}
                     </th>
                     <th scope="col" className={TH}>
+                      {t('upstream.col.health')}
+                    </th>
+                    <th scope="col" className={TH}>
                       {t('upstream.col.actions')}
                     </th>
                   </tr>
@@ -149,7 +160,7 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
                       className="border-b border-outline-variant text-on-surface"
                     >
                       <td data-label={t('upstream.col.name')} className={TD}>
-                        {'–'}
+                        <span className="break-words">{row.nama}</span>
                       </td>
                       <td data-label={t('upstream.col.provider')} className={TD}>
                         {providerNames.get(row.provider_id) ?? row.provider_id}
@@ -161,6 +172,9 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
                         <StatusLabel tone={row.aktif ? 'success' : 'neutral'}>
                           {row.aktif ? t('common.state.active') : t('upstream.status.inactive')}
                         </StatusLabel>
+                      </td>
+                      <td data-label={t('upstream.col.health')} className={TD}>
+                        <KesehatanAkun client={client} poolId={row.upstream_pool_id} />
                       </td>
                       <td data-label={t('upstream.col.actions')} className={TD}>
                         <div className="flex flex-nowrap items-center gap-1 whitespace-nowrap">
@@ -202,8 +216,8 @@ export function UpstreamListScreen({ client = api }: UpstreamListScreenProps): R
 
       {dialog ? (
         <NonaktifkanDialog
+          kind="upstream"
           title={t('upstream.deactivate.title')}
-          tujuan={providerNames.get(dialog.provider_id) ?? dialog.provider_id}
           loadPreview={(signal) =>
             client.pratinjauNonaktifUpstreamPool(dialog.upstream_pool_id, { signal })
           }

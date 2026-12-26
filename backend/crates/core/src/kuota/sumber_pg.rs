@@ -51,22 +51,22 @@ pub const TIMEOUT_UPSTREAM_BAWAAN_DETIK: i64 = 20;
 /// Kuota tetap dijaga skrip token; angka ini hanya membatasi panggilan paralel.
 pub const MAKS_KONKURENSI_BAWAAN: i64 = 10;
 
-/// Upstream pool rute pertama yang aktif untuk `r.downstream_pool_id`, menurut
-/// `upstream_pool_id` (asumsi spec `f0-controller-worker`: F0 satu rute per
-/// downstream pool; CW4). Fragmen SQL dengan alias `r` untuk tabel `request`.
+/// Upstream pool rute pertama yang aktif untuk `r.downstream_pool_id`, menurut `upstream_pool_id`; aktif berarti
+/// `rt.aktif` dan `u.aktif` (ADR-0014 D1 butir 4). Hanya dipakai bagi baris tanpa booking (baris F0, atau request
+/// yang diterima sebelum F2); fragmen SQL dengan alias `r` untuk tabel `request`.
 pub const SQL_RUTE_PERTAMA: &str = "(SELECT rt.upstream_pool_id
            FROM downstream_pool_rute rt
            JOIN upstream_pool u ON u.upstream_pool_id = rt.upstream_pool_id
-          WHERE rt.downstream_pool_id = r.downstream_pool_id AND u.aktif
+          WHERE rt.downstream_pool_id = r.downstream_pool_id AND rt.aktif AND u.aktif
           ORDER BY rt.upstream_pool_id
           LIMIT 1)";
 
-/// Pool yang counter `antre`-nya memuat request `r` (CW3, AC-25): upstream pool
-/// yang sudah terisi saat dispatch, atau rute pertama yang aktif bila request
-/// belum pernah di-dispatch (EN-04: `upstream_pool_id` baru terisi saat
-/// dispatch). Rebuild, dispatcher, dan penyapu memakai fragmen yang sama.
+/// Pool yang counter `antre`-nya memuat request `r` (CW3, AC-25; ADR-0014 D7 butir 4): upstream pool yang sudah
+/// terisi saat dispatch, selain itu akun yang dibooking intake async (`antre_upstream_pool_id`), selain itu rute
+/// pertama yang aktif. Rebuild, dispatcher, penyapu, dan metrik antrean memakai fragmen yang sama, jadi tidak ada
+/// yang bisa mengatribusikan `antre` ke akun lain.
 pub fn sql_pool_antre() -> String {
-    format!("COALESCE(r.upstream_pool_id, {SQL_RUTE_PERTAMA})")
+    format!("COALESCE(r.upstream_pool_id, r.antre_upstream_pool_id, {SQL_RUTE_PERTAMA})")
 }
 
 /// Isi `upstream_pool.parameter_dispatch` yang dipakai dispatcher dan rebuild

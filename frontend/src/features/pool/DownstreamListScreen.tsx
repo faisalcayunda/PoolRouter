@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { i18n as I18n } from 'i18next';
 import {
   api,
   type ApiClient,
@@ -21,14 +22,19 @@ import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { Forbidden } from '../provider/Forbidden';
 import { LinkButton } from '../provider/LinkButton';
+import { normaliseDownstreamPool } from './downstreamForm';
 import { NonaktifkanDialog } from './NonaktifkanDialog';
 
 export interface DownstreamListScreenProps {
   client?: ApiClient;
 }
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
+
+function tDynamic(instance: I18n, key: string): string {
+  return (instance.t as (k: string) => string)(key);
+}
 
 /**
  * S07 daftar downstream pool (ARC-102, ARC-247). Hanya platform admin. Kolom upstream menampilkan
@@ -68,18 +74,25 @@ export function DownstreamListScreen({ client = api }: DownstreamListScreenProps
 
   if (!allowed) return <Forbidden />;
 
-  const rows = pools.status === 'success' ? pools.data : [];
+  const rows = pools.status === 'success' ? pools.data.map(normaliseDownstreamPool) : [];
   const providerNames = new Map(
     (providers.status === 'success' ? providers.data : []).map((p) => [p.provider_id, p.nama]),
   );
-  const upstreamNames = new Map(
-    (upstreams.status === 'success' ? upstreams.data : []).map((u) => [
-      u.upstream_pool_id,
-      providerNames.get(u.provider_id) ?? u.upstream_pool_id,
-    ]),
-  );
+  const upstreamRows = upstreams.status === 'success' ? upstreams.data : [];
+  // Dua akun satu provider tampak sama kalau diberi nama provider, jadi kolom memakai nama akun.
+  const upstreamNames = new Map(upstreamRows.map((u) => [u.upstream_pool_id, u.nama]));
   const upstreamOf = (pool: DownstreamPool) =>
     pool.upstream_pool_ids.map((id) => upstreamNames.get(id) ?? id).join(', ');
+  // Kalimat dampak K-20 menyebut tujuan request, yaitu provider; akun satu provider disebut sekali.
+  const tujuanOf = (pool: DownstreamPool) =>
+    [
+      ...new Set(
+        pool.upstream_pool_ids.map((id) => {
+          const up = upstreamRows.find((u) => u.upstream_pool_id === id);
+          return (up && providerNames.get(up.provider_id)) ?? upstreamNames.get(id) ?? id;
+        }),
+      ),
+    ].join(', ');
 
   async function aktifkan(pool: DownstreamPool) {
     setBusy(pool.downstream_pool_id);
@@ -141,12 +154,9 @@ export function DownstreamListScreen({ client = api }: DownstreamListScreenProps
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('downstream.page.title')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('downstream.col.name')}
-                    </th>
-                    <th scope="col" className={TH}>
-                      {t('downstream.col.mode')}
                     </th>
                     <th scope="col" className={TH}>
                       {t('downstream.col.upstream')}
@@ -171,11 +181,13 @@ export function DownstreamListScreen({ client = api }: DownstreamListScreenProps
                       <td data-label={t('downstream.col.name')} className={TD}>
                         {row.nama}
                       </td>
-                      <td data-label={t('downstream.col.mode')} className={TD}>
-                        {'–'}
-                      </td>
                       <td data-label={t('downstream.col.upstream')} className={TD}>
                         {upstreamOf(row)}
+                        {row.rute.length >= 2 ? (
+                          <span className="typescale-body-small block text-on-surface-variant">
+                            {tDynamic(i18n, `downstream.form.strategi.${row.strategi_rute}`)}
+                          </span>
+                        ) : null}
                       </td>
                       <td data-label={t('downstream.col.ttl')} className={TD}>
                         {t('downstream.list.ttl_hours', {
@@ -228,7 +240,7 @@ export function DownstreamListScreen({ client = api }: DownstreamListScreenProps
       {dialog ? (
         <NonaktifkanDialog
           title={t('downstream.deactivate.title')}
-          tujuan={upstreamOf(dialog)}
+          tujuan={tujuanOf(dialog)}
           loadPreview={(signal) =>
             client.pratinjauNonaktifDownstreamPool(dialog.downstream_pool_id, { signal })
           }

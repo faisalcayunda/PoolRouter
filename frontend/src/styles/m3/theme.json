@@ -1,9 +1,9 @@
 {
-  "description": "PoolRouter UI v3 palette (ARC-366): Figma 'Admin Dashboard' via spec ui-v3-figma §3. Hand-written; reference copy, not read at runtime.",
-  "seed": "#A7C513",
+  "description": "PoolRouter admin palette (DESIGN.md, navy and interaction blue). Hand-written; reference copy, not read at runtime.",
+  "seed": "#0968F6",
   "coreColors": {
-    "primary": "#A7C513",
-    "accent": "#5A6B0A"
+    "primary": "#0968F6",
+    "brandNavy": "#071E49"
   },
   "extendedColors": [
     {
@@ -20,25 +20,21 @@
     },
     {
       "name": "info",
-      "color": "#0D5EBA",
+      "color": "#0968F6",
       "description": "custom color, harmonize off",
       "blend": false
     }
   ],
   "schemes": {
     "light": {
-      "primary": "#a7c513",
-      "onPrimary": "#101928",
-      "primaryContainer": "#eff9be",
-      "onPrimaryContainer": "#101928",
-      "secondary": "#0d5eba",
+      "primary": "#0968f6",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#e7efff",
+      "onPrimaryContainer": "#071e49",
+      "secondary": "#0968f6",
       "onSecondary": "#ffffff",
-      "secondaryContainer": "#ebf8ab",
-      "onSecondaryContainer": "#101928",
-      "tertiary": "#802f00",
-      "onTertiary": "#ffffff",
-      "tertiaryContainer": "#a74000",
-      "onTertiaryContainer": "#ffd3c1",
+      "secondaryContainer": "#e7efff",
+      "onSecondaryContainer": "#071e49",
       "error": "#cb1a14",
       "onError": "#ffffff",
       "errorContainer": "#fbeae9",
@@ -51,14 +47,14 @@
       "onWarning": "#ffffff",
       "warningContainer": "#f5b546",
       "onWarningContainer": "#101928",
-      "info": "#0d5eba",
+      "info": "#0968f6",
       "onInfo": "#ffffff",
-      "infoContainer": "#ebeef5",
-      "onInfoContainer": "#052243",
+      "infoContainer": "#e7efff",
+      "onInfoContainer": "#071e49",
       "surface": "#ffffff",
       "surfaceBright": "#ffffff",
       "surfaceContainerLowest": "#ffffff",
-      "surfaceContainerLow": "#f9fafb",
+      "surfaceContainerLow": "#f5f7fb",
       "surfaceContainer": "#f0f2f5",
       "surfaceContainerHigh": "#e4e7ec",
       "surfaceContainerHighest": "#d0d5dd",
@@ -66,16 +62,19 @@
       "onSurface": "#101928",
       "onSurfaceVariant": "#475367",
       "inverseSurface": "#101928",
-      "inverseOnSurface": "#f9fafb",
-      "inversePrimary": "#d0ee3c",
+      "inverseOnSurface": "#f5f7fb",
+      "inversePrimary": "#3a86f8",
       "outline": "#7e8899",
       "outlineVariant": "#e4e7ec",
       "outlineSoft": "#d0d5dd",
       "scrim": "#101928",
       "shadow": "#101928",
-      "primaryText": "#5a6b0a",
-      "accent": "#5a6b0a",
-      "accentContainer": "#eff9be"
+      "accent": "#0968f6",
+      "accentHover": "#085cd8",
+      "accentPressed": "#074eb8",
+      "accentContainer": "#e7efff",
+      "brandNavy": "#071e49",
+      "placeholder": "#667085"
     }
   }
 }

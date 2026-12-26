@@ -6,6 +6,12 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Both advisories are kind "unmaintained" (informational), not vulnerabilities. No
+# fixed version exists and the maintained alternatives (jiff, time) are not adopted.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (not a vulnerability, all versions affected). Pulled in by arrow, parquet and sqlx-core, and used directly by poolrouter-core, -cli, -webserver and -worker. Revisit when a maintained alternative is adopted (2026-11-18)." },
+    { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained only because it wraps chrono (RUSTSEC-2026-0543); not a vulnerability. Pulled in by object_store via poolrouter-core. Revisit when a maintained alternative is adopted (2026-11-18)." },
+]
 
 [licenses]
 version = 2

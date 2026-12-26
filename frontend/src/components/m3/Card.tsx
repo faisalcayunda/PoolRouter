@@ -9,7 +9,7 @@ const VARIANT: Record<CardVariant, string> = {
   outlined: 'border border-outline-variant bg-surface-container-lowest',
   /** Kartu isi layar (acuan ARC-261): putih, border tipis, sudut 16 px (Figma 2:22107), shadow level1, tanpa padding. */
   // prettier-ignore
-  container: 'rounded-large border border-outline-variant bg-surface-container-lowest shadow-level1',
+  container: 'rounded-large border border-outline-variant bg-surface-container-lowest',
 };
 
 export interface CardProps {

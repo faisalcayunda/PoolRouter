@@ -243,7 +243,7 @@ impl Fixture {
         .expect("transaction_log");
         sqlx::query(
             "UPDATE request SET status = 'done', completed_at = now(), final_kode_transaksi = $2,
-                    output_payload = '{\"data\": {\"nama\": \"uji\"}}'::jsonb,
+                    output_payload = '{\"http_status\": 200, \"content_type\": \"application/json\", \"body\": {\"NAMA_LGKP\": \"Sesuai (90)\"}}'::jsonb,
                     webhook_status = 'menunggu', webhook_attempt_count = 0
               WHERE request_id = $1",
         )
@@ -544,6 +544,87 @@ async fn ac29_ip_terlarang_tanpa_koneksi() {
     assert_eq!(versi, None);
 }
 
+/// Nilai counter `poolrouter_webhook_total{hasil}` di recorder global proses.
+fn hitung_webhook(hasil: &str) -> u64 {
+    let seri = format!(r#"poolrouter_webhook_total{{hasil="{hasil}"}} "#);
+    poolrouter_core::runtime::handle_metrik()
+        .render()
+        .lines()
+        .find_map(|b| b.strip_prefix(&seri).map(|n| n.trim().parse().unwrap()))
+        .unwrap_or(0)
+}
+
+async fn baris_log_per_hasil(su: &PgPool, hasil: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM webhook_log WHERE hasil = $1")
+        .bind(hasil)
+        .fetch_one(su)
+        .await
+        .expect("hitung webhook_log")
+}
+
+/// BE-1: satu kenaikan `poolrouter_webhook_total{hasil}` per baris `webhook_log` yang
+/// ditulis, dengan label dari himpunan tertutup. Client tanpa webhook aktif
+/// (`tidak_dikirim`) tidak menulis log dan tidak menaikkan counter. Selisih
+/// dibandingkan per label, jadi baris sisa uji lain di database yang sama tidak mengganggu.
+#[tokio::test]
+#[ignore = "butuh PostgreSQL uji; jalankan lewat make uji-pg"]
+async fn be1_webhook_total_naik_satu_per_baris_log() {
+    let Some(url_su) = url("POOLROUTER_TEST_DATABASE_URL_SU") else {
+        return;
+    };
+    let _ = poolrouter_core::runtime::handle_metrik();
+    let su = pool(&url_su).await;
+    let semua = [
+        "terkirim",
+        "gagal_http",
+        "gagal_jaringan",
+        "ditolak_allowlist",
+        "gagal_internal",
+    ];
+
+    // Satu request ditolak allowlist, satu milik client dengan webhook nonaktif.
+    let mut luar = Fixture::baru(su.clone()).await;
+    luar.arahkan_ke("hook.di-luar.test");
+    luar.webhook(true, false).await;
+    luar.request("menunggu", 0, None).await;
+    let mati = Fixture::baru(su.clone()).await;
+    mati.webhook(false, false).await;
+    mati.request("menunggu", 0, None).await;
+
+    let counter_sebelum: Vec<u64> = semua.iter().map(|h| hitung_webhook(h)).collect();
+    let log_sebelum = {
+        let mut v = Vec::new();
+        for h in semua {
+            v.push(baris_log_per_hasil(&su, h).await);
+        }
+        v
+    };
+
+    let webhook_pool =
+        pool(&url("POOLROUTER_TEST_DATABASE_URL_WEBHOOK").expect("url webhook")).await;
+    webhook(webhook_pool, IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)))
+        .jalankan(Utc::now())
+        .await
+        .expect("jalankan");
+
+    let mut ada_ditolak = false;
+    for (i, h) in semua.iter().enumerate() {
+        let naik_counter = hitung_webhook(h) - counter_sebelum[i];
+        let naik_log = (baris_log_per_hasil(&su, h).await - log_sebelum[i]) as u64;
+        assert_eq!(
+            naik_counter, naik_log,
+            "hasil {h}: counter harus sama dengan baris log baru"
+        );
+        ada_ditolak |= *h == "ditolak_allowlist" && naik_counter >= 1;
+    }
+    assert!(ada_ditolak, "request ditolak allowlist harus tercatat");
+    let teks = poolrouter_core::runtime::handle_metrik().render();
+    assert!(
+        !teks.contains(r#"hasil="tidak_dikirim""#),
+        "tidak_dikirim bukan nilai label"
+    );
+}
+
 #[tokio::test]
 #[ignore = "butuh PostgreSQL uji; jalankan lewat make uji-pg"]
 async fn ac31_webhook_nonaktif_tidak_dikirim() {
@@ -628,36 +709,6 @@ async fn ac30_dekripsi_gagal_tanpa_kiriman() {
     assert_eq!(status, "gagal");
 }
 
-/// AC-30 / U-23: `pr_webhook` tidak boleh membaca secret provider atau payload.
-#[tokio::test]
-#[ignore = "butuh PostgreSQL uji; jalankan lewat make uji-pg"]
-async fn ac30_pr_webhook_ditolak_baca_tabel_lain() {
-    let Some(url_webhook) = url("POOLROUTER_TEST_DATABASE_URL_WEBHOOK") else {
-        return;
-    };
-    let webhook_pool = pool(&url_webhook).await;
-    for sql in [
-        "SELECT secret_ciphertext FROM provider_secret LIMIT 1",
-        "SELECT input_payload FROM request LIMIT 1",
-        "SELECT * FROM client LIMIT 1",
-    ] {
-        let galat = sqlx::query(sql).execute(&webhook_pool).await;
-        assert!(galat.is_err(), "{sql} harus ditolak untuk pr_webhook");
-    }
-    // Delapan kolom yang memang diizinkan masih bisa dibaca.
-    sqlx::query(
-        "SELECT client_id, webhook_url, aktif, secret_versi, secret_ciphertext,
-                        secret_dek_terbungkus, secret_nonce, kek_id FROM client_webhook LIMIT 1",
-    )
-    .execute(&webhook_pool)
-    .await
-    .expect("kolom webhook yang diizinkan");
-    sqlx::query("SELECT domain FROM webhook_domain_allowlist LIMIT 1")
-        .execute(&webhook_pool)
-        .await
-        .expect("allowlist terbaca");
-}
-
 /// Body yang dikirim job lolos skema `RequestStatus`: bentuknya sama dengan
 /// polling. Diuji tanpa jaringan lewat `body`.
 #[tokio::test]
@@ -686,7 +737,16 @@ async fn ac27_body_dari_baris_nyata() {
     let obj: serde_json::Value = serde_json::from_slice(&isi).expect("json");
     assert_eq!(obj["queue_id"], request_id.to_string());
     assert_eq!(obj["status"], "done");
-    assert_eq!(obj["hasil"]["data"]["nama"], "uji");
+    assert_eq!(
+        obj["provider_response"],
+        serde_json::json!({
+            "http_status": 200,
+            "content_type": "application/json",
+            "body": {"NAMA_LGKP": "Sesuai (90)"}
+        }),
+        "{obj}"
+    );
+    assert!(obj.get("hasil").is_none(), "{obj}");
 }
 
 /// Sisa import dipakai untuk memastikan fixture tidak bocor antar uji.

@@ -1,0 +1,14 @@
+-- no-transaction
+-- F1 archive (BE-4): index on data_balikan_item (kode_transaksi), B3 of the data-loss review.
+--
+-- data_balikan_item.kode_transaksi references transaction_log, so every DELETE of a transaction_log row makes PostgreSQL look
+-- the key up in data_balikan_item. Without an index each deleted row is a sequential scan of that table, and the online delete
+-- (fn_arsip_hapus_online) removes a whole provider-day at once. It exists before the worker can run the delete: the
+-- archive lane stays off until the migrate job has applied every migration.
+--
+-- First line `-- no-transaction` and exactly one statement per file: CREATE INDEX CONCURRENTLY cannot run inside a
+-- transaction block (the repo convention of 20261108000002; sqlx honours the marker, backend/db/test/*.sh apply the file
+-- outside `psql -1`). If it fails half way PostgreSQL leaves an INVALID index: run the rollback file (DROP INDEX
+-- CONCURRENTLY IF EXISTS), then apply again.
+-- Rollback: backend/db/rollback/20261121000002_f1_arsip_indeks_balikan_item.down.sql.
+CREATE INDEX CONCURRENTLY data_balikan_item_kode_transaksi_idx ON data_balikan_item (kode_transaksi);

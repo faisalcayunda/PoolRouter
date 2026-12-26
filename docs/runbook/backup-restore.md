@@ -7,12 +7,12 @@ Runbook ini menjelaskan backup, cek rutin, restore PITR, restore setelah kehilan
 - **Tanggal:** 2026-11-10
 - **Status:** draf. Image dan skrip ada di repo ini (`deploy/compose/backup/`). Wiring service `postgres` di Compose masuk lewat PR terpisah, jadi bagian runbook yang bergantung pada wiring itu belum bisa dijalankan dari `main`.
 - **Lingkup:** dev dengan data sintetis (staging-smoke dan prod drill masuk gerbang PoC).
-- **Keadaan Compose saat ini:** `deploy/compose/compose.yaml` di `main` masih memakai image `postgres:17-alpine` resmi tanpa pgBackRest. Image backup (`localhost/poolrouter-postgres:dev`, `make image-postgres`) dan skrip drill sudah ada, tetapi service `postgres` belum memakainya. `db-bootstrap` dan secret `db_password` sudah ada.
+- **Keadaan Compose saat ini:** `deploy/compose/compose.yaml` di `main` masih memakai image `postgres:17-alpine` resmi tanpa pgBackRest. Image backup (`localhost/poolrouter-postgres:dev`, `make image-postgres`) dan skrip drill sudah ada, tetapi service `postgres` belum memakainya. `db-bootstrap` dan variabel `POSTGRES_PASSWORD` sudah ada.
 
 ## Prasyarat
 
 - Image `localhost/poolrouter-postgres:dev` dibangun dengan `make image-postgres` (dev, label tiket lewat `ARC_ISSUE=ARC-<n>`). Di staging dan prod image ditarik dari registry dengan digest lewat `POOLROUTER_POSTGRES_IMAGE` di file env (diisi setelah wiring Compose masuk).
-- Secret di direktori di luar repo (`POOLROUTER_SECRETS_DIR`, mode `0700`, file `0444`). Untuk backup ditambah `pgbackrest_repo1_cipher_pass`, passphrase repo. Di staging dan prod ditambah `pg_server_crt` dan `pg_server_key` (sertifikat TLS server dari PKI yang disetujui). Isi file tidak pernah ditulis di issue, komentar, atau repo.
+- Secret datang dari file env di luar repo (mode `0600`, ADR-0013; lihat `docs/runbook/deploy.md`, bagian Secret dan file env). Untuk backup ditambah `PGBACKREST_REPO1_CIPHER_PASS`, passphrase repo (hex atau base64); entrypoint dan `pr-drill.sh` memakainya lebih dulu dan baru membaca berkas `pgbackrest_repo1_cipher_pass` di `/run/secrets` atau `SECRETS_DIR` bila variabelnya kosong. Sertifikat TLS tetap berkas: di staging dan prod ditambah `pg_server_crt` dan `pg_server_key` (sertifikat TLS server dari PKI yang disetujui). Isi file tidak pernah ditulis di issue, komentar, atau repo.
 - File env di luar repo, dibuat dari `deploy/compose/env/<env>.env.example`. Variabel backup: `PGBACKREST_STANZA`, `PGBACKREST_REPO1_TYPE`, `PGBACKREST_REPO1_RETENTION_FULL` (bawaan 7; ketiganya diteruskan oleh Compose setelah wiring masuk), dan `PR_REPO1_RETENTION_DIFF` (kosong = bawaan pgBackRest; jadwal hemat mengisi 8), `PR_BACKUP_FULL_WEEKDAY` (`daily` atau 1–7, bawaan `daily`).
 - Setiap container, volume, dan network yang dibuat untuk drill berlabel `arctiva.issue=ARC-<n>`. Cek ruang kosong lebih dulu dengan `scripts/docker-lane.sh check` (lihat `docs/runbook/docker-lane.md`).
 
@@ -21,11 +21,11 @@ Runbook ini menjelaskan backup, cek rutin, restore PITR, restore setelah kehilan
 | Lokasi | Isi |
 |---|---|
 | `deploy/compose/backup/Containerfile` | Image PostgreSQL 17 (digest dipin) + pgBackRest 2.60.0 (versi dikunci), user 10001:10001 |
-| `deploy/compose/backup/pr-pg-entrypoint.sh` | Baca secret, pasang sertifikat TLS (secret di staging dan prod, self-signed hanya dev), jalankan penjadwal, lalu entrypoint resmi |
+| `deploy/compose/backup/pr-pg-entrypoint.sh` | Ambil passphrase dari environment (cadangan berkas), pasang sertifikat TLS (secret di staging dan prod, self-signed hanya dev), jalankan penjadwal, lalu entrypoint resmi |
 | `deploy/compose/backup/test/drive.sh` | Uji penjadwal dengan jam simulasi dan stub pgbackrest, tanpa Docker dan postgres |
 | `deploy/compose/backup/pr-backup-scheduler.sh` | Penjadwal: stanza-create dan check saat start, full, diferensial, dan verify |
 | `deploy/compose/backup/drill/pr-drill.sh` | Alat drill: penulis sentinel, checksum, restore, serve, dan hitung RPO |
-| `deploy/compose/compose.yaml` | Target wiring (PR terpisah, belum ada di `main`): service `postgres` dengan argumen `archive_*` dan `ssl`, volume `pg_backup_repo`, secret `pgbackrest_repo1_cipher_pass` |
+| `deploy/compose/compose.yaml` | Target wiring (PR terpisah, belum ada di `main`): service `postgres` dengan argumen `archive_*` dan `ssl`, volume `pg_backup_repo`, variabel `PGBACKREST_REPO1_CIPHER_PASS` |
 
 Repo backup berada di volume `pg_backup_repo`, terpisah dari volume data `pg_data`. Di staging dan prod repo harus berada di storage terpisah dari host DB (ADR-0010 §4.5); pengaturan itu masuk env file target.
 
@@ -46,11 +46,11 @@ Keluaran penjadwal ada di log container `postgres` (`docker logs <kontainer>`, b
 
 ## Cek rutin
 
-Semua perintah pgBackRest dijalankan di dalam container dengan passphrase dari secret. Passphrase tidak ditulis di perintah atau di log:
+Semua perintah pgBackRest dijalankan di dalam container dengan passphrase dari `PGBACKREST_REPO1_CIPHER_PASS` (berkas cadangan bila variabelnya kosong). Passphrase tidak ditulis di perintah atau di log:
 
 ```sh
-docker exec <kontainer> sh -c 'export PGBACKREST_REPO1_CIPHER_PASS="$(cat /run/secrets/pgbackrest_repo1_cipher_pass)"; pgbackrest --stanza=poolrouter check; echo "check-rc=$?"'
-docker exec <kontainer> sh -c 'export PGBACKREST_REPO1_CIPHER_PASS="$(cat /run/secrets/pgbackrest_repo1_cipher_pass)"; pgbackrest --stanza=poolrouter info; echo "info-rc=$?"'
+docker exec <kontainer> sh -c 'export PGBACKREST_REPO1_CIPHER_PASS="${PGBACKREST_REPO1_CIPHER_PASS:-$(cat /run/secrets/pgbackrest_repo1_cipher_pass)}"; pgbackrest --stanza=poolrouter check; echo "check-rc=$?"'
+docker exec <kontainer> sh -c 'export PGBACKREST_REPO1_CIPHER_PASS="${PGBACKREST_REPO1_CIPHER_PASS:-$(cat /run/secrets/pgbackrest_repo1_cipher_pass)}"; pgbackrest --stanza=poolrouter info; echo "info-rc=$?"'
 docker exec <kontainer> psql -X -At -U <POSTGRES_USER> -d <POSTGRES_DB> -c "select archived_count, failed_count, last_archived_time from pg_stat_archiver;"
 ```
 
@@ -69,11 +69,12 @@ Skenario (a). Restore ke volume baru, tanpa menyentuh volume data yang berjalan.
 1. Tentukan `T_target` (format `YYYY-MM-DD HH:MM:SS+00`, waktu server, UTC). Pastikan `T_target` berada dalam jendela pemulihan yang tersedia (`info`: `wal archive min/max`).
 2. Restore ke volume baru. Nama volume unik per run:
    ```sh
-   export ENGINE=docker DRILL_LABEL=arctiva.issue=ARC-<n> REPO_VOLUME=<volume repo> SECRETS_DIR=<dir secret> \
+   export ENGINE=docker DRILL_LABEL=arctiva.issue=ARC-<n> REPO_VOLUME=<volume repo> \
           POSTGRES_USER=<user> POSTGRES_DB=<db> PGBACKREST_STANZA=poolrouter
+   read -rs PGBACKREST_REPO1_CIPHER_PASS && export PGBACKREST_REPO1_CIPHER_PASS   # tempel passphrase repo; atau set SECRETS_DIR=<dir secret> (berkas cadangan)
    sh deploy/compose/backup/drill/pr-drill.sh restore <volume-data-baru> "<T_target>"
    ```
-   Langkah 3 sampai 5 dan bagian Drill (`sentinel-init`, `sentinel-write`, `checksum`, `serve`) dijalankan di shell yang sama dengan variabel itu sudah di-export. `pr-drill.sh` keluar dengan rc=1 bila `DRILL_LABEL`, `REPO_VOLUME`, atau `SECRETS_DIR` kosong, untuk semua perintah.
+   Langkah 3 sampai 5 dan bagian Drill (`sentinel-init`, `sentinel-write`, `checksum`, `serve`) dijalankan di shell yang sama dengan variabel itu sudah di-export. `pr-drill.sh` keluar dengan rc=1 bila `DRILL_LABEL` atau `REPO_VOLUME` kosong, atau bila `PGBACKREST_REPO1_CIPHER_PASS` dan `SECRETS_DIR` sama-sama kosong, untuk semua perintah. Passphrase diteruskan ke kontainer drill sebagai `-e PGBACKREST_REPO1_CIPHER_PASS` tanpa `=nilai`, jadi tidak masuk argv.
 3. Nyalakan server dari volume hasil restore. Server ini tanpa penjadwal dan tanpa arsip, sehingga tidak menulis ke repo:
    ```sh
    sh deploy/compose/backup/drill/pr-drill.sh serve <volume-data-baru> <kontainer-restore>
@@ -104,9 +105,9 @@ Keputusan pemulihan dicatat di issue dengan T0 (waktu keputusan) sebelum langkah
    ```
 3. Restore ke volume itu, sampai akhir arsip (tanpa `T_target`). Label `DRILL_LABEL` diisi penanda insiden, mis. `incident=<id>`:
    ```sh
-   ENGINE=docker DRILL_LABEL=incident=<id> REPO_VOLUME=<project>_pg_backup_repo SECRETS_DIR=<dir secret> \
+   ENGINE=docker DRILL_LABEL=incident=<id> REPO_VOLUME=<project>_pg_backup_repo \
    POSTGRES_USER=<user> POSTGRES_DB=<db> PGBACKREST_STANZA=poolrouter \
-   sh deploy/compose/backup/drill/pr-drill.sh restore <project>_pg_data -
+   sh deploy/compose/backup/drill/pr-drill.sh restore <project>_pg_data -   # PGBACKREST_REPO1_CIPHER_PASS sudah di-export
    ```
 4. Naikkan stack dengan perintah biasa. Penjadwal dan archive_command aktif lagi. Recovery selesai di akhir arsip dan server dipromosikan sendiri:
    ```sh
@@ -142,18 +143,18 @@ Catatan RPO: batas kehilangan dibatasi `archive_timeout = 60` detik, plus WAL ya
 pgBackRest tidak mengganti passphrase repo yang sudah ada. Rotasi berarti repo baru, dengan jendela PITR yang mulai dari nol. Selama repo lama masih dalam retensi, repo lama adalah satu-satunya titik pulih penuh untuk waktu sebelum rotasi. Repo lama dan repo baru hidup berdampingan di volume `pg_backup_repo`: repo lama di akar volume, repo baru di subdirektori `r2`.
 
 1. Tulis keputusan di issue: tanggal rotasi, alasan, dan tanggal akhir masa tumpang tindih (retensi repo lama).
-2. Simpan passphrase lama sebagai secret terpisah, dengan nama `pgbackrest_repo1_cipher_pass_old` (mode 444). Jangan menyalin isinya ke issue atau chat:
+2. Simpan passphrase lama sebagai berkas terpisah di direktori di luar repo, dengan nama `pgbackrest_repo1_cipher_pass_old` (mode 444), supaya `pr-drill.sh` bisa memakainya lewat `SECRETS_DIR` dan `CIPHER_SECRET`. Tulis dari file env tanpa menampilkan nilainya dan jangan menyalinnya ke issue atau chat:
    ```sh
-   cp <dir secret>/pgbackrest_repo1_cipher_pass <dir secret>/pgbackrest_repo1_cipher_pass_old
+   grep '^PGBACKREST_REPO1_CIPHER_PASS=' <env file> | cut -d= -f2- > <dir secret>/pgbackrest_repo1_cipher_pass_old
    chmod 444 <dir secret>/pgbackrest_repo1_cipher_pass_old
    ```
-3. Ganti isi `pgbackrest_repo1_cipher_pass` dengan passphrase baru (nama file tetap, isi baru). Simpan passphrase baru hanya di manajer secret.
+3. Ganti nilai `PGBACKREST_REPO1_CIPHER_PASS` di file env dengan passphrase baru. Simpan passphrase baru hanya di manajer secret.
 4. Di env file, arahkan repo baru ke subdirektori: `PGBACKREST_REPO1_PATH=/var/lib/pgbackrest/r2`.
 5. Naikkan stack. Penjadwal melakukan `stanza-create` pada repo baru. Lalu buat full pertama dan `check`:
    ```sh
    make compose-up ENV=<env> COMPOSE_PROFILES=bundled-infra ENV_FILE=<env file>
    ```
-6. Selama tumpang tindih, restore dari repo lama dengan passphrase lama. Jalur ini sama dengan restore biasa, dengan variabel `REPO_PATH` dan `CIPHER_SECRET` di-set ke repo lama:
+6. Selama tumpang tindih, restore dari repo lama dengan passphrase lama. Jalur ini sama dengan restore biasa, dengan variabel `REPO_PATH` dan `CIPHER_SECRET` di-set ke repo lama. Jangan ada `PGBACKREST_REPO1_CIPHER_PASS` di environment shell ini, karena nilai environment dipakai lebih dulu daripada berkas `_old`:
    ```sh
    REPO_PATH=/var/lib/pgbackrest CIPHER_SECRET=pgbackrest_repo1_cipher_pass_old ENGINE=docker DRILL_LABEL=<label> \
    REPO_VOLUME=<project>_pg_backup_repo SECRETS_DIR=<dir secret> POSTGRES_USER=<user> POSTGRES_DB=<db> \
@@ -232,7 +233,7 @@ Versi dikunci di `deploy/compose/backup/Containerfile` (`pgbackrest=2.60.0-1.pgd
 - **Kontainer postgres tidak read_only dan tanpa tmpfs:** pengecualian yang dicatat, karena PGDATA, WAL, spool, dan log pgBackRest ditulis ke volume dan path yang ada. Kontrol lain tetap berlaku (cap_drop ALL, no-new-privileges, user 10001).
 - **Staging dan prod:** belum diuji. Mengikuti `docs/runbook/deploy.md`.
 - Sentinel drill: interval nyata lebih dari 1 detik (`sleep 1` ditambah waktu `exec`). RPO tetap memakai `clock_timestamp()` server, jadi angkanya tidak terpengaruh.
-- Passphrase repo dan variabel S3 bisa dibaca dari `/proc/1/environ` oleh proses dengan uid yang sama di dalam container. Pola ini sama dengan RabbitMQ (KD-1, `docs/runbook/deploy.md`). Container tidak diberi akses lain ke secret.
+- Passphrase repo dan variabel S3 bisa dibaca dari `/proc/1/environ` oleh proses dengan uid yang sama di dalam container. Pola ini sama dengan password lain yang lewat environment (ADR-0013, `docs/runbook/deploy.md`). Container tidak diberi akses lain ke secret.
 
 ## Pembersihan
 

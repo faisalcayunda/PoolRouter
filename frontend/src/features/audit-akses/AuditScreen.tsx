@@ -9,7 +9,6 @@ import { Select, SelectItem } from '../../components/m3/Select';
 import { Skeleton } from '../../components/m3/Skeleton';
 import { StatusLabel, type StatusLabelTone } from '../../components/m3/StatusLabel';
 import { TextField } from '../../components/m3/TextField';
-import idMessages from '../../i18n/messages/id.json';
 import { useFormatter } from '../../i18n/useFormatter';
 import { enumLabel } from '../../i18n/enums';
 import { dayRangeBounds, todayRange, type DayRange } from '../common/dayRange';
@@ -17,17 +16,18 @@ import { FilterBar } from '../common/layout';
 import { PageHeader, EmptyState, QueryError } from '../common/page';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
 import { useQuery } from '../common/useQuery';
+import { Identifier } from '../common/Identifier';
+import { AKSI_AUDIT, aksiLabel } from './aksi';
 import { ScrollArea } from '../common/ScrollArea';
 
-/** Actions the catalog can name; the filter offers exactly these (`enum.aksi_audit`). */
-const AKSI_VALUES = Object.keys(idMessages.enum.aksi_audit);
+/** Actions the filter offers: the closed `audit_akses.aksi` set (see `aksi.ts`). */
+const AKSI_VALUES = AKSI_AUDIT;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Cell classes shared with the other v2 tables (S08 client list). */
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
-const PLACEHOLDER = '—';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 /** Chip tone per action (frame S13: Cari info, Ditolak error, Ekspor warning). */
 const AKSI_TONE: Record<string, StatusLabelTone> = {
@@ -74,7 +74,9 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
     JSON.stringify(request),
   );
 
+  // A success answer without `baris` or `kursor` reads as an empty last page, never as a crash.
   const rows = audit.data?.baris ?? [];
+  const kursor = audit.data?.kursor ?? null;
 
   function changeRange(next: DayRange | null) {
     if (!next) return;
@@ -137,7 +139,7 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
               <SelectItem id="semua">{t('common.action.all')}</SelectItem>
               {AKSI_VALUES.map((value) => (
                 <SelectItem key={value} id={value}>
-                  {enumLabel(i18n, 'aksi_audit', value)}
+                  {aksiLabel(i18n, value)}
                 </SelectItem>
               ))}
             </Select>
@@ -186,24 +188,15 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
                 <table className="w-full border-collapse text-left">
                   <caption className="sr-only">{t('audit.page.title')}</caption>
                   <thead>
-                    <tr className="typescale-title-small text-on-surface-variant">
+                    <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                       <th scope="col" className={TH}>
                         {t('audit.col.time')}
                       </th>
                       <th scope="col" className={`hide-md ${TH}`}>
                         {t('audit.col.user')}
                       </th>
-                      <th scope="col" className={`hide-md ${TH}`}>
-                        {t('audit.col.role')}
-                      </th>
                       <th scope="col" className={TH}>
                         {t('audit.col.action')}
-                      </th>
-                      <th scope="col" className={`hide-md ${TH}`}>
-                        {t('audit.col.filter')}
-                      </th>
-                      <th scope="col" className={`${TH} text-right`}>
-                        {t('audit.col.count')}
                       </th>
                     </tr>
                   </thead>
@@ -218,22 +211,22 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
                         </td>
                         <td data-label={t('audit.col.user')} className={`hide-md ${TD}`}>
                           {/* Section 13.2: the raw id is an identifier, labelled as one — never a name. */}
-                          <span className="break-all font-code text-on-surface-variant">
+                          <Identifier className="text-on-surface-variant">
                             {row.pengguna_id}
-                          </span>
-                        </td>
-                        {/* Gap: the audit contract carries no role, filter or record count yet; the frame's columns stay as placeholders. */}
-                        <td data-label={t('audit.col.role')} className={`hide-md ${TD}`}>
-                          {PLACEHOLDER}
+                          </Identifier>
                         </td>
                         <td data-label={t('audit.col.action')} className={TD}>
                           <div className="flex flex-wrap gap-1">
-                            {/* `enumLabel` keeps an action outside the catalog from rendering as a raw key. */}
+                            {/* `aksiLabel` keeps an action outside the catalog from rendering as a raw key. */}
                             <StatusLabel
-                              tone={AKSI_TONE[row.aksi] ?? 'neutral'}
+                              tone={
+                                Object.hasOwn(AKSI_TONE, row.aksi)
+                                  ? AKSI_TONE[row.aksi]!
+                                  : 'neutral'
+                              }
                               className={row.aksi === 'ekspor' ? WARNING_CHIP : undefined}
                             >
-                              {enumLabel(i18n, 'aksi_audit', row.aksi)}
+                              {aksiLabel(i18n, row.aksi)}
                             </StatusLabel>
                             {/* A refused attempt under another action still reads as refused. */}
                             {row.hasil === 'ditolak' && row.aksi !== 'ditolak' ? (
@@ -242,15 +235,6 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
                               </StatusLabel>
                             ) : null}
                           </div>
-                        </td>
-                        <td data-label={t('audit.col.filter')} className={`hide-md ${TD}`}>
-                          {PLACEHOLDER}
-                        </td>
-                        <td
-                          data-label={t('audit.col.count')}
-                          className={`${TD} expanded:text-right`}
-                        >
-                          {PLACEHOLDER}
                         </td>
                       </tr>
                     ))}
@@ -262,14 +246,14 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
         ) : null}
       </Card>
 
-      {audit.status === 'success' && (page > 1 || audit.data.kursor) ? (
+      {audit.status === 'success' && (page > 1 || kursor) ? (
         <div className="flex justify-end">
           <Pagination
             page={page}
-            pageCount={audit.data.kursor ? page + 1 : page}
+            pageCount={kursor ? page + 1 : page}
             onPageChange={(next) => {
               if (next < page) setCursors((trail) => trail.slice(0, -1));
-              else if (audit.data.kursor) setCursors((trail) => [...trail, audit.data.kursor!]);
+              else if (kursor) setCursors((trail) => [...trail, kursor]);
             }}
             prevLabel={t('common.pagination.prev_page')}
             nextLabel={t('common.pagination.next_page')}
@@ -278,8 +262,6 @@ export function AuditScreen({ client = api }: AuditScreenProps): ReactNode {
           />
         </div>
       ) : null}
-
-      <p className="typescale-body-small text-on-surface-variant">{t('audit.filter.note')}</p>
     </section>
   );
 }

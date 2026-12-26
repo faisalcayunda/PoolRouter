@@ -14,13 +14,16 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use poolrouter_core::admin::AsalUi;
-use poolrouter_core::config::{Config, DbRole};
+use poolrouter_core::config::Config;
+use poolrouter_core::nik_hmac::KunciNikHmac;
 use poolrouter_core::secret::Brankas;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
 use secrecy::ExposeSecret;
 
+use super::dasbor::PrometheusKlien;
+use super::oidc::{BatasCache, Layanan};
 use super::pembatas::PembatasLogin;
 use super::sesi::AdminState;
 
@@ -66,14 +69,8 @@ fn bentrok(a: SocketAddr, b: SocketAddr) -> bool {
             || b.ip().is_unspecified() && a.is_ipv4() == b.is_ipv4())
 }
 
-/// The `pr_admin_api` pool, separate from the `pr_api` pool. `statement_timeout`
-/// for this role is a database setting per role, not set here (ADR-0001 §7.2).
+/// The admin pool, separate from the downstream API pool but the same database account (ADR-0001 §7.2).
 pub fn pool_admin(cfg: &Config) -> Result<PgPool, String> {
-    let role = DbRole::AdminApi;
-    let password = cfg
-        .postgres
-        .password(role)
-        .ok_or_else(|| "missing password for the admin api role".to_owned())?;
     let ssl: PgSslMode = cfg
         .postgres
         .sslmode
@@ -83,13 +80,32 @@ pub fn pool_admin(cfg: &Config) -> Result<PgPool, String> {
         .host(&cfg.postgres.host)
         .port(cfg.postgres.port)
         .database(&cfg.postgres.name)
-        .username(role.role_name())
-        .password(password)
+        .username(&cfg.postgres.user)
+        .password(cfg.postgres.password())
         .ssl_mode(ssl);
     Ok(PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(10)
         .acquire_timeout(Duration::from_secs(5))
         .connect_lazy_with(opts))
+}
+
+/// The dashboard's Prometheus client from `POOLROUTER_PROMETHEUS_URL`: `None` when unset (the
+/// dashboard answers 503), an error naming the variable (never its value) when it is not an
+/// http(s) URL. `Config` already turns an empty value into `None`.
+pub fn prometheus_dari_config(url: Option<&str>) -> Result<Option<PrometheusKlien>, String> {
+    url.map(PrometheusKlien::dari_url).transpose()
+}
+
+/// Start-up check of the NIK key against the fingerprint stored in the database (S5): the first start registers it, every
+/// later one compares it, and a different key is a refusal to start (the pseudonyms it makes would match nothing written
+/// before). Uses the `pr_admin_api` pool of the state. No key set (tests): nothing to check.
+pub async fn pastikan_sidik_kunci(state: &AdminState) -> Result<(), String> {
+    let Some(kunci) = state.kunci_nik.as_deref() else {
+        return Ok(());
+    };
+    poolrouter_core::nik_hmac::pastikan_sidik(&state.pool, kunci)
+        .await
+        .map_err(|e| format!("POOLROUTER_NIK_HMAC_KEY ditolak: {e}"))
 }
 
 pub fn state_admin(cfg: &Config, pool: PgPool, redis: redis::Client) -> Result<AdminState, String> {
@@ -104,23 +120,45 @@ pub fn state_admin(cfg: &Config, pool: PgPool, redis: redis::Client) -> Result<A
     let kunci = cfg
         .secrets
         .get("POOLROUTER_IDEMPOTENCY_HMAC_KEY")
-        .ok_or("POOLROUTER_IDEMPOTENCY_HMAC_KEY_FILE missing")?;
+        .ok_or("POOLROUTER_IDEMPOTENCY_HMAC_KEY missing")?;
     let pembatas = PembatasLogin::baru(redis.clone(), kunci.expose_secret().as_bytes());
     // The KEK seals provider secrets (AC-8). It is a startup failure, not a
     // request failure: without it `putSecret` could not keep its promise.
     let kek = cfg
         .secrets
         .get("POOLROUTER_KEK")
-        .ok_or("POOLROUTER_KEK_FILE missing")?;
+        .ok_or("POOLROUTER_KEK missing")?;
     let brankas = Brankas::dari_isi_kek(kek.expose_secret()).map_err(|e| e.to_string())?;
-    Ok(AdminState::baru(
-        pool,
-        asal,
-        pembatas,
-        brankas,
-        redis,
-        cfg.mfa_wajib,
-    ))
+    // Optional. Unset or empty: `getDashboard` answers 503. A value that is not an
+    // http(s) URL is a startup failure that names the variable, not its value.
+    let prometheus = prometheus_dari_config(cfg.prometheus_url.as_deref())?;
+    // The NIK pseudonym key (BE-4): a key that is too short is a startup failure, by variable name.
+    let nik = cfg
+        .secrets
+        .get("POOLROUTER_NIK_HMAC_KEY")
+        .ok_or("POOLROUTER_NIK_HMAC_KEY missing")?;
+    let kunci_nik = KunciNikHmac::dari_secret(nik.expose_secret())
+        .map_err(|e| format!("POOLROUTER_NIK_HMAC_KEY: {e}"))?;
+    let mut state = AdminState::baru(pool, asal, pembatas, brankas, redis.clone())
+        .dengan_login_password(cfg.admin_login_password)
+        .dengan_env(cfg.env)
+        .dengan_prometheus(prometheus)
+        .dengan_kunci_nik(kunci_nik);
+    // SSO is lazy: building the client does no network call, so start and `/readyz` never depend on
+    // the identity provider. A key or CA that cannot be read fails startup here, by variable name.
+    if let Some(oidc) = &cfg.oidc {
+        let ui_origin = cfg
+            .ui_origin
+            .as_deref()
+            .ok_or("POOLROUTER_UI_ORIGIN missing")?;
+        state = state.dengan_oidc(Layanan::baru(
+            oidc,
+            ui_origin,
+            redis,
+            BatasCache::default(),
+        )?);
+    }
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -129,6 +167,25 @@ mod tests {
 
     fn a(s: &str) -> SocketAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn prometheus_url_dari_config_tidak_ada_valid_atau_ditolak_tanpa_nilainya() {
+        assert!(prometheus_dari_config(None).unwrap().is_none());
+        assert!(
+            prometheus_dari_config(Some("http://prometheus:9090"))
+                .unwrap()
+                .is_some()
+        );
+        let galat = prometheus_dari_config(Some("ftp://rahasia-host")).unwrap_err();
+        assert!(galat.contains("POOLROUTER_PROMETHEUS_URL"), "{galat}");
+        assert!(
+            !galat.contains("rahasia-host"),
+            "nilai tidak boleh ikut ke pesan: {galat}"
+        );
+        let galat =
+            prometheus_dari_config(Some("http://user:kata-sandi@prometheus:9090")).unwrap_err();
+        assert!(!galat.contains("kata-sandi"), "{galat}");
     }
 
     #[test]

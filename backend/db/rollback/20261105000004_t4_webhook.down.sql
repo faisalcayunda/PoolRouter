@@ -19,5 +19,3 @@ ALTER TABLE client_webhook ALTER COLUMN secret_dek_terbungkus SET NOT NULL;
 ALTER TABLE client_webhook ALTER COLUMN secret_nonce SET NOT NULL;
 ALTER TABLE client_webhook ALTER COLUMN kek_id SET NOT NULL;
 
-REVOKE DELETE ON webhook_domain_allowlist FROM pr_admin_api;
-REVOKE SELECT ON webhook_log FROM pr_admin_api;

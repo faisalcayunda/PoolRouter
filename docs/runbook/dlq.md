@@ -2,7 +2,7 @@
 
 Runbook ini menjelaskan antrean dead-letter `<antrean>.dlq` milik setiap upstream pool: berapa lama pesan disimpan, metrik dan alert-nya, dan cara mengembalikan pesan ke antrean utama (ARC-228). Dasar: ADR-0001 rev 15 bagian 5, 5a.9, 6 (W4); ADR-0006 bagian 7 (alert awal `poolrouter_dlq_pesan > 0`).
 
-- **Status:** definisi alert di bawah adalah usulan; ambang dan durasi akhir ditetapkan Platform & SRE (ADR-0006 bagian 7). Repo belum punya berkas aturan Prometheus atau Alertmanager, jadi definisinya hidup di dokumen ini.
+- **Status:** aturan alert ada di `deploy/compose/monitoring/aturan.yml` (dipakai profile Compose `monitoring`, hanya untuk dev dan uji). Durasi `for` dan tingkat keparahan adalah usulan; angka akhir ditetapkan Platform & SRE (ADR-0006 bagian 7). Repo belum punya konfigurasi Alertmanager, jadi alert hanya terlihat di UI Prometheus.
 - **Diuji:** 11 November 2026 terhadap RabbitMQ 4.4.0 (image yang di-pin di `deploy/compose/compose.yaml`) yang dinaikkan lewat Compose (`rabbitmq`, profile `bundled-infra`). Bagian "Hasil uji" di akhir memuat apa yang dijalankan dan apa yang tidak.
 
 ## Apa isi DLQ
@@ -47,19 +47,19 @@ Metrik dibaca dari `/metrics` di port admin controller (`POOLROUTER_ADMIN_ADDR`,
 
 Batasan yang diketahui:
 
-- Hanya controller leader yang mengisi gauge. Controller standby tidak mengekspor seri ini. Controller yang kehilangan leadership tetap mengekspor nilai terakhirnya sampai proses restart, jadi `max()` pada alert bisa menahan nilai basi; cek `instance` pada alert dan bandingkan dengan leader saat ini (log `controller menjadi leader`).
+- Hanya controller leader yang mengisi gauge. Controller standby yang belum pernah menjadi leader tidak mengekspor seri ini (standby menunggu lock dan tidak menjalankan siklus). Controller yang kehilangan leadership tetap mengekspor seri itu sampai proses restart, tetapi pada siklus berikutnya menimpa nilainya dengan `NaN` (`dlq_dikosongkan`). Gauge `poolrouter_controller_leader` bernilai 1 pada proses yang memegang lock dan menjalankan job pada siklus itu, 0 pada proses yang kehilangan lock. Selama proses lama belum restart, `max()` polos tetap bisa menahan nilai basi, karena `NaN` bukan jaminan (siklus yang terlambat atau proses yang macet tidak menimpanya). Karena itu aturan alert dan dasbor membaca gauge job lewat `* on(instance) group_left() (poolrouter_controller_leader == 1)`: hanya seri dari instance yang melapor leader 1 yang dihitung. Join ini mengandalkan label `instance` yang berbeda per replika controller.
 - Sebelum ARC-228, `/metrics` tidak mengekspor metrik aplikasi apa pun karena recorder Prometheus tidak dipasang global. ARC-228 memasangnya di `poolrouter_core::runtime`, jadi seluruh metrik `metrics::*` (kuota, token, MFA, data balikan) kini ikut tampil di `/metrics` ketiga proses.
 
 ## Alert
 
-Usulan aturan Prometheus (ambang dan durasi: Platform & SRE; pengelompokan dan pesan pulih lewat Alertmanager, ADR-0006 bagian 7):
+Aturan yang dipakai ada di `deploy/compose/monitoring/aturan.yml` (durasi dan tingkat keparahan: Platform & SRE; pengelompokan dan pesan pulih lewat Alertmanager, ADR-0006 bagian 7). Ambangnya bukan angka tetap: admin mengubah `dlq_pesan` di layar `/alert` (admin API `updateAlertThreshold`, default 0, rentang 0-10000), controller leader mengekspornya sebagai `poolrouter_ambang_alert{nama="dlq_pesan"}`, dan aturan membandingkan metrik dengan gauge itu. Dengan default 0, perilakunya sama dengan `> 0`. Perubahan sampai ke aturan setelah siklus leader berikutnya (10 detik) dan evaluasi aturan berikutnya.
 
 ```yaml
 groups:
   - name: poolrouter-dlq
     rules:
       - alert: PoolRouterDlqBerisi
-        expr: max(poolrouter_dlq_pesan) > 0
+        expr: max(poolrouter_dlq_pesan * on(instance) group_left() (poolrouter_controller_leader == 1)) > max(poolrouter_ambang_alert{nama="dlq_pesan"} * on(instance) group_left() (poolrouter_controller_leader == 1))
         for: 5m
         labels:
           severity: warning
@@ -68,17 +68,19 @@ groups:
           runbook: "docs/runbook/dlq.md"
 ```
 
+Bila tidak ada controller yang melapor leader 1 (misalnya saat failover), kedua sisi perbandingan kosong dan aturan diam; `PoolRouterAmbangTidakDiekspor` menyala bila keadaan itu bertahan 10 menit. Tidak ada kanal notifikasi di build ini: perubahan ambang hanya mengubah apa yang dibaca aturan.
+
 Arti saat menyala: ada handler yang gagal sebelum commit PostgreSQL (database atau konfigurasi), atau pesan melewati batas pengiriman ulang. Mulai dari log worker (`error`) pada waktu yang sama, lalu dari bagian Diagnosis.
 
 ## Diagnosis
 
-Semua perintah dijalankan dari host dengan Compose (`ENGINE=podman` atau `docker`). Container `rabbitmq` menjalankan `rabbitmqadmin` v2 bawaan image; kredensialnya dibaca di dalam container dari secret, tidak lewat argv host.
+Semua perintah dijalankan dari host dengan Compose (`ENGINE=podman` atau `docker`). Container `rabbitmq` menjalankan `rabbitmqadmin` v2 bawaan image; kredensialnya dibaca di dalam container dari `RABBITMQ_DEFAULT_USER` dan `RABBITMQ_DEFAULT_PASS` (environment container, ADR-0013), tidak lewat argv host. Argumen `-p` terlihat di daftar proses container `rabbitmq` selama perintah berjalan, jadi pakai hanya untuk diagnosis.
 
 ```sh
 ENGINE=podman
 RMQ=$($ENGINE ps -q --filter label=com.docker.compose.service=rabbitmq)
 rmqadmin() {
-  $ENGINE exec "$RMQ" sh -c 'exec rabbitmqadmin -u "$RABBITMQ_DEFAULT_USER" -p "$(cat /run/secrets/rabbitmq_password)" "$@"' sh "$@"
+  $ENGINE exec "$RMQ" sh -c 'exec rabbitmqadmin -u "$RABBITMQ_DEFAULT_USER" -p "$RABBITMQ_DEFAULT_PASS" "$@"' sh "$@"
 }
 Q=pr.jobs.upstream.<upstream_pool_id>
 

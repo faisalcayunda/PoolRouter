@@ -1,11 +1,11 @@
 //! Titik masuk `backend-cli` (ADR-0003 §3.6c). Dijalankan lewat `podman exec` di container backend,
-//! memakai role basis data `pr_admin_api`, bukan `poolrouter_owner`.
+//! memakai akun basis data yang sama dengan komponen lain (satu akun, ADR-0001 §7.2).
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use poolrouter_cli::{BANTUAN, Konteks, PasswordTerminal, Perintah, jalankan, pulihkan_echo, urai};
-use poolrouter_core::config::{Component, Config, DbRole};
+use poolrouter_core::config::{Component, Config};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -24,18 +24,14 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // Konfigurasi yang sama dengan komponen lain: secret hanya lewat `<NAMA>_FILE`, dan berkas
-    // password seed ditolak di luar dev/ci.
+    // Konfigurasi yang sama dengan komponen lain: secret lewat variabel `<NAMA>` (atau `<NAMA>_FILE`
+    // sebagai cadangan), dan password seed ditolak di luar dev/ci.
     let cfg = match Config::from_env(Component::Cli) {
         Ok(cfg) => cfg,
         Err(e) => {
             eprintln!("backend-cli: {e}");
             return ExitCode::from(2);
         }
-    };
-    let Some(password_db) = cfg.postgres.password(DbRole::AdminApi) else {
-        eprintln!("backend-cli: password role pr_admin_api tidak tersedia");
-        return ExitCode::from(2);
     };
     let Ok(ssl) = cfg.postgres.sslmode.parse::<PgSslMode>() else {
         eprintln!("backend-cli: POOLROUTER_DB_SSLMODE bukan mode ssl PostgreSQL");
@@ -45,8 +41,8 @@ async fn main() -> ExitCode {
         .host(&cfg.postgres.host)
         .port(cfg.postgres.port)
         .database(&cfg.postgres.name)
-        .username(DbRole::AdminApi.role_name())
-        .password(password_db)
+        .username(&cfg.postgres.user)
+        .password(cfg.postgres.password())
         .ssl_mode(ssl);
     let pool = PgPoolOptions::new()
         .max_connections(2)
@@ -69,6 +65,7 @@ async fn main() -> ExitCode {
         pool,
         env: cfg.env,
         seed_password: cfg.seed_password,
+        oidc_issuer: cfg.oidc_issuer,
         sekarang: chrono::Utc::now(),
     };
     let mut keluaran = std::io::stdout();

@@ -23,9 +23,12 @@ export function tDynamic(instance: I18n, key: string, vars: Record<string, unkno
 }
 
 /** Kalimat galat dari katalog; kode yang belum dikenal memakai kalimat umum dengan kodenya. */
-export function issueMessage(instance: I18n, issue: FieldIssue): string {
+export function issueMessage(instance: I18n, issue: FieldIssue, field?: string): string {
   const vars = { kode: issue.kode, nama: issue.nama ?? '', batas: issue.batas ?? '' };
-  const key = `endpoint.form.error.${issue.kode}`;
+  // Copy specific to one field (e.g. `nama_format`) wins over the shared line for the same `kode`.
+  const specific = field ? `endpoint.form.error.${field}_${issue.kode}` : '';
+  const key =
+    specific && instance.exists(specific) ? specific : `endpoint.form.error.${issue.kode}`;
   return instance.exists(key)
     ? tDynamic(instance, key, vars)
     : tDynamic(instance, 'endpoint.form.error.umum', vars);

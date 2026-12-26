@@ -131,7 +131,11 @@ impl SumberPanggilan for SumberUji {
     fn dokumen_endpoint(&self, _id: Uuid, _versi: i32) -> Fut<'_, Hasil<Option<Value>>> {
         Box::pin(async { Ok(None) })
     }
-    fn secret(&self, nama: Vec<String>) -> Fut<'_, Hasil<BTreeMap<String, String>>> {
+    fn secret(
+        &self,
+        _upstream_pool_id: Uuid,
+        nama: Vec<String>,
+    ) -> Fut<'_, Hasil<BTreeMap<String, String>>> {
         assert!(nama.is_empty(), "dokumen uji tidak memakai secret");
         Box::pin(async { Ok(BTreeMap::new()) })
     }
@@ -165,6 +169,7 @@ fn panggilan() -> PanggilanProvider {
         request_id: Uuid::now_v7(),
         kode_transaksi: Uuid::now_v7(),
         provider_id: Uuid::now_v7(),
+        upstream_pool_id: Uuid::now_v7(),
         endpoint_id: Uuid::now_v7(),
         provider_config_version: 1,
         endpoint_config_version: 1,
@@ -186,13 +191,7 @@ async fn panggil(dok: Value) -> Option<HasilPanggilan> {
 }
 
 fn berhasil(h: Option<HasilPanggilan>) -> bool {
-    matches!(
-        h,
-        Some(HasilPanggilan::Berhasil {
-            http_status: 200,
-            ..
-        })
-    )
+    matches!(h, Some(HasilPanggilan::Berhasil(r)) if r.http_status == 200)
 }
 
 #[tokio::test]

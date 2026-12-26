@@ -3,8 +3,153 @@ export default interface Resources {
   "id": {
     "account": {
       "menu": {
+        "language": "Bahasa",
+        "language_failed": "Bahasa belum tersimpan di akun Anda. Coba lagi.",
         "menu": "Menu akun {{nama_pengguna}}",
+        "security": "Keamanan akun",
         "sign_out": "Keluar"
+      }
+    },
+    "akun": {
+      "alasan": {
+        "auth": "provider menolak autentikasi (401 atau 403)",
+        "gagal_sementara": "kegagalan sementara berulang (timeout, koneksi, atau 5xx)",
+        "kuota_provider": "kuota provider habis",
+        "label": "Penyebab terakhir: {{alasan}}.",
+        "lainnya": "penyebab lain",
+        "rate_limit": "provider membalas 429 (rate limit)"
+      },
+      "keadaan": {
+        "istirahat": "Istirahat",
+        "istirahat_sampai": "Istirahat sampai {{waktu}}",
+        "istirahat_selesai": "Istirahat selesai",
+        "memuat": "Memuat…",
+        "setengah_terbuka": "Setengah terbuka",
+        "terbuka": "Terbuka",
+        "terbuka_menunggu": "Terbuka, menunggu uji coba",
+        "terbuka_sampai": "Terbuka sampai {{waktu}}",
+        "tertutup": "Sehat",
+        "tidak_tersedia": "Status tidak tersedia"
+      },
+      "penjelasan": {
+        "istirahat": "Akun tidak dipilih sampai waktu istirahat selesai.",
+        "setengah_terbuka": "Satu request sedang menguji akun ini. Request lain tidak dikirim ke sana.",
+        "terbuka": "Pemutus sirkuit terbuka. Akun tidak dipilih sampai satu request uji coba berhasil.",
+        "tertutup": "Akun menerima request seperti biasa."
+      }
+    },
+    "alert": {
+      "col": {
+        "actions": "Aksi",
+        "changed": "Diubah",
+        "max": "Batas atas",
+        "min": "Batas bawah",
+        "name": "Ambang",
+        "unit": "Satuan",
+        "value": "Nilai"
+      },
+      "edit": {
+        "confirm": "Simpan ambang",
+        "effect": "Perubahan ini dicatat di audit konfigurasi dan hanya mengubah angka yang dibaca aturan alert. Nilai baru sampai ke aturan dalam sekitar 10 detik, lalu berlaku pada evaluasi berikutnya. Tidak ada notifikasi yang dikirim di build ini.",
+        "reason": "Alasan perubahan",
+        "reason_help": "{{min}} sampai {{maks}} karakter. Tercatat di audit konfigurasi.",
+        "title": "Ubah ambang: {{nama}}",
+        "value": "Nilai baru ({{satuan}})",
+        "value_help_int": "Bilangan bulat dari {{min}} sampai {{maks}}.",
+        "value_help_ratio": "Rasio dari {{min}} sampai {{maks}}, paling banyak dua desimal."
+      },
+      "empty": {
+        "body": "Server tidak mengirim ambang apa pun. Muat ulang halaman, atau hubungi platform admin bila berulang.",
+        "title": "Ambang belum tersedia"
+      },
+      "error": {
+        "format_int": "Isi bilangan bulat, tanpa pecahan.",
+        "format_ratio": "Isi angka dengan paling banyak dua desimal, misalnya 0,85.",
+        "order_critical": "Kuota kritis harus di atas peringatan ({{lain}}).",
+        "order_warning": "Peringatan harus di bawah kuota kritis ({{lain}}).",
+        "range": "Nilai harus antara {{min}} dan {{maks}}.",
+        "reason": "Isi alasan {{min}} sampai {{maks}} karakter.",
+        "value_required": "Nilai wajib diisi."
+      },
+      "name": {
+        "admin_mfa_aktif_min": "Alert bila admin dengan MFA aktif di bawah",
+        "dlq_pesan": "Alert bila pesan DLQ di atas",
+        "kredensial_sisa_hari": "Alert bila sisa umur kredensial di bawah",
+        "kuota_kritis": "Kritis bila kuota terpakai mencapai",
+        "kuota_peringatan": "Peringatan bila kuota terpakai mencapai"
+      },
+      "notice": {
+        "body": "Mengubah ambang hanya mengubah angka yang dibaca aturan alert. Nilai baru sampai ke aturan dalam sekitar 10 detik, lalu berlaku pada evaluasi aturan berikutnya. Build ini belum punya kanal notifikasi, jadi tidak ada email atau push yang terkirim.",
+        "title": "Belum ada kanal notifikasi di build ini"
+      },
+      "page": {
+        "subtitle": "Nilai ambang yang dibaca aturan alert Prometheus. Daftar ini tetap lima ambang.",
+        "title": "Ambang alert"
+      },
+      "row": {
+        "edit_aria": "Ubah ambang {{nama}}"
+      },
+      "snackbar": {
+        "saved": "Ambang {{nama}} tersimpan."
+      },
+      "unit": {
+        "admin": "admin",
+        "hari": "hari",
+        "pesan": "pesan",
+        "rasio": "rasio"
+      }
+    },
+    "allowlist": {
+      "add": {
+        "field": "Domain",
+        "heading": "Tambah domain",
+        "help": "Nama domain saja, misalnya mpm.example.go.id. Huruf besar diubah jadi kecil. Subdomain harus ditambahkan sendiri.",
+        "submit": "Tambah domain"
+      },
+      "col": {
+        "actions": "Aksi",
+        "domain": "Domain",
+        "status": "Status"
+      },
+      "consequence": "Pengiriman webhook ke client yang alamatnya memakai domain ini akan gagal dengan kelas domain_tidak_diizinkan. Kegagalan ini final dan tidak dikirim ulang, bahkan setelah domain diizinkan lagi.",
+      "consequence_inactive": "Domain ini sudah nonaktif, jadi pengiriman webhook ke alamat yang memakainya sudah gagal dengan kelas domain_tidak_diizinkan. Menghapusnya tidak mengubah itu. Kegagalan ini final dan tidak dikirim ulang, bahkan setelah domain diizinkan lagi.",
+      "deactivate": {
+        "body": "Alamat webhook client tetap tersimpan. Menyimpan alamat itu dengan webhook aktif ditolak sampai domain ini aktif lagi.",
+        "confirm": "Nonaktifkan domain",
+        "title": "Nonaktifkan domain {{domain}}?"
+      },
+      "delete": {
+        "body": "Domain harus ditambahkan lagi sebelum bisa dipakai. Penghapusan tercatat di audit konfigurasi.",
+        "confirm": "Hapus domain",
+        "title": "Hapus domain {{domain}}?"
+      },
+      "empty": {
+        "body": "Selama daftar ini kosong, webhook client tidak bisa diaktifkan maupun dikirim. Tambahkan domain tujuan lewat form di atas.",
+        "title": "Belum ada domain"
+      },
+      "error": {
+        "exists": "Domain ini sudah ada di daftar. Pakai Aktifkan atau Nonaktifkan di tabel.",
+        "format": "Tulis nama domain saja, misalnya mpm.example.go.id: huruf, angka, titik, dan tanda hubung, tanpa bagian kosong di antara titik, dan tanpa titik di awal atau akhir, tanpa https://, path, port, atau alamat IP, paling panjang 253 karakter."
+      },
+      "page": {
+        "subtitle": "Domain tujuan webhook yang boleh dituju PoolRouter, berlaku untuk semua client. Pengirim memeriksa daftar ini setiap kali mengirim dan hanya mencocokkan nama domain persis, jadi subdomain tidak ikut.",
+        "title": "Allowlist webhook"
+      },
+      "row": {
+        "activate": "Aktifkan",
+        "activate_aria": "Aktifkan domain {{domain}}",
+        "deactivate": "Nonaktifkan",
+        "deactivate_aria": "Nonaktifkan domain {{domain}}",
+        "delete_aria": "Hapus domain {{domain}}"
+      },
+      "snackbar": {
+        "activated": "Domain {{domain}} diaktifkan.",
+        "added": "Domain {{domain}} ditambahkan.",
+        "deactivated": "Domain {{domain}} dinonaktifkan.",
+        "deleted": "Domain {{domain}} dihapus."
+      },
+      "status": {
+        "inactive": "Nonaktif"
       }
     },
     "antipattern": {
@@ -18,14 +163,69 @@ export default interface Resources {
         "warn": "Jeda yang terlalu besar bisa membuat rate limit {{batas, number}}/jam tidak tercapai. Cek hasil uji beban sebelum mengubah."
       }
     },
+    "arsip": {
+      "col": {
+        "empty": "Belum ada",
+        "error_code": "Kode galat",
+        "expires": "Kedaluwarsa",
+        "nik": "NIK",
+        "nik_all": "Semua baris",
+        "provider": "Provider",
+        "range": "Rentang",
+        "requested": "Diminta",
+        "rows": "Baris dipulihkan",
+        "status": "Status"
+      },
+      "error": {
+        "batas_aktif": "Anda sudah mencapai batas permintaan restore aktif (antre, berjalan, atau siap). Tunggu salah satunya selesai atau kedaluwarsa, lalu coba lagi.",
+        "kunci_hmac": "Sebagian arsip dalam rentang ini memakai versi kunci NIK yang tidak dipegang server. Persempit rentang, atau minta platform admin memasang versi kunci itu.",
+        "layanan": "Layanan restore belum tersedia. Coba lagi nanti, atau hubungi platform admin bila berulang.",
+        "provider_tidak_ditemukan": "Provider ini tidak dikenal. Pilih provider lain dari daftar."
+      },
+      "form": {
+        "alasan": "Alasan (10 sampai 500 karakter)",
+        "alasan_error": "Alasan harus {{min}} sampai {{maks}} karakter.",
+        "alasan_help": "Contoh: nomor tiket atau tujuan pemeriksaan. Alasan dicatat di audit akses.",
+        "nik": "NIK (opsional)",
+        "nik_error": "NIK harus 16 digit angka, atau kosongkan.",
+        "nik_help": "Diisi: hanya baris NIK itu yang dipulihkan. Kosong: semua baris dalam rentang. NIK tidak disimpan, tidak masuk ke URL, dan kolom ini dikosongkan setelah dikirim.",
+        "provider": "Provider",
+        "provider_error": "Pilih provider dari daftar.",
+        "provider_help": "Pilih provider yang lognya mau dipulihkan.",
+        "provider_placeholder": "Pilih provider",
+        "range": "Rentang tanggal (WIB)",
+        "range_help": "Dengan NIK sampai {{bulan}} bulan, tanpa NIK sampai {{hari}} hari. Kedua tanggal ikut dihitung.",
+        "range_long": "Rentang terlalu panjang. Persempit tanggalnya.",
+        "range_long_all": "Tanpa NIK, rentang paling panjang {{batas}} hari.",
+        "range_long_nik": "Dengan NIK, rentang paling panjang {{batas}} bulan.",
+        "sending": "Mengirim",
+        "submit": "Minta restore",
+        "title": "Permintaan baru"
+      },
+      "list": {
+        "empty_body": "Permintaan yang Anda buat muncul di sini bersama statusnya.",
+        "empty_filtered": "Tidak ada permintaan dengan status ini. Pilih Semua status untuk melihat semuanya.",
+        "empty_title": "Belum ada permintaan restore",
+        "filter": "Status",
+        "filter_all": "Semua status",
+        "more": "Muat lebih banyak",
+        "next_step": "Setelah statusnya Siap dicari, cari barisnya di",
+        "polling": "Status diperbarui otomatis tiap {{detik}} detik selama ada permintaan yang antre atau berjalan.",
+        "title": "Permintaan restore Anda"
+      },
+      "page": {
+        "subtitle": "Pulihkan log transaksi lama dari arsip supaya bisa dicari di Pencarian log per NIK. Hasilnya hanya terlihat oleh Anda dan dihapus otomatis saat kedaluwarsa.",
+        "title": "Restore arsip log"
+      },
+      "snackbar": {
+        "queued": "Permintaan restore masuk antrean"
+      }
+    },
     "audit": {
       "col": {
         "action": "Aksi",
-        "count": "Jumlah record",
-        "filter": "Filter atau kueri",
         "reason": "Alasan",
         "result": "Hasil",
-        "role": "Peran",
         "time": "Waktu",
         "user": "Pengguna"
       },
@@ -43,7 +243,6 @@ export default interface Resources {
         "action": "Aksi",
         "nik_range": "NIK + rentang {{rentang}}",
         "nik_search": "Pencarian per NIK",
-        "note": "Kolom 'Filter atau kueri' menampilkan jenis filter, bukan nilai NIK.",
         "open_logs": "Buka log transaksi",
         "range": "Rentang waktu",
         "range_help": "Pilih rentang waktu untuk menampilkan catatan audit.",
@@ -57,6 +256,11 @@ export default interface Resources {
       }
     },
     "auth": {
+      "ganti_wajib": {
+        "body": "Kata sandi Anda dibuat atau direset oleh platform admin. Ganti dulu sebelum memakai konsol.",
+        "keluar": "Keluar",
+        "title": "Ganti kata sandi sementara"
+      },
       "mfa": {
         "code": {
           "back_to_login": "Kembali ke login",
@@ -66,43 +270,57 @@ export default interface Resources {
           "recovery_title": "Masukkan kode pemulihan",
           "submit": "Verifikasi",
           "subtitle": "Halo, {{username}}. Masukkan kode dari aplikasi authenticator.",
+          "subtitle_anonim": "Masukkan kode dari aplikasi authenticator.",
           "title": "Verifikasi dua langkah",
           "use_recovery": "Pakai kode pemulihan",
           "use_totp": "Pakai kode authenticator",
           "verifying": "Memverifikasi…"
         },
         "error": {
+          "bad_request": "Permintaan tidak valid. Muat ulang halaman, lalu coba lagi.",
           "invalid": "Kode tidak cocok atau sesi sudah habis. Coba lagi, atau kembali ke login.",
-          "invalid_registration": "Kode pendaftaran tidak cocok atau sudah tidak berlaku. Coba lagi, atau kembali ke login.",
+          "keadaan": "Status verifikasi dua langkah akun Anda sudah berubah. Data sudah diperbarui, coba lagi.",
+          "keadaan_muat_ulang": "Status verifikasi dua langkah akun Anda sudah berubah. Muat ulang halaman, lalu coba lagi.",
+          "kedaluwarsa": "Pendaftaran kedaluwarsa. Mulai lagi.",
           "network": "Belum bisa terhubung. Periksa jaringan, lalu coba lagi.",
+          "reautentikasi": "Kata sandi atau kode salah.",
           "throttled": "Terlalu banyak percobaan. Coba lagi beberapa saat lagi."
         },
         "qr": {
           "account": "Akun: {{account}} · Penerbit: {{issuer}}",
+          "code_help": "Masukkan 6 digit kode yang tampil di aplikasi setelah akun ditambahkan.",
           "code_label": "Kode dari authenticator",
           "confirm": "Konfirmasi",
           "copied_setup": "Kunci setup disalin",
           "copy_failed": "Gagal menyalin. Pilih teks secara manual.",
-          "manual_hint": "Tidak bisa memindai? Masukkan kunci setup.",
+          "deadline": "Pendaftaran ini berlaku sampai {{waktu}}. Setelah itu mulai lagi dari langkah pertama.",
+          "manual_hint": "Tidak bisa memindai? Ketik kunci setup ini di aplikasi authenticator.",
           "qr_aria": "Kode QR pendaftaran PoolRouter untuk aplikasi authenticator. Bila tidak bisa memindai, pakai kunci setup di bawahnya.",
-          "step": "Langkah 2 dari 3",
+          "rotate_hint": "Kode berganti tiap 30 detik, dan kode yang baru dipakai tidak bisa dipakai lagi. Bila ditolak, tunggu kode berikutnya.",
+          "subtitle": "Buka aplikasi authenticator di ponsel Anda, tambahkan akun baru, lalu pindai kode QR ini.",
           "title": "Pindai kode QR"
         },
         "recovery": {
-          "acknowledge": "Sudah saya simpan",
           "copied_all": "10 kode pemulihan disalin",
           "copy_all": "Salin semua",
           "copy_failed": "Gagal menyalin. Pilih teks secara manual.",
+          "done": "Selesai",
+          "download": "Unduh .txt",
+          "file_header": "Kode pemulihan PoolRouter untuk {{account}}",
+          "file_name": "kode-pemulihan-poolrouter.txt",
+          "file_note": "Setiap kode hanya berlaku sekali. Simpan di tempat aman.",
           "list_aria": "{{count}} kode pemulihan",
+          "saved_check": "Saya sudah menyimpan kode ini",
           "subtitle": "Simpan kode ini di tempat aman. Kode hanya ditampilkan sekali.",
           "title": "Simpan kode pemulihan"
         },
-        "registration": {
-          "field_label": "Kode pendaftaran",
-          "step": "Langkah 1 dari 3",
-          "submit": "Lanjut",
-          "subtitle": "Masukkan kode pendaftaran dari platform admin.",
-          "title": "Daftarkan authenticator"
+        "steps": {
+          "aria": "Langkah pendaftaran authenticator",
+          "counter": "Langkah {{current}} dari {{total}}",
+          "done": "selesai",
+          "password": "Kata sandi",
+          "recovery": "Kode pemulihan",
+          "scan": "Pindai dan verifikasi"
         }
       }
     },
@@ -110,7 +328,6 @@ export default interface Resources {
       "col": {
         "actions": "Aksi",
         "client": "Client",
-        "created": "Dibuat",
         "id": "Client ID",
         "status": "Status",
         "type": "Jenis kredensial"
@@ -126,15 +343,16 @@ export default interface Resources {
       },
       "form": {
         "cred_type": "Jenis kredensial",
-        "intro": "Client adalah aplikasi BGN yang memanggil PoolRouter.",
+        "credential_failed": "Client sudah dibuat, tetapi kredensial belum terbuat: {{pesan}} Buat kredensial di halaman detail client.",
+        "credential_failed_max": "Client sudah dibuat, tetapi kredensial belum terbuat karena batas kredensial aktif tercapai. Cabut satu kredensial lama di halaman detail client.",
+        "intro": "Client adalah aplikasi yang memanggil PoolRouter.",
         "name": "Nama client",
         "name_help": "Nama unik, misalnya nama aplikasi.",
-        "pool": "Downstream pool",
-        "pool_help": "Client hanya bisa memakai pool yang ditautkan.",
+        "pool_hint": "Penugasan pool dan endpoint diatur di halaman detail client setelah dibuat.",
         "save": "Simpan client",
         "title": "Tambah client",
         "webhook": "Alamat webhook (opsional)",
-        "webhook_help": "Harus diawali https://"
+        "webhook_help": "Harus diawali http:// atau https://"
       },
       "page": {
         "add": "Tambah client",
@@ -142,6 +360,7 @@ export default interface Resources {
       },
       "snackbar": {
         "saved": "Client tersimpan",
+        "saved_credential_failed": "Client tersimpan, tetapi kredensial belum terbuat. Buat lewat halaman kredensial client.",
         "saved_webhook_failed": "Client tersimpan, tetapi webhook belum tersimpan. Atur lewat halaman webhook client."
       },
       "type": {
@@ -164,9 +383,37 @@ export default interface Resources {
       "empty": {
         "owner": "Belum ada client yang terhubung dengan akun Anda. Hubungi platform admin."
       },
+      "endpoints": {
+        "confirm": {
+          "action": "Simpan dan cabut akses",
+          "empty_body": "Semua penugasan dicabut. Request client ke endpoint mana pun langsung ditolak sampai Anda memilih endpoint lagi.",
+          "empty_headline": "Client ini akan menerima 404 dari semua endpoint.",
+          "remove_body": "Request client ke endpoint berikut langsung dijawab 404 setelah Anda menyimpan.",
+          "remove_headline": "Akses ke {{jumlah}} endpoint akan dicabut.",
+          "removed_aria": "Endpoint yang dicabut",
+          "title": "Simpan perubahan endpoint?"
+        },
+        "description": "Client hanya bisa memanggil endpoint yang dicentang di sini. Endpoint lain dijawab 404.",
+        "dirty": "Belum disimpan",
+        "empty": {
+          "action": "Buka menu Endpoint",
+          "body": "Belum ada endpoint. Buat endpoint dulu di menu Endpoint, lalu pilih di sini.",
+          "title": "Belum ada endpoint"
+        },
+        "list_aria": "Daftar endpoint",
+        "pool": "Downstream pool: {{nama}}",
+        "pool_unknown": "Downstream pool tidak ditemukan",
+        "reset": "Batalkan perubahan",
+        "save": "Simpan endpoint",
+        "saved": "Endpoint client tersimpan.",
+        "saving": "Menyimpan…",
+        "selected_count": "{{dipilih}} dari {{total}} endpoint dipilih",
+        "title": "Endpoint yang bisa diakses"
+      },
       "error": {
         "burst_range": "Burst harus bilangan bulat {{min}} sampai {{maks}}.",
         "name_required": "Nama client wajib diisi.",
+        "name_taken": "Nama client ini sudah dipakai. Pilih nama lain.",
         "name_too_long": "Nama client paling panjang {{maks}} karakter.",
         "refill_range": "Isi ulang harus {{min}} sampai {{maks}} per detik."
       },
@@ -189,7 +436,7 @@ export default interface Resources {
         "value": "{{burst, number}} burst, isi ulang {{isi_ulang}} per detik"
       },
       "page": {
-        "subtitle": "Aplikasi BGN yang memanggil PoolRouter. Secret hanya tampil sekali saat dibuat."
+        "subtitle": "Aplikasi yang memanggil PoolRouter. Secret hanya tampil sekali saat dibuat."
       },
       "row": {
         "credential_aria": "Buat kredensial untuk client {{nama}}",
@@ -205,6 +452,7 @@ export default interface Resources {
       },
       "webhook": {
         "active": "Kirim webhook ke alamat ini",
+        "active_help": "Selama dimatikan, hasil request yang selesai tidak dikirim dan tidak akan dikirim belakangan. Pengiriman yang sudah menunggu hanya dibuang bila gilirannya tiba saat webhook masih mati.",
         "hasil": {
           "ditolak_allowlist": "Ditolak allowlist",
           "gagal_http": "Gagal: respons HTTP",
@@ -213,9 +461,17 @@ export default interface Resources {
           "terkirim": "Terkirim"
         },
         "kelas": {
+          "dekripsi_gagal": "Secret webhook gagal didekripsi",
+          "domain_tidak_diizinkan": "Domain tidak ada di allowlist",
+          "gagal_internal": "Gagal di sisi PoolRouter",
+          "gagal_jaringan": "Gagal di jaringan",
+          "http_bukan_2xx": "Tujuan membalas selain 2xx",
+          "ip_terlarang": "Alamat IP tujuan dilarang",
+          "klaim_kedaluwarsa": "Klaim pengiriman kedaluwarsa",
           "koneksi": "Koneksi gagal",
           "provider_sementara": "Gangguan sementara di tujuan",
           "rate_limit_provider": "Rate limit tujuan",
+          "redirect_ditolak": "Pengalihan (redirect) ditolak",
           "respons_tidak_valid": "Respons tidak valid",
           "timeout": "Waktu habis",
           "tls": "Galat TLS"
@@ -233,8 +489,8 @@ export default interface Resources {
           "heading": "Riwayat pengiriman"
         },
         "no_secret": "Belum ada secret tanda tangan.",
-        "not_configured": "Webhook belum diatur untuk client ini. Isi alamat https lalu simpan.",
-        "rejected": "Alamat ditolak. Gunakan https dan domain yang ada di allowlist.",
+        "not_configured": "Webhook belum diatur untuk client ini. Isi alamat http atau https lalu simpan.",
+        "rejected": "Alamat ditolak. Gunakan http atau https dan domain yang ada di allowlist.",
         "secret_version": "Secret aktif: versi {{versi}}.",
         "subtitle": "Alamat tujuan, secret tanda tangan, dan riwayat pengiriman webhook client ini."
       }
@@ -265,17 +521,25 @@ export default interface Resources {
       "datetime": {
         "wib": "{{tanggal}}, {{jam}} WIB"
       },
+      "dialog_body": "Isi dialog",
       "empty": {
         "logs": {
           "body": "Ubah rentang waktu atau hapus filter.",
           "title": "Tidak ada log yang cocok"
         }
       },
+      "error": {
+        "screen_crashed": {
+          "body": "Bagian lain konsol masih bisa dipakai. Muat ulang halaman, atau buka menu lain lebih dulu.",
+          "reload": "Muat ulang halaman",
+          "title": "Halaman ini belum bisa ditampilkan"
+        }
+      },
       "pagination": {
         "next_page": "Halaman berikutnya",
         "page_current": "Halaman {{ke}}",
         "page_number": "Halaman {{ke}} dari {{total}}",
-        "page_range": "{{dari, number}}–{{sampai, number}} dari {{total, number}}",
+        "page_range": "{{dari, number}} sampai {{sampai, number}} dari {{total, number}}",
         "prev_page": "Halaman sebelumnya",
         "rows_per_page": "Baris per halaman"
       },
@@ -316,12 +580,164 @@ export default interface Resources {
       },
       "table": "Daftar kredensial"
     },
+    "dashboard": {
+      "auto_refresh": {
+        "label": "Refresh otomatis",
+        "off": "Mati"
+      },
+      "breakdown": {
+        "col_client": "Client",
+        "col_count": "Jumlah",
+        "col_error_class": "Error class",
+        "col_gate": "Gerbang",
+        "col_http": "HTTP",
+        "col_rate": "Rasio galat",
+        "col_reason": "Alasan tolak",
+        "col_upstream": "Upstream",
+        "empty": "Tidak ada isu pada jendela ini.",
+        "per_client": "Masalah per client",
+        "per_http": "Galat per status HTTP & kelas",
+        "per_reject": "Penolakan gerbang per alasan",
+        "section_heading": "Rincian masalah"
+      },
+      "charts": {
+        "latency_title": "Tren latensi (p50 / p95)",
+        "legend_gate": "Ditolak gerbang",
+        "legend_network": "Galat jaringan",
+        "legend_ok": "Berhasil",
+        "legend_p50": "p50 (ms)",
+        "legend_p95": "p95 (ms)",
+        "legend_provider": "Galat provider",
+        "section_heading": "Grafik lalu lintas & latensi",
+        "traffic_title": "Tren lalu lintas & galat"
+      },
+      "data_balikan": {
+        "failed": "Data balikan gagal permanen",
+        "failed_note": "Batch data balikan yang berakhir gagal permanen dalam jendela waktu.",
+        "pending": "Data balikan tertunda",
+        "pending_note": "Request yang menunggu disusun menjadi batch."
+      },
+      "dlq": {
+        "note": "Pesan di antrean dead-letter.",
+        "title": "Pesan di DLQ"
+      },
+      "duration": {
+        "hour": "{{n}} jam",
+        "minute": "{{n}} menit",
+        "second": "{{n}} dtk"
+      },
+      "empty": {
+        "body": "Angka per pool muncul di sini setelah platform admin menambahkan upstream pool.",
+        "title": "Belum ada upstream pool"
+      },
+      "filter": {
+        "all": "Semua",
+        "client": "Client",
+        "endpoint": "Endpoint",
+        "pool": "Upstream pool"
+      },
+      "galat": {
+        "auth_ditolak": "Autentikasi ditolak",
+        "koneksi": "Koneksi gagal",
+        "kuota_provider_habis": "Kuota provider habis",
+        "lainnya": "Lainnya",
+        "provider_sementara": "Gangguan sementara di provider",
+        "rate_limit_provider": "Rate limit provider",
+        "respons_tidak_valid": "Respons tidak valid",
+        "timeout": "Waktu habis",
+        "tls": "Galat TLS"
+      },
+      "kpi": {
+        "attempts_note": "{{n}} percobaan upstream",
+        "gate_rejected": "Ditolak gerbang",
+        "heading": "Ringkasan lalu lintas & isu",
+        "latency": "Latensi p50 / p95",
+        "ok_short": "berhasil",
+        "queue_note": "{{n}} aktif di antrean",
+        "succeeded_note": "{{n}} berhasil",
+        "success_rate": "Tingkat berhasil",
+        "total_requests": "Total permintaan",
+        "upstream_errors": "Galat upstream"
+      },
+      "no_data": "Data tidak tersedia",
+      "now": "saat ini",
+      "page": {
+        "computed_at": "Dihitung pada {{waktu}}",
+        "reload": "Muat ulang",
+        "subtitle": "Percobaan, galat, pengiriman webhook, dan data balikan gagal permanen dihitung untuk jendela waktu yang dipilih. Antrean, umur request tertua, DLQ, dan data balikan tertunda adalah nilai saat ini: tidak berubah saat jendela diganti.",
+        "title": "Dashboard monitoring"
+      },
+      "pools": {
+        "col": {
+          "attempts": "Percobaan",
+          "errors": "Galat per kelas",
+          "http_split": "Distribusi HTTP",
+          "oldest": "Request tertua",
+          "p95": "Latensi p95",
+          "pool": "Pool",
+          "queue": "Antrean per status",
+          "selected": "Rute dipilih",
+          "state": "Status akun"
+        },
+        "consecutive_fail": "{{n}} gagal beruntun",
+        "heading": "Kesehatan akun & lalu lintas upstream pool",
+        "http_2xx": "2xx: {{n}}",
+        "http_4xx": "4xx: {{n}}",
+        "http_5xx": "5xx: {{n}}",
+        "no_errors": "Tidak ada galat",
+        "no_http": "Tanpa HTTP"
+      },
+      "queue": {
+        "dispatched": "Dispatched",
+        "in_flight": "In flight",
+        "queued": "Queued"
+      },
+      "quota": {
+        "link": "Buka halaman Kuota",
+        "note": "Kuota tidak diulang di sini."
+      },
+      "recent_issues": {
+        "col_client": "Client",
+        "col_detail": "Ringkasan galat",
+        "col_http": "HTTP",
+        "col_latency": "Latensi",
+        "col_pool": "Upstream pool",
+        "col_time": "Waktu",
+        "col_tx": "Kode transaksi",
+        "col_type": "Jenis",
+        "empty": "Tidak ada isu terbaru pada filter ini.",
+        "heading": "Isu terbaru (30 terakhir)",
+        "type_gate": "Gerbang",
+        "type_upstream": "Upstream"
+      },
+      "redis_degraded": {
+        "body": "Metrik lalu lintas dari PostgreSQL tetap ditampilkan, sedangkan status circuit breaker akun bernilai tidak tersedia sampai Redis pulih.",
+        "title": "Status kesehatan akun Redis sedang tidak tersedia"
+      },
+      "rentang": {
+        "15m": "15 menit",
+        "1h": "1 jam",
+        "24h": "24 jam",
+        "6h": "6 jam",
+        "7d": "7 hari",
+        "legend": "Jendela waktu"
+      },
+      "summary": {
+        "heading": "Antrean pesan dan data balikan"
+      },
+      "unavailable": {
+        "body": "Data monitoring belum bisa dibaca dari PostgreSQL. Coba muat ulang atau hubungi tim platform bila ini terus terjadi.",
+        "title": "Data monitoring tidak tersedia"
+      },
+      "webhook": {
+        "heading": "Pengiriman webhook"
+      }
+    },
     "downstream": {
       "activate": {
         "done": "Downstream pool {{nama}} diaktifkan."
       },
       "col": {
-        "mode": "Mode",
         "name": "Nama",
         "ttl": "TTL antrean",
         "upstream": "Upstream pool"
@@ -332,7 +748,7 @@ export default interface Resources {
         "title": "Nonaktifkan downstream pool?"
       },
       "empty": {
-        "body": "Tambahkan downstream pool dan kaitkan dengan satu upstream pool.",
+        "body": "Tambahkan downstream pool dan kaitkan dengan satu atau beberapa upstream pool dari provider yang sama.",
         "title": "Belum ada downstream pool"
       },
       "form": {
@@ -342,6 +758,8 @@ export default interface Resources {
           "jenis_none": "Tanpa alokasi",
           "jenis_persentase": "Persen dari kuota efektif",
           "jenis_tetap": "Jumlah tetap per periode",
+          "multi_help": "Alokasi anggaran hanya tersedia untuk pool dengan satu akun. Pool dengan dua akun atau lebih tidak memakai alokasi.",
+          "multi_removed": "Alokasi yang sudah diisi pada akun pertama dihapus saat Anda menyimpan.",
           "nilai_persen": "Persen kuota efektif (0,01 sampai 100)",
           "nilai_tetap": "Jumlah request per periode",
           "none_help": "Tanpa alokasi, pool memakai sisa kuota dan boleh meminjam.",
@@ -355,26 +773,58 @@ export default interface Resources {
           "alasan_rentang": "Tulis alasan {{min}} sampai {{max}} karakter.",
           "alokasi_kelebihan": "Total alokasi melebihi kuota efektif sebanyak {{batas, number}} request.",
           "alokasi_kelebihan_umum": "Total alokasi melebihi kuota efektif upstream pool.",
+          "alokasi_multi_rute_belum_didukung": "Alokasi anggaran belum didukung untuk pool dengan dua akun atau lebih.",
+          "ganda": "Akun ini sudah dipilih di baris lain.",
+          "jumlah": "Jumlah akun harus 1 sampai 10.",
           "lainnya": "Server menolak {{jumlah}} isian lain yang tidak ada di form ini.",
+          "minimal_satu_aktif": "Minimal satu akun harus aktif.",
+          "provider_berbeda": "Semua akun dalam satu pool harus dari provider yang sama.",
           "rentang": "Harus antara {{min}} dan {{max}}.",
           "server": "Server menolak nilai ini.",
           "summary": "{{jumlah}} isian perlu diperbaiki.",
           "tetap_bulat": "Tulis bilangan bulat, minimal 1.",
+          "tidak_ada": "Akun ini tidak ditemukan. Pilih akun lain.",
+          "tidak_diizinkan": "Isian ini tidak boleh dipakai di sini.",
           "ttl_positif": "TTL harus bilangan lebih dari 0 jam, atau kosongkan.",
           "wajib": "Wajib diisi."
         },
         "group": {
           "alokasi": "Alokasi anggaran",
-          "general": "Umum"
+          "general": "Umum",
+          "rute": "Rute akun"
         },
         "reason": {
           "heading": "Alasan",
           "help": "{{jumlah}} dari {{batas}} karakter. Wajib saat mengubah.",
           "label": "Alasan perubahan"
         },
+        "rute": {
+          "account": "Akun {{nomor}}",
+          "add": "Tambah akun",
+          "aktif": "Aktif di pool ini",
+          "aktif_aria": "Akun {{nomor}} aktif di pool ini",
+          "bobot": "Bobot akun {{nomor}}",
+          "bobot_help": "1 sampai 1000. Bobot besar lebih sering dipilih.",
+          "help": "Request dikirim ke akun menurut strategi di bawah. Semua akun harus dari provider yang sama. Mematikan sakelar Aktif hanya mengeluarkan akun dari pool ini dan tidak membatalkan request.",
+          "max_reached": "Maksimal {{maks}} akun per pool.",
+          "prioritas": "Prioritas akun {{nomor}}",
+          "prioritas_help": "1 sampai 100. Angka kecil dicoba lebih dulu.",
+          "remove": "Hapus",
+          "remove_aria": "Hapus akun {{nomor}}",
+          "single_help": "Pool ini memakai satu akun. Tambahkan akun lain agar request dialihkan otomatis saat satu akun penuh atau bermasalah."
+        },
         "save_edit": "Simpan perubahan",
         "save_new": "Simpan downstream pool",
         "saved": "Downstream pool {{nama}} disimpan.",
+        "strategi": {
+          "berbobot": "Berbobot",
+          "berbobot_help": "Akun dipilih acak menurut bobot. Akun yang menolak dilewati.",
+          "label": "Strategi pemilihan akun",
+          "round_robin": "Bergiliran (round robin)",
+          "round_robin_help": "Akun dipakai bergiliran. Akun yang menolak dilewati.",
+          "urutan": "Urutan prioritas",
+          "urutan_help": "Akun berprioritas 1 dicoba lebih dulu. Akun berikutnya dipakai hanya bila akun sebelumnya menolak (kuota habis, rate limit, atau sedang istirahat)."
+        },
         "title_edit": "Ubah downstream pool {{nama}}",
         "upstream_placeholder": "Pilih upstream pool"
       },
@@ -384,14 +834,10 @@ export default interface Resources {
         "edit_aria": "Buka downstream pool {{nama}}",
         "ttl_hours": "{{jam}} jam"
       },
-      "mode": {
-        "async": "Async",
-        "sync": "Sync"
-      },
       "page": {
         "add": "Tambah downstream pool",
         "form_heading": "Form: tambah downstream pool",
-        "subtitle": "Satu downstream pool terkait satu upstream pool (alokasi tunggal). Alokasi reserved/shareable dan prioritas menyusul di F1.",
+        "subtitle": "Satu downstream pool memakai satu akun atau beberapa akun (upstream pool) dari provider yang sama. Alokasi anggaran hanya untuk pool dengan satu akun.",
         "title": "Downstream pool",
         "ttl": "TTL antrean (jam)",
         "ttl_help": "Kosong = 24 jam. Perubahan hanya berlaku untuk request baru.",
@@ -425,10 +871,13 @@ export default interface Resources {
           "title": "Parameter konstan endpoint"
         },
         "error": {
-          "alasan_rentang": "Alasan wajib diisi, 10–500 karakter.",
+          "alasan_rentang": "Alasan wajib diisi, 10 sampai 500 karakter.",
           "log_mode_lebih_longgar": "Mode log endpoint tidak boleh lebih longgar dari provider. Pilih Metadata saja atau ubah mode log provider.",
           "nama_field_duplikat": "Nama field {{nama}} sudah dipakai di baris lain.",
           "nama_field_format": "Hanya huruf kecil, angka, dan garis bawah; diawali huruf; paling banyak {{batas}} karakter.",
+          "nama_format": "Nama endpoint tidak boleh memuat karakter kontrol.",
+          "nama_rentang": "Nama endpoint paling banyak {{batas}} karakter.",
+          "nama_sudah_dipakai": "Nama ini sudah dipakai endpoint lain.",
           "nilai_diizinkan_wajib": "Isi minimal satu nilai untuk tipe enum.",
           "parameter_duplikat": "Parameter {{nama}} muncul lebih dari sekali.",
           "parameter_format": "Tulis tiap parameter sebagai NAMA=nilai. Baris ini belum sesuai: {{nama}}",
@@ -442,6 +891,11 @@ export default interface Resources {
           "help": "Tidak boleh lebih longgar dari mode log provider.",
           "label": "Mode log",
           "metadata_only": "Metadata saja"
+        },
+        "nama": {
+          "help": "Opsional, 1 sampai 80 karakter. Dipakai untuk membedakan endpoint di daftar. Kosong: server memberi nama otomatis.",
+          "label": "Nama endpoint",
+          "placeholder": "Contoh: Verifikasi NIK MPM"
         },
         "notice": {
           "body": "Hanya platform admin yang dapat mengubah nilai ini. Setiap perubahan dicatat di audit konfigurasi.",
@@ -476,6 +930,7 @@ export default interface Resources {
         "col": {
           "actions": "Aksi",
           "metadata": "Metadata",
+          "nama": "Endpoint",
           "pool": "Downstream pool",
           "provider": "Provider",
           "status": "Status",
@@ -525,10 +980,30 @@ export default interface Resources {
     },
     "enum": {
       "aksi_audit": {
+        "akses_ditolak": "Akses ditolak",
+        "bootstrap_mfa": "Bootstrap MFA",
+        "cari_log": "Cari log",
         "cari_nik": "Cari",
+        "daftar_mfa": "Daftar MFA",
         "ditolak": "Ditolak",
         "ekspor": "Ekspor",
-        "lihat_payload": "Lihat payload"
+        "ekspor_log": "Ekspor log operasional",
+        "ganti_kode_pemulihan": "Ganti kode pemulihan",
+        "lepas_sso": "Lepas SSO",
+        "lihat_audit": "Lihat audit",
+        "lihat_log": "Lihat log",
+        "lihat_payload": "Lihat payload",
+        "minta_restore": "Minta pulihkan arsip",
+        "nonaktifkan_mfa": "Nonaktifkan MFA",
+        "pakai_kode_pemulihan": "Pakai kode pemulihan",
+        "reset_mfa": "Reset MFA",
+        "reset_mfa_darurat": "Reset MFA darurat",
+        "restore_arsip": "Pulihkan arsip",
+        "tautkan_sso": "Tautkan SSO",
+        "terbit_kode_daftar": "Terbitkan kode pendaftaran",
+        "ubah_peran": "Ubah peran",
+        "unknown": "Aksi tidak dikenal",
+        "verifikasi_mfa": "Verifikasi MFA"
       },
       "hasil": {
         "berhasil": "Berhasil",
@@ -542,8 +1017,16 @@ export default interface Resources {
         "platform_admin": "Platform admin"
       },
       "status_akses": {
+        "berhasil": "Berhasil",
+        "diizinkan": "Diizinkan",
+        "ditolak": "Ditolak",
+        "gagal": "Gagal",
+        "gagal_jaringan": "Gagal di jaringan",
+        "gagal_provider": "Gagal di provider",
         "ok": "Berhasil",
-        "timeout": "Gagal: timeout"
+        "tidak_diketahui": "Hasil belum diketahui",
+        "timeout": "Gagal: timeout",
+        "unknown": "Status tidak dikenal"
       },
       "status_request": {
         "cancelled": "Dibatalkan",
@@ -552,9 +1035,17 @@ export default interface Resources {
         "failed": "Gagal",
         "processing": "Diproses",
         "queued": "Mengantre"
+      },
+      "status_restore": {
+        "antre": "Antre",
+        "berjalan": "Berjalan",
+        "gagal": "Gagal",
+        "kedaluwarsa": "Kedaluwarsa",
+        "siap": "Siap dicari"
       }
     },
     "error": {
+      "duplikat": "Nilai ini sudah dipakai. Pilih nilai lain.",
       "http": {
         "401": {
           "body": "Sesi Anda telah berakhir. Masuk lagi untuk melanjutkan."
@@ -563,11 +1054,16 @@ export default interface Resources {
           "action": "Ke halaman awal",
           "body": "Percobaan ini dicatat. Hubungi platform admin bila butuh akses.",
           "title": "Akses tidak diizinkan"
-        }
+        },
+        "bad_request": "Permintaan tidak valid. Muat ulang halaman, lalu coba lagi.",
+        "invalid": "Isian belum sah. Periksa data yang dimasukkan, lalu coba lagi.",
+        "server": "Permintaan belum berhasil. Coba lagi, atau hubungi platform admin bila berulang."
       },
       "load_hint": "Periksa koneksi jaringan dan coba lagi.",
       "load_title": "Data belum bisa dimuat",
+      "mfa_required": "Tindakan ini butuh verifikasi MFA. Coba lagi dan masukkan kode dari aplikasi authenticator.",
       "network": "Data belum bisa dimuat. Periksa koneksi, lalu coba lagi.",
+      "sudah_dipakai": "Nilai ini sudah dipakai. Pilih nilai lain.",
       "throttled_menit": "Terlalu banyak percobaan. Coba lagi dalam {{menit}} menit.",
       "throttled_retry": "Terlalu banyak percobaan. Coba lagi nanti."
     },
@@ -583,7 +1079,7 @@ export default interface Resources {
       "confirm": "Nonaktifkan pool",
       "impact": {
         "queued": "<b>{{jumlah, number}} request</b> yang masih mengantre akan dibatalkan dengan alasan \"pool nonaktif\". Request tidak akan dikirim ke {{tujuan}} dan tidak memakai kuota.",
-        "sent": "Request yang sudah dikirim ke {{tujuan}} tidak berubah. Client yang punya webhook akan menerima status <b>Dibatalkan</b> (cancelled) satu kali."
+        "sent": "Request yang sudah dikirim ke {{tujuan}} tidak berubah. Client yang punya webhook akan menerima status <b>Dibatalkan</b> (cancelled). PoolRouter mengulang pengiriman untuk kegagalan sementara."
       },
       "preview": {
         "computed": "Dihitung pada {{waktu}}.",
@@ -599,6 +1095,94 @@ export default interface Resources {
       },
       "submitting": "Memproses…"
     },
+    "keamanan": {
+      "action": {
+        "cancel": "Batal",
+        "disable": "Nonaktifkan",
+        "enable": "Aktifkan",
+        "regenerate": "Buat ulang kode"
+      },
+      "confirm": {
+        "sending": "Memproses…"
+      },
+      "disable": {
+        "consequence": "Akun Anda tidak lagi meminta kode saat masuk, semua sesi lain akan keluar, dan sisa kode pemulihan dihapus tanpa bisa dikembalikan.",
+        "submit": "Nonaktifkan MFA",
+        "title": "Nonaktifkan verifikasi dua langkah?"
+      },
+      "ganti_sandi": {
+        "baru": "Kata sandi baru",
+        "baru_help": "Minimal 15 karakter, tidak terlalu umum, dan beda dari yang lama.",
+        "heading": "Ganti kata sandi",
+        "hint": "Semua sesi Anda yang lain keluar setelah kata sandi diganti.",
+        "lama": "Kata sandi lama",
+        "sending": "Menyimpan…",
+        "snackbar": "Kata sandi diganti. Sesi lain sudah keluar.",
+        "submit": "Ganti kata sandi",
+        "tidak_sama": "Kata sandi baru dan ulangannya belum sama.",
+        "ulang": "Ulangi kata sandi baru"
+      },
+      "page": {
+        "subtitle": "Atur verifikasi dua langkah, kata sandi, dan SSO untuk akun Anda sendiri.",
+        "title": "Keamanan akun"
+      },
+      "password": {
+        "next": "Lanjut",
+        "sending": "Memeriksa…",
+        "subtitle": "Masukkan kata sandi akun Anda untuk mulai mengaktifkan verifikasi dua langkah. Setelah aktif, semua sesi Anda yang lain akan keluar.",
+        "title": "Konfirmasi kata sandi"
+      },
+      "regenerate": {
+        "body": "Sepuluh kode baru dibuat dan kode lama langsung tidak berlaku. Kode baru hanya ditampilkan sekali.",
+        "recovery_title": "Kode pemulihan baru",
+        "submit": "Buat kode baru",
+        "title": "Buat ulang kode pemulihan"
+      },
+      "snackbar": {
+        "disabled": "Verifikasi dua langkah dinonaktifkan",
+        "enabled": "Verifikasi dua langkah aktif",
+        "regenerated": "Kode pemulihan baru sudah dibuat"
+      },
+      "sso": {
+        "belum_hint": "Tautkan akun SSO agar bisa masuk dengan satu klik. Anda akan diarahkan ke halaman SSO.",
+        "belum_tertaut": "Belum tertaut",
+        "error": {
+          "kata_sandi_dimatikan": "Tautan tidak bisa dilepas. Login dengan kata sandi dimatikan untuk akun ini, jadi Anda akan terkunci.",
+          "sso_tidak_aktif": "SSO tidak aktif di layanan ini.",
+          "sudah_tertaut": "Akun ini sudah tertaut ke SSO. Muat ulang halaman.",
+          "tidak_tertaut": "Akun ini belum tertaut ke SSO. Muat ulang halaman."
+        },
+        "heading": "Masuk dengan SSO",
+        "lepas": "Lepas tautan",
+        "lepas_body": "Akun ini tidak lagi bisa masuk lewat SSO. Masukkan kata sandi akun Anda untuk melepas.",
+        "lepas_submit": "Lepas tautan",
+        "lepas_title": "Lepas tautan SSO?",
+        "snackbar_lepas": "Tautan SSO dilepas",
+        "status": {
+          "ditolak_idp": "Penyedia SSO menolak permintaan tautan. Coba lagi.",
+          "gagal": "Menautkan akun SSO gagal. Coba lagi.",
+          "sudah_tertaut": "Akun ini sudah tertaut ke SSO.",
+          "tertaut": "Akun SSO berhasil ditautkan.",
+          "tidak_tersedia": "SSO sedang tidak bisa dihubungi. Coba lagi sebentar lagi."
+        },
+        "tautkan": "Tautkan akun SSO",
+        "tautkan_body": "Masukkan kata sandi akun Anda. Setelah itu Anda diarahkan ke halaman SSO untuk menyelesaikan tautan.",
+        "tautkan_submit": "Lanjut ke SSO",
+        "tautkan_title": "Tautkan akun SSO",
+        "tertaut": "Tertaut",
+        "tertaut_hint": "Akun ini bisa masuk lewat SSO. Melepas tautan membuat Anda masuk dengan cara lain."
+      },
+      "status": {
+        "codes_left": "Sisa kode pemulihan: {{n}}",
+        "codes_low": "Sisa kode pemulihan tinggal {{n}}. Buat kode baru sebelum habis.",
+        "heading": "Verifikasi dua langkah (TOTP)",
+        "off": "Nonaktif",
+        "off_hint": "Akun Anda masuk hanya dengan kata sandi. Aktifkan TOTP agar login dan tindakan sensitif meminta kode dari aplikasi authenticator.",
+        "on": "Aktif",
+        "on_hint": "Login dan tindakan sensitif meminta kode dari aplikasi authenticator.",
+        "on_since": "Aktif sejak {{tanggal}}"
+      }
+    },
     "log": {
       "action": {
         "detail": "Detail"
@@ -610,7 +1194,11 @@ export default interface Resources {
         "access": "Status akses",
         "client": "Client",
         "code": "Kode transaksi",
+        "error_class": "Error class",
+        "http": "HTTP",
+        "latency": "Latensi",
         "nik": "NIK",
+        "pool": "Upstream pool",
         "queue": "Queue ID",
         "request_id": "ID permintaan",
         "requested_at": "Diminta pada",
@@ -621,20 +1209,30 @@ export default interface Resources {
         "body": "Data log belum bisa dimuat. Coba lagi.",
         "title": "Log belum bisa dimuat"
       },
+      "export": {
+        "button": "Ekspor CSV",
+        "error": {
+          "generic": "Ekspor log belum bisa dilakukan. Coba lagi.",
+          "heading": "Ekspor CSV gagal",
+          "nik_forbidden": "Filter tidak boleh mengandung potongan NIK.",
+          "too_large": "Hasil melebihi batas maksimal 100.000 baris atau rentang 31 hari. Persempit filter terlebih dahulu."
+        },
+        "loading": "Mengekspor...",
+        "success": "CSV log transaksi berhasil diunduh."
+      },
       "filter": {
         "client": "Client",
         "client_all": "Semua client",
+        "error_class": "Error class",
+        "error_class_all": "Semua error class",
+        "http_status": "Status HTTP",
+        "http_status_invalid": "Isi status HTTP 3 digit (100–599).",
+        "pool": "Upstream pool",
+        "pool_all": "Semua pool",
         "queue": "Queue ID",
         "range": "Rentang tanggal",
         "range_picker": "Pilih rentang tanggal",
         "search_placeholder": "Cari kode transaksi atau queue_id"
-      },
-      "kpi": {
-        "failed": "Gagal",
-        "latency": "Rata-rata respons",
-        "pending": "Menunggu API",
-        "success": "Berhasil",
-        "today": "Transaksi hari ini"
       },
       "page": {
         "next": "Berikutnya",
@@ -645,7 +1243,10 @@ export default interface Resources {
       },
       "payload": {
         "dialog_title": "Payload transaksi",
+        "error_not_found": "Transaksi ini tidak ditemukan. Muat ulang daftar, lalu coba lagi.",
         "error_purged": "Payload sudah dihapus.",
+        "error_throttled": "Terlalu banyak percobaan. Coba lagi beberapa saat lagi.",
+        "error_unavailable": "Layanan sedang tidak tersedia. Coba lagi sebentar lagi.",
         "hasil": "Hasil",
         "input": "Input",
         "metadata": "Metadata",
@@ -653,7 +1254,7 @@ export default interface Resources {
         "open": "Lihat payload",
         "readonly": "Hanya baca",
         "reason": {
-          "error": "Alasan wajib diisi dengan 10–500 karakter.",
+          "error": "Alasan wajib diisi dengan 10 sampai 500 karakter.",
           "supporting": "Wajib diisi. Pembukaan payload tercatat di audit."
         },
         "rejected_no_input": "Ditolak tanpa input.",
@@ -669,21 +1270,37 @@ export default interface Resources {
     },
     "login": {
       "error": {
+        "bad_request": "Permintaan tidak valid. Muat ulang halaman, lalu coba lagi.",
         "invalid": "Nama pengguna atau kata sandi tidak cocok.",
         "network": "Belum bisa terhubung. Periksa jaringan, lalu coba lagi.",
+        "sso": {
+          "akun_tidak_terdaftar": "Akun SSO Anda belum ditautkan ke akun PoolRouter. Minta platform admin untuk menautkannya.",
+          "ditolak_idp": "Penyedia SSO menolak permintaan masuk. Coba lagi, atau hubungi platform admin.",
+          "gagal": "Masuk dengan SSO gagal. Coba lagi, atau hubungi platform admin.",
+          "kedaluwarsa": "Proses masuk terlalu lama dan sudah kedaluwarsa. Coba masuk lagi.",
+          "tidak_tersedia": "SSO sedang tidak bisa dihubungi. Coba lagi sebentar lagi."
+        },
         "throttled": "Terlalu banyak percobaan. Coba lagi dalam 15 menit.",
         "throttled_menit": "Terlalu banyak percobaan. Coba lagi dalam <b>{{menit}} menit</b>.",
         "throttled_retry": "Terlalu banyak percobaan. Coba lagi dalam <b>{{detik}} detik</b>."
       },
       "page": {
         "brand": "PoolRouter",
-        "env": "PoC · BGN",
-        "help": "Butuh akses? Hubungi platform admin Pusdatin BGN.",
+        "env": "PoC",
+        "help": "Butuh akses? Hubungi platform admin.",
+        "logout_failed_body": "Permintaan keluar gagal, jadi sesi Anda mungkin masih aktif di server. Tutup browser, atau masuk lalu keluar lagi.",
+        "logout_failed_title": "Keluar belum terkonfirmasi",
         "password": "Kata sandi",
+        "password_admin_only": "Masuk dengan kata sandi hanya untuk platform admin. Pengguna lain memakai SSO.",
+        "password_off_body": "Login dengan kata sandi tidak tersedia di layanan ini.",
+        "password_off_title": "Masuk dengan kata sandi dimatikan",
         "session_expired_body": "Sesi tidak aktif selama lebih dari batas waktu.",
         "session_expired_title": "Sesi Anda telah berakhir",
+        "sso_button": "Masuk",
+        "sso_subtitle": "Masuk lewat penyedia identitas organisasi Anda. Setelah itu Anda kembali ke konsol ini.",
         "submit": "Masuk",
-        "subtitle": "Gunakan kredensial yang diberikan oleh administrator Pusdatin.",
+        "subtitle": "Gunakan kredensial yang diberikan administrator.",
+        "tagline": "Konsol admin gateway verifikasi identitas.",
         "title": "Masuk ke akun",
         "username": "Nama pengguna"
       }
@@ -715,24 +1332,29 @@ export default interface Resources {
         "aria": "Jejak halaman",
         "credentials": "Kredensial",
         "new": "Baru",
-        "not_found": "Halaman tidak ditemukan"
+        "not_found": "Halaman tidak ditemukan",
+        "security": "Keamanan akun"
       },
       "drawer": {
+        "alert": "Ambang alert",
+        "allowlist": "Allowlist webhook",
         "aria": "Navigasi utama",
+        "arsip": "Restore arsip",
         "audit": "Audit akses",
         "client": "Client dan kredensial",
         "close_menu": "Tutup menu",
         "collapse_menu": "Ciutkan sidebar",
+        "dashboard": "Dashboard",
         "downstream": "Downstream pool",
         "endpoint": "Endpoint",
         "expand_menu": "Perluas sidebar",
         "log": "Log transaksi",
         "nik_search": "Pencarian log per NIK",
         "open_menu": "Buka menu navigasi",
+        "pengguna": "Pengguna dan peran",
         "provider": "Provider",
         "quota": "Kuota",
         "secret": "Secret",
-        "settings": "Pengaturan",
         "upstream": "Upstream pool",
         "webhook": "Webhook"
       },
@@ -747,6 +1369,9 @@ export default interface Resources {
       "skip_link": "Lompat ke konten"
     },
     "nik": {
+      "col": {
+        "source": "Sumber"
+      },
       "empty": {
         "title": "Belum ada hasil untuk pencarian ini"
       },
@@ -764,7 +1389,6 @@ export default interface Resources {
         "payload": "Payload",
         "range": "Rentang waktu",
         "range_only_note": "Pencarian rentang waktu saja tidak tersedia; NIK wajib diisi.",
-        "retention": "Data di luar retensi online belum bisa dicari. Pencarian arsip tersedia di F1.",
         "subtitle": "Setiap pencarian, pembukaan payload, dan ekspor dicatat di audit akses.",
         "title": "Pencarian log per NIK"
       },
@@ -781,12 +1405,229 @@ export default interface Resources {
         "help": "Contoh: nomor tiket atau tujuan pemeriksaan.",
         "title": "Alasan mencari log NIK"
       },
+      "retention": {
+        "action": "Pulihkan dari arsip",
+        "body": "Rentang yang Anda cari dimulai sebelum jendela retensi online. Data yang lebih lama baru muncul di sini setelah Anda memulihkannya dari arsip dan statusnya Siap dicari.",
+        "title": "Sebagian data ada di arsip"
+      },
       "snackbar": {
         "logged": "Pencarian dicatat"
+      },
+      "source": {
+        "arsip": "Arsip",
+        "online": "Log online"
+      }
+    },
+    "pengguna": {
+      "aktif": {
+        "consequence": "{{username}} bisa masuk lagi dengan kata sandi dan peran yang ada.",
+        "submit": "Aktifkan akun",
+        "title": "Aktifkan {{username}}?"
+      },
+      "akun": {
+        "dibuat": "Dibuat",
+        "heading": "Akun",
+        "sandi": "Kata sandi",
+        "sandi_diganti": "Sudah diganti",
+        "tanpa_client": "Tidak terikat client"
+      },
+      "beri": {
+        "berlaku_sampai": "Berlaku sampai (opsional)",
+        "berlaku_sampai_help": "Wajib untuk peran auditor di PoC.",
+        "berlaku_sampai_tanpa": "Peran platform admin tidak bisa dibatasi waktu, jadi tidak ada tanggal berlaku sampai.",
+        "client_owner_dinonaktifkan": "Client owner butuh pengguna yang terikat client. Akun ini tidak terikat client.",
+        "consequence": "Peran berlaku segera dan sesi aktif pengguna berakhir, jadi ia masuk lagi untuk memakainya.",
+        "kalender": "Buka kalender",
+        "peran": "Peran",
+        "peran_wajib": "Pilih peran.",
+        "submit": "Beri peran",
+        "title": "Beri peran ke {{username}}"
+      },
+      "buat": {
+        "client": "Client (opsional)",
+        "client_help": "Wajib bila pengguna nanti diberi peran client owner. Tidak bisa diubah setelah akun dibuat.",
+        "client_owner_butuh_client": "Pilih client di atas untuk memberi peran ini.",
+        "consequence": "Pengguna baru mendapat kata sandi sementara yang hanya tampil sekali dan wajib menggantinya saat pertama masuk. Peran bisa dipilih sekarang atau diberikan nanti lewat halaman detail pengguna.",
+        "peran_kosong": "Tanpa peran, akun belum bisa memakai konsol sampai diberi peran.",
+        "submit": "Buat pengguna",
+        "tanpa_client": "Tanpa client",
+        "title": "Tambah pengguna",
+        "username": "Username",
+        "username_error": "Username harus {{min}} sampai {{maks}} karakter.",
+        "username_format": "Username hanya boleh berisi huruf kecil a sampai z, angka, titik, garis bawah, dan strip.",
+        "username_help": "Huruf kecil a sampai z, angka, titik, garis bawah, dan strip, 3 sampai 100 karakter."
+      },
+      "cabut": {
+        "consequence": "{{username}} langsung kehilangan peran ini dan sesinya berakhir. Peran bisa diberikan lagi.",
+        "submit": "Cabut peran",
+        "title": "Cabut peran {{peran}} dari {{username}}?"
+      },
+      "col": {
+        "aksi": "Aksi",
+        "client": "Client",
+        "mfa": "MFA",
+        "pengguna": "Pengguna",
+        "peran": "Peran",
+        "sso": "SSO",
+        "status": "Status"
+      },
+      "detail": {
+        "kembali": "Kembali ke daftar pengguna",
+        "subtitle": "Peran, keamanan, dan status akun.",
+        "tidak_ada_body": "Akun ini tidak ada atau sudah tidak tersedia."
+      },
+      "dialog": {
+        "alasan": "Alasan",
+        "alasan_error": "Alasan wajib diisi dengan 10 sampai 500 karakter.",
+        "alasan_help": "Dicatat di audit. 10 sampai 500 karakter."
+      },
+      "diri": {
+        "cabut_admin": "Anda tidak bisa mencabut peran platform admin dari akun sendiri.",
+        "catatan": "Ini akun Anda. Kata sandi, MFA, dan SSO Anda diatur dari Keamanan akun.",
+        "ke_keamanan": "Atur di Keamanan akun",
+        "nonaktif": "Anda tidak bisa menonaktifkan akun sendiri."
+      },
+      "empty": {
+        "body": "Tambah pengguna pertama untuk memberi akses ke konsol ini.",
+        "title": "Belum ada pengguna"
+      },
+      "empty_filter": {
+        "body": "Ubah kata kunci atau filter.",
+        "title": "Tidak ada pengguna yang cocok"
+      },
+      "error": {
+        "diri_sendiri": "Tindakan ini tidak bisa dilakukan pada akun Anda sendiri. Pakai halaman Keamanan akun.",
+        "keadaan": {
+          "kata_sandi_dimatikan": "Login dengan kata sandi dimatikan untuk akun ini. Kata sandi sementara atau melepas tautan SSO akan membuat akun tidak bisa masuk.",
+          "mfa_tidak_ada": "Pengguna tidak punya MFA untuk direset.",
+          "password_berubah": "Kata sandi akun Anda baru saja direset oleh admin. Masuk lagi dengan kata sandi sementara dari admin.",
+          "peran_sudah_ada": "Pengguna sudah memegang peran ini.",
+          "peran_tidak_ada": "Pengguna tidak memegang peran ini.",
+          "sso_tidak_ada": "Pengguna tidak punya tautan SSO untuk dilepas.",
+          "sudah_aktif": "Pengguna sudah aktif.",
+          "sudah_nonaktif": "Pengguna sudah nonaktif.",
+          "umum": "Keadaan pengguna sudah berubah. Data dimuat ulang, coba lagi."
+        },
+        "reautentikasi": "Kata sandi lama salah.",
+        "tidak_ada": "Pengguna tidak ditemukan.",
+        "validasi": {
+          "alasan": {
+            "rentang": "Alasan wajib diisi dengan 10 sampai 500 karakter."
+          },
+          "berlaku_sampai": {
+            "lewat": "Tanggal berlaku sampai harus di masa depan.",
+            "tidak_diizinkan": "Peran platform admin tidak bisa diberi tanggal berlaku sampai.",
+            "wajib": "Peran auditor butuh tanggal berlaku sampai."
+          },
+          "client_id": {
+            "tidak_ditemukan": "Client tidak ditemukan."
+          },
+          "password_baru": {
+            "rentang": "Panjang kata sandi baru tidak sesuai.",
+            "rentang_batas": "Panjang kata sandi baru tidak sesuai. Batasnya {{batas}} karakter.",
+            "sama_dengan_lama": "Kata sandi baru harus berbeda dari yang lama.",
+            "terlalu_umum": "Kata sandi baru terlalu umum. Pilih yang lain.",
+            "wajib": "Kata sandi baru wajib diisi."
+          },
+          "peran": {
+            "butuh_client": "Client owner butuh pengguna yang terikat client.",
+            "sudah_dipakai": "Peran ini sudah dipilih. Tiap peran hanya boleh sekali.",
+            "tidak_dikenal": "Peran tidak dikenal."
+          },
+          "username": {
+            "format": "Format username tidak sah. Pakai huruf kecil a sampai z, angka, titik, garis bawah, dan strip, 3 sampai 100 karakter.",
+            "sudah_dipakai": "Username sudah dipakai. Pilih username lain."
+          }
+        }
+      },
+      "filter": {
+        "cari": "Cari pengguna",
+        "peran": "Filter peran",
+        "semua_peran": "Semua peran",
+        "status": "Filter status",
+        "status_aktif": "Aktif",
+        "status_nonaktif": "Nonaktif",
+        "status_semua": "Semua status"
+      },
+      "keamanan": {
+        "heading": "Keamanan",
+        "sso_sejak": "Tertaut sejak {{tanggal}}"
+      },
+      "lepas_sso": {
+        "consequence": "{{username}} tidak bisa lagi masuk lewat SSO dan masuk dengan kata sandi. Semua sesi {{username}} yang sedang berjalan juga berakhir.",
+        "submit": "Lepas tautan SSO",
+        "title": "Lepas tautan SSO {{username}}?"
+      },
+      "mfa": {
+        "aktif": "Aktif",
+        "tertunda": "Pendaftaran tertunda",
+        "tidak_ada": "Tidak aktif"
+      },
+      "nonaktif": {
+        "consequence": "{{username}} tidak bisa masuk dan semua sesinya berakhir. Peran dan data lain tetap, dan akun bisa diaktifkan lagi.",
+        "submit": "Nonaktifkan akun",
+        "title": "Nonaktifkan {{username}}?"
+      },
+      "page": {
+        "subtitle": "Kelola akun admin, peran, dan keamanannya.",
+        "tambah": "Tambah pengguna",
+        "tambah_mati": "Tambah pengguna dimatikan karena login dengan kata sandi tidak dibuka untuk semua akun. Kata sandi sementara akun baru tidak akan bisa dipakai.",
+        "title": "Pengguna dan peran"
+      },
+      "peran": {
+        "beri": "Beri peran",
+        "cabut": "Cabut",
+        "cabut_aria": "Cabut peran {{peran}}",
+        "diberikan": "Diberikan {{tanggal}}",
+        "heading": "Peran",
+        "sampai": "{{peran}} sampai {{tanggal}}",
+        "tanpa": "Tanpa peran",
+        "tanpa_detail": "Pengguna ini belum punya peran, jadi belum bisa memakai konsol."
+      },
+      "reset_mfa": {
+        "consequence": "MFA, kode pemulihan, dan semua sesi {{username}} dihapus. Ia masuk dengan kata sandi, lalu bisa mendaftar ulang dari Keamanan akun.",
+        "submit": "Reset MFA",
+        "title": "Reset MFA {{username}}?"
+      },
+      "reset_sandi": {
+        "consequence": "Kata sandi lama tidak berlaku dan semua sesi {{username}} berakhir. Kata sandi sementara baru dibuat dan hanya tampil sekali. {{username}} wajib menggantinya saat masuk.",
+        "submit": "Reset kata sandi",
+        "title": "Reset kata sandi {{username}}?"
+      },
+      "row": {
+        "kelola": "Kelola",
+        "kelola_aria": "Kelola pengguna {{username}}"
+      },
+      "sandi_sekali": {
+        "body": "Salin kata sandi ini dan berikan ke {{username}} lewat jalur yang aman. Kata sandi hanya tampil sekali dan tidak bisa dilihat lagi setelah dialog ini ditutup.",
+        "copied": "Kata sandi disalin",
+        "field": "Kata sandi sementara",
+        "title": "Kata sandi sementara untuk {{username}}"
+      },
+      "sandi_sementara": {
+        "label": "Kata sandi sementara"
+      },
+      "snackbar": {
+        "aktif": "{{username}} diaktifkan",
+        "beri_peran": "Peran diberikan ke {{username}}",
+        "cabut_peran": "Peran dicabut dari {{username}}",
+        "lepas_sso": "Tautan SSO {{username}} dilepas",
+        "nonaktif": "{{username}} dinonaktifkan",
+        "reset_mfa": "MFA {{username}} direset",
+        "reset_sandi": "Kata sandi {{username}} direset"
+      },
+      "status": {
+        "heading": "Status",
+        "nonaktif": "Nonaktif"
       }
     },
     "provider": {
-      "api_pending": "Menunggu API",
+      "activate": {
+        "done": "Provider {{nama}} diaktifkan. Berlaku untuk request yang masuk setelah ini."
+      },
+      "deactivate": {
+        "done": "Provider {{nama}} dinonaktifkan: {{dibatalkan, number}} dibatalkan, {{gagal, number}} digagalkan."
+      },
       "empty": {
         "body": "Tambahkan provider untuk mulai menerima request dari aplikasi client. Siapkan dulu secret (USER_ID, PASSWORD, IP_USER) di menu Secret.",
         "goto_secrets": "Buka menu Secret",
@@ -810,13 +1651,13 @@ export default interface Resources {
           "label": "Blok data balikan (JSON)"
         },
         "error": {
-          "alasan_rentang": "Alasan wajib diisi, 10–500 karakter.",
+          "alasan_rentang": "Alasan wajib diisi, 10 sampai 500 karakter.",
           "config_schema_version_tidak_didukung": "Versi skema konfigurasi tidak didukung.",
           "data_balikan_skema_terlalu_baru": "Versi skema data balikan belum didukung.",
           "data_balikan_skema_terlalu_tua": "Versi skema data balikan terlalu lama.",
           "data_balikan_tidak_sah": "Data balikan belum sah: {{nama}}",
           "ganda": "Pin ini muncul lebih dari sekali.",
-          "https_wajib": "Alamat harus diawali https://.",
+          "https_wajib": "Alamat harus diawali http:// atau https://.",
           "json_bukan_daftar": "Isi harus berupa daftar JSON (diawali kurung siku).",
           "json_bukan_objek": "Isi harus berupa objek JSON (diawali kurung kurawal).",
           "json_tidak_sah": "JSON belum sah. Periksa tanda kutip, koma, dan kurung.",
@@ -831,6 +1672,7 @@ export default interface Resources {
           "template_tidak_seimbang": "Kurung kurawal placeholder di template tidak seimbang.",
           "template_tidak_seimbang_posisi": "Kurung kurawal placeholder tidak seimbang di baris {{baris}}, kolom {{kolom}}.",
           "terlalu_besar": "Isian melebihi 64 KiB.",
+          "tidak_untuk_http": "Mode TLS ini tidak berlaku untuk alamat http://. Pakai Sertifikat sistem.",
           "tidak_untuk_mode": "Isian ini tidak dipakai oleh mode kepercayaan TLS yang dipilih.",
           "umum": "Isian ini belum sah (kode {{kode}}, lokasi {{lokasi}}).",
           "wajib": "Wajib diisi."
@@ -853,9 +1695,18 @@ export default interface Resources {
         "title_edit": "Ubah provider {{nama}}",
         "tls": {
           "ca_kustom": "CA kustom",
+          "http_warning": {
+            "body": "Base URL memakai http://, jadi tanpa TLS. NIK dan kredensial provider dikirim sebagai plain text. Pakai hanya di jaringan privat. Pengaturan TLS tidak berlaku dan dikirim sebagai Sertifikat sistem.",
+            "title": "Koneksi tidak terenkripsi"
+          },
           "label": "Kepercayaan TLS",
           "pin_spki": "Pin SPKI",
-          "system": "Sertifikat sistem"
+          "system": "Sertifikat sistem",
+          "tanpa_verifikasi": "Tanpa verifikasi (tidak aman)",
+          "tanpa_verifikasi_warning": {
+            "body": "Koneksi tetap memakai https, tetapi sertifikat dan hostname server tidak diverifikasi. Penyerang di jaringan bisa menyamar sebagai provider dan membaca NIK serta kredensial. Pakai hanya untuk pengujian atau jaringan privat.",
+            "title": "Sertifikat server tidak diperiksa"
+          }
         },
         "tls_ca_pem": {
           "help": "Tempel satu sampai sepuluh blok CERTIFICATE, maksimal 64 KiB. Bukan secret: tersimpan di versi konfigurasi dan terlihat saat dibaca.",
@@ -866,7 +1717,7 @@ export default interface Resources {
           "label": "Pin SPKI (base64 SHA-256)",
           "single": "Hanya ada satu pin. Disarankan dua pin (lama dan baru) supaya rotasi sertifikat tidak memutus provider."
         },
-        "url_help": "Wajib diawali https://.",
+        "url_help": "Harus diawali http:// atau https://. Pakai https:// kecuali provider ada di jaringan privat.",
         "version": {
           "label": "Versi skema konfigurasi",
           "v1": "Versi 1 (F0)",
@@ -874,26 +1725,14 @@ export default interface Resources {
         }
       },
       "general": {
-        "auth": {
-          "body": "Kredensial di body (variabel secret)",
-          "header": "API key di header",
-          "help": "Pilihan F0: kredensial di body, API key di header, tanpa autentikasi. JWT/OIDC menyusul di F2.",
-          "label": "Autentikasi",
-          "none": "Tanpa autentikasi"
-        },
-        "flag": {
-          "help": "Menentukan apakah hasil provider ini boleh digabung dalam blend.",
-          "note": "Penanda tidak bisa dilepas untuk provider yang wajib mencatat NIK di log.",
-          "switch": "Butuh dasar hukum untuk blend",
-          "title": "Penanda data kependudukan"
-        },
         "identity": {
           "help": "Nama dan alamat yang dipanggil PoolRouter.",
           "title": "Identitas provider"
         },
         "method": "Metode",
         "method_auth": {
-          "title": "Metode dan autentikasi"
+          "help": "Metode HTTP yang dipakai PoolRouter saat memanggil provider. Kredensial provider ditulis sebagai variabel secret di template.",
+          "title": "Metode panggilan"
         },
         "name": "Nama provider",
         "security": {
@@ -918,6 +1757,7 @@ export default interface Resources {
         "inactive": "Nonaktif"
       },
       "page": {
+        "activate": "Aktifkan provider",
         "add": "Tambah provider",
         "breadcrumb": "Provider › {{nama}} › Endpoint",
         "deactivate": "Nonaktifkan provider",
@@ -931,9 +1771,9 @@ export default interface Resources {
         "col": {
           "action": "Aksi",
           "param": "Parameter",
-          "status": "Status",
           "type": "Jenis rule",
-          "value": "Nilai rule"
+          "value": "Nilai rule",
+          "wajib": "Wajib"
         },
         "delete_aria": "Hapus parameter {{nama}}",
         "edit_aria": "Ubah rule parameter {{nama}}",
@@ -943,6 +1783,7 @@ export default interface Resources {
           "error": {
             "bilangan": "Isi dengan bilangan bulat tidak negatif.",
             "duplikat": "Nama parameter sudah dipakai.",
+            "pesan_panjang": "Pesan paling banyak 200 karakter dan tidak boleh kosong atau berbaris ganda.",
             "rentang": "Maksimum tidak boleh lebih kecil dari minimum.",
             "wajib": "Wajib diisi."
           },
@@ -950,6 +1791,8 @@ export default interface Resources {
           "format_help": "Contoh: yyyy-MM-dd.",
           "jenis": "Jenis rule",
           "jenis_none": "Tanpa rule",
+          "message": "Pesan galat (opsional)",
+          "message_help": "Dikirim ke client sebagai pesan saat nilainya melanggar rule ini; menggantikan pesan bawaan. Maksimum 200 karakter. Jangan memuat data pribadi.",
           "nama": "Nama parameter",
           "nama_help": "Ditulis persis seperti di dokumen provider, misalnya USER_ID.",
           "nilai": "Nilai tetap (opsional)",
@@ -960,7 +1803,9 @@ export default interface Resources {
           "pola_help": "Contoh: ^\\d{16}$. Sah-tidaknya pola diperiksa server saat disimpan.",
           "save": "Simpan parameter",
           "title_add": "Tambah parameter",
-          "title_edit": "Ubah parameter"
+          "title_edit": "Ubah parameter",
+          "wajib": "Wajib",
+          "wajib_help": "Client harus mengirim elemen ini dengan nilai. Bila tidak dicentang, elemen boleh dihilangkan atau dikosongkan, dan dikirim ke provider sebagai string kosong. Rule hanya berlaku untuk nilai yang diisi. Tandai NIK sebagai Wajib."
         },
         "empty": {
           "title": "Belum ada parameter"
@@ -970,7 +1815,7 @@ export default interface Resources {
         "info_body": "Request yang sudah mengantre memakai rule saat masuk antrean.",
         "info_title": "Rule baru hanya berlaku untuk request baru",
         "no_custom": "Fungsi validasi kustom belum tersedia di versi ini.",
-        "no_defaults": "Nilai rule dikosongkan sampai ditetapkan BGN (K-06). Sistem tidak mengisi nilai bawaan.",
+        "no_defaults": "Nilai rule dikosongkan sampai ditetapkan (K-06). Sistem tidak mengisi nilai bawaan.",
         "not_set": "Belum ditetapkan",
         "panel_title": "Atur jenis rule",
         "save": "Simpan rule",
@@ -985,24 +1830,13 @@ export default interface Resources {
         "value": {
           "digits16": "16 digit angka",
           "length": "{{min}} sampai {{maks}} karakter"
-        }
+        },
+        "wajib_tidak": "Tidak",
+        "wajib_ya": "Ya"
       },
       "schema": {
-        "add_code": "Tambah kode respons",
-        "codes": "Kode respons",
-        "col": {
-          "category": "Kategori",
-          "code": "Kode",
-          "code_full": "Kode respons",
-          "handling": "Perlakuan",
-          "meaning": "Arti",
-          "middleware": "Perlakuan middleware",
-          "status": "Arti status"
-        },
         "help": "Keluaran ke client: status dan skor per elemen yang dikirim. Elemen yang tidak dikirim tidak muncul.",
-        "label": "Skema respons (JSON format)",
-        "success": "Sukses",
-        "table_title": "Tabel penanganan kode respons"
+        "label": "Skema respons (JSON format)"
       },
       "snackbar": {
         "saved": "Provider tersimpan"
@@ -1056,25 +1890,21 @@ export default interface Resources {
         "meta": "Pool: {{nama_pool}} · Diperbarui {{waktu}}",
         "note": "Angka dihitung dari jumlah percobaan ke Dukcapil. Selisih kecil dengan log transaksi bisa terjadi.",
         "pool_filter": "Pool",
-        "pool_unknown": "Pool upstream",
         "reload": "Muat ulang",
         "reset_at": "reset {{waktu}}",
         "stale": "Data lama ditampilkan. Terakhir dimuat {{waktu}}.",
         "sync_heading": "Porsi sync",
-        "sync_used": "Sync terpakai {{terpakai, number}} dari batas {{persen, number}}%",
+        "sync_used": "Sync terpakai {{terpakai, number}} dari batas {{batas, number}} per jam ({{persen, number}}%)",
         "title": "Kuota",
         "today": "Hari ini",
-        "trend_heading": "Pemakaian 7 hari",
-        "trend_pending_body": "Riwayat pemakaian 7 hari belum tersedia.",
-        "trend_pending_title": "Menunggu API riwayat kuota",
-        "trend_unit": "% dari kuota harian",
         "used_left": "Terpakai {{persen, number}}%, sisa {{sisa, number}}"
       }
     },
     "recovery": {
-      "error": "Kode pemulihan Anda habis. Atur ulang MFA.",
+      "error": "Kode pemulihan Anda habis.",
       "info": "Anda masuk menggunakan kode pemulihan. Buat kode pemulihan baru saat siap.",
-      "warning": "Sisa kode pemulihan Anda tinggal {{n}}. Atur ulang MFA untuk membuat kode baru."
+      "new_codes": "Buat kode baru",
+      "warning": "Sisa kode pemulihan Anda tinggal {{n}}."
     },
     "risk": {
       "client": {
@@ -1099,7 +1929,7 @@ export default interface Resources {
         "reversible": "Admin platform bisa mengaktifkannya lagi di Web UI. Aktivasi hanya berlaku untuk request baru. Request yang sudah dibatalkan atau gagal tidak hidup lagi; client perlu mengirim request baru.",
         "timing": "Request baru ditolak paling lambat 30 detik setelah Anda mengonfirmasi.",
         "timing_window": "Dalam 30 detik itu, request sync yang sudah diterima masih bisa diproses. Request async yang lolos dibatalkan dan tidak dikirim ke provider.",
-        "webhook": "Client yang webhook-nya aktif menerima satu webhook untuk setiap request yang menjadi dibatalkan atau gagal, berisi status dan alasan. Webhook tidak dikirim ulang bila gagal terkirim."
+        "webhook": "Client yang webhook-nya aktif menerima satu webhook untuk setiap request yang menjadi dibatalkan atau gagal, berisi status dan alasan. PoolRouter mengulang pengiriman untuk kegagalan sementara."
       },
       "credential": {
         "confirm": "Cabut kredensial",
@@ -1137,9 +1967,10 @@ export default interface Resources {
         "last_active": "Ini upstream pool aktif terakhir untuk minimal satu downstream pool. Request baru ke downstream pool tersebut ditolak dengan kode 503, paling lambat 30 detik setelah Anda mengonfirmasi.",
         "last_active_stop": "Untuk menghentikan request yang menunggu, nonaktifkan downstream pool.",
         "last_active_waiting": "Request menunggu yang belum diteruskan ke pool ini tidak dibatalkan. Request itu tetap menunggu, masih bisa dibatalkan client, dan diproses seperti biasa bila ada upstream pool aktif untuk downstream pool-nya sebelum TTL-nya habis. Bila tidak ada, request berakhir kedaluwarsa (expired).",
+        "moved_other": "{{count, number}} request yang sudah diteruskan ke pool ini atau menunggu di sana akan dipindah ke akun aktif lain pada downstream pool yang sama. Request ini tidak dibatalkan dan tetap diproses.",
         "new_requests_rerouted": "Paling lambat 30 detik setelah Anda mengonfirmasi, request baru dari downstream pool yang memakai pool ini tidak lagi diteruskan ke pool ini dan dilayani upstream pool aktif lain.",
-        "scope": "Hanya request yang sudah diteruskan ke pool ini yang dihentikan, sesuai angka di bawah. Request yang belum diteruskan tidak dibatalkan.",
-        "timing_window": "Dalam 30 detik itu, request sync yang sudah diterima masih bisa diproses. Request async yang sempat diteruskan ke pool ini dihentikan tanpa panggilan ke provider: dibatalkan (cancelled), atau ditandai gagal (failed) bila menunggu percobaan ulang. Request yang belum diteruskan tetap menunggu, lalu diproses lewat upstream pool yang aktif atau berakhir kedaluwarsa (expired) setelah TTL-nya habis. Keduanya tidak masuk angka di atas dan tidak dicatat di audit aksi.",
+        "scope": "Hanya request yang sudah diteruskan ke pool ini yang terdampak, sesuai angka di bawah: dibatalkan, digagalkan, atau dipindah ke akun aktif lain. Request yang belum diteruskan tidak dibatalkan.",
+        "timing_window": "Dalam 30 detik itu, request sync yang sudah diterima masih bisa diproses. Request async yang sempat diteruskan ke pool ini dan tidak punya akun aktif lain di downstream pool-nya dihentikan tanpa panggilan ke provider: dibatalkan (cancelled), atau ditandai gagal (failed) bila menunggu percobaan ulang. Bila downstream pool-nya masih punya akun aktif lain, request itu dipindah ke akun tersebut dan tetap diproses. Request yang belum diteruskan tetap menunggu, lalu diproses lewat upstream pool yang aktif atau berakhir kedaluwarsa (expired) setelah TTL-nya habis. Keduanya tidak masuk angka di atas dan tidak dicatat di audit aksi.",
         "unused": "Pool ini tidak dipakai downstream pool mana pun, jadi tidak ada request baru yang terdampak."
       }
     },
@@ -1253,18 +2084,33 @@ export default interface Resources {
         "title": "Pengaturan"
       }
     },
+    "stepup": {
+      "body": "Tindakan ini butuh kode MFA yang baru, berlaku 15 menit. Masukkan kode dari aplikasi authenticator.",
+      "error": {
+        "salah": "Kode salah atau sudah dipakai. Tunggu kode berikutnya, lalu coba lagi."
+      },
+      "sending": "Memverifikasi…",
+      "submit": "Verifikasi dan lanjutkan",
+      "title": "Verifikasi ulang dengan kode MFA"
+    },
     "title": {
       "page": {
+        "alert": "Ambang alert · PoolRouter",
+        "allowlist": "Allowlist webhook · PoolRouter",
+        "arsip": "Restore arsip · PoolRouter",
         "audit": "Audit akses · PoolRouter",
         "client": "Client dan kredensial · PoolRouter",
+        "dashboard": "Dashboard · PoolRouter",
         "downstream": "Downstream pool · PoolRouter",
         "endpoint": "Endpoint · PoolRouter",
         "log": "Log transaksi · PoolRouter",
         "login": "Masuk · PoolRouter",
         "nik_search": "Pencarian log per NIK · PoolRouter",
+        "pengguna": "Pengguna dan peran · PoolRouter",
         "provider": "Provider · PoolRouter",
         "quota": "Kuota · PoolRouter",
         "secret": "Secret · PoolRouter",
+        "security": "Keamanan akun · PoolRouter",
         "settings": "Pengaturan · PoolRouter",
         "upstream": "Upstream pool · PoolRouter",
         "webhook": "Webhook · PoolRouter"
@@ -1276,6 +2122,7 @@ export default interface Resources {
       },
       "col": {
         "actions": "Aksi",
+        "health": "Kesehatan",
         "name": "Nama",
         "provider": "Provider",
         "quota": "Kuota",
@@ -1286,6 +2133,7 @@ export default interface Resources {
       },
       "deactivate": {
         "done": "Upstream pool {{nama}} dinonaktifkan: {{dibatalkan, number}} dibatalkan, {{gagal, number}} digagalkan.",
+        "done_dipindah": "Upstream pool {{nama}} dinonaktifkan: {{dibatalkan, number}} dibatalkan, {{gagal, number}} digagalkan, {{dipindah, number}} dipindahkan ke akun lain.",
         "title": "Nonaktifkan upstream pool?"
       },
       "empty": {
@@ -1302,8 +2150,10 @@ export default interface Resources {
           "jeda_terbalik": "Jeda maksimum tidak boleh lebih kecil dari jeda minimum.",
           "lainnya": "Server menolak {{jumlah}} isian lain yang tidak ada di form ini.",
           "minimal": "Minimal {{min}}.",
+          "nama_rentang": "Nama akun 1 sampai {{max}} karakter.",
           "rentang": "Harus antara {{min}} dan {{max}}.",
           "server": "Server menolak nilai ini.",
+          "sudah_dipakai": "Nama ini sudah dipakai akun lain.",
           "summary": "{{jumlah}} isian perlu diperbaiki.",
           "wajib": "Wajib diisi."
         },
@@ -1315,6 +2165,7 @@ export default interface Resources {
           "jendela_kuota": "Periode kuota",
           "kuota_harian": "Kuota harian (request)",
           "margin_kuota": "Margin kuota (0,001 sampai 0,2)",
+          "nama": "Nama akun",
           "porsi_sync_persen": "Porsi maksimal sync (%)",
           "rate_limit_per_jam": "Rate limit per jam (request)",
           "reset_kuota_jam": "Jam reset (0 sampai 23)",
@@ -1333,6 +2184,7 @@ export default interface Resources {
           "bergulir_24j": "24 jam bergulir",
           "kalender": "Hari kalender"
         },
+        "nama_help": "Membedakan akun ini dari akun lain. Kosong berarti nama lama dipakai terus (akun baru diberi nama upstream-ID).",
         "provider_placeholder": "Pilih provider",
         "reason": {
           "heading": "Alasan",
@@ -1354,6 +2206,7 @@ export default interface Resources {
         "daily_quota": "Kuota harian (request)",
         "deactivate": "Nonaktifkan pool",
         "deactivate_row": "Nonaktifkan",
+        "health": "Kesehatan akun",
         "hourly_limit": "Rate limit per jam (request)",
         "provider": "Provider",
         "quota_per_day": "{{jumlah, number}} / hari",
@@ -1365,6 +2218,38 @@ export default interface Resources {
       "provider": {
         "help": "Hanya provider yang sudah tersimpan."
       },
+      "secret": {
+        "col": {
+          "source": "Sumber"
+        },
+        "delete": {
+          "body": "Akun ini kembali memakai nilai global secret tersebut. Status kesehatan akun dimulai dari awal.",
+          "confirm": "Hapus override",
+          "title": "Hapus override {{nama}}?"
+        },
+        "empty": "Template provider aktif tidak merujuk secret apa pun, dan akun ini tidak punya override.",
+        "error": {
+          "name_gone": "Secret global dengan nama ini sudah tidak ada. Muat ulang daftar."
+        },
+        "heading": "Secret akun",
+        "intro": "Daftar ini memuat nama secret yang dirujuk template provider aktif. Tiap akun memakai nilai global, kecuali Anda menimpanya di sini. Nilai tidak bisa dilihat atau disalin.",
+        "replace": {
+          "help": "Nilai tersamar. Setelah disimpan, nilai tidak bisa dilihat atau disalin. Status kesehatan akun dimulai dari awal.",
+          "title": "Ganti secret {{nama}} untuk akun ini"
+        },
+        "row": {
+          "delete_aria": "Hapus override secret {{nama}}"
+        },
+        "snackbar": {
+          "deleted": "Override {{nama}} dihapus. Akun memakai nilai global.",
+          "saved": "Override {{nama}} tersimpan untuk akun ini."
+        },
+        "source": {
+          "global": "Nilai global",
+          "override": "Override akun"
+        },
+        "version": "Versi {{versi}}, diubah {{waktu}}"
+      },
       "status": {
         "inactive": "Nonaktif"
       },
@@ -1374,19 +2259,20 @@ export default interface Resources {
       "tab": {
         "antipattern": "Anti-pola",
         "aria": "Bagian konfigurasi upstream pool",
-        "quota": "Kuota dan laju"
+        "quota": "Kuota dan laju",
+        "secret": "Secret akun"
       }
     },
     "webhook": {
       "address": {
-        "error": "Alamat webhook harus diawali https://.",
-        "help": "Harus diawali https://. Alamat tanpa https ditolak."
+        "error": "Alamat webhook harus diawali http:// atau https://.",
+        "help": "Harus diawali http:// atau https://. Utamakan https:// agar data terkirim lewat TLS.",
+        "userinfo": "Alamat tidak boleh memuat nama pengguna atau kata sandi (user:sandi@). Hapus bagian itu dari alamat."
       },
       "col": {
         "note": "Catatan",
         "queue_id": "queue_id",
         "reason": "Alasan gagal",
-        "request_status": "Status request",
         "time": "Waktu"
       },
       "created": {
@@ -1397,11 +2283,12 @@ export default interface Resources {
         "no_failures": "Tidak ada kegagalan dalam 24 jam terakhir."
       },
       "failures": {
-        "alert_other": "{{count, number}} webhook gagal dalam 24 jam terakhir. Webhook dikirim satu kali; hasil tetap bisa diambil lewat polling dengan queue_id.",
+        "alert_other": "{{count, number}} webhook gagal dalam 24 jam terakhir. PoolRouter mengulang pengiriman untuk kegagalan sementara; hasil tetap bisa diambil lewat polling dengan queue_id.",
         "heading": "Kegagalan pengiriman"
       },
       "note": {
-        "not_resent": "Tidak dikirim ulang"
+        "not_resent": "Tidak dikirim ulang",
+        "retryable": "Dapat diulang"
       },
       "page": {
         "address": "Alamat webhook",

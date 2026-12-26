@@ -150,6 +150,15 @@ impl PembungkusKekAwal {
         })
     }
 
+    /// Build from the text of `POOLROUTER_ARSIP_KEK`: 64 hex characters, base64 of 32 bytes or 32 raw bytes, the same
+    /// three forms `POOLROUTER_KEK` takes. The `kek_id` is derived from the key the way [`crate::secret::Brankas`]
+    /// derives it, so it names the key without being it.
+    pub fn dari_isi_kek(isi: &str) -> Result<Self, GalatArsip> {
+        let brankas = crate::secret::Brankas::dari_isi_kek(isi)
+            .map_err(|_| GalatArsip::Pembungkus("KEK arsip tidak valid".to_owned()))?;
+        Self::baru(brankas.kek_mentah(), brankas.kek_id())
+    }
+
     /// A deterministic test KEK. Not for production: the bytes are public.
     #[cfg(test)]
     pub fn uji(label: &str) -> Self {
@@ -218,12 +227,57 @@ impl PembungkusDek for PembungkusKekAwal {
     }
 }
 
+/// Why [`pastikan_sidik_kek`] refused.
+#[derive(Debug)]
+pub enum GalatSidikKek {
+    /// The database could not be asked.
+    Basis(sqlx::Error),
+    /// The fingerprint stored for the fleet is not the one of the KEK this process holds.
+    Beda,
+}
+
+impl fmt::Display for GalatSidikKek {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Basis(e) => write!(f, "database: {e}"),
+            Self::Beda => f.write_str(
+                "POOLROUTER_ARSIP_KEK bukan kunci yang pernah dipakai di basis data ini (sidik tidak sama); \
+                 objek arsip yang ada tidak akan bisa dibuka dengannya dan objek baru tidak akan bisa dibuka worker lain",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GalatSidikKek {}
+
+/// Start-up check of the archive KEK, the sibling of [`crate::nik_hmac::pastikan_sidik`]: the first process registers the
+/// fingerprint of its KEK (its `kek_id`, the first eight bytes of the SHA-256 of the key, which already names the key in
+/// every manifest row without being it) in a one-row table, and every later process compares. A worker with another KEK
+/// refuses to run instead of sealing objects the rest of the fleet cannot open. The pool role needs EXECUTE on
+/// `fn_arsip_kek_sidik_cocok` (`pr_job_arsip`).
+pub async fn pastikan_sidik_kek(
+    pool: &sqlx::PgPool,
+    pembungkus: &dyn PembungkusDek,
+) -> Result<(), GalatSidikKek> {
+    let cocok: bool = sqlx::query_scalar("SELECT fn_arsip_kek_sidik_cocok($1)")
+        .bind(pembungkus.kek_id())
+        .fetch_one(pool)
+        .await
+        .map_err(GalatSidikKek::Basis)?;
+    if cocok {
+        Ok(())
+    } else {
+        Err(GalatSidikKek::Beda)
+    }
+}
+
 /// Where one archive object lives.
 ///
-/// The key is deterministic per unit (DA9: table, provider, window) so a
-/// retried job overwrites its own object instead of leaving a second copy
-/// (AC-19). The shape is fixed here so T4 and T7 agree without a second
-/// definition.
+/// The key of a `transaction_log` unit carries an attempt id (`harian-<attempt>`): the port never overwrites, so a retry
+/// after a failed check writes a new object under a new key and the manifest (`objek_kunci`, unique) names the one that
+/// counts. Nothing derives the key from the unit alone any more, so a reader takes it from the manifest and only checks
+/// that it belongs to the unit ([`KunciObjek::dari_manifest`]). The shape is fixed here so T4 and T7 agree without a
+/// second definition.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KunciObjek(String);
 
@@ -260,6 +314,56 @@ impl KunciObjek {
         Ok(Self(format!(
             "arsip/{tabel}/provider={provider_id}/tanggal={tanggal}/{rentang}.parquet"
         )))
+    }
+
+    /// The object of one attempt to archive a `transaction_log` unit: a provider and a WIB date, the whole day in one
+    /// object (`arsip/transaction_log/provider=<id>/tanggal=<YYYY-MM-DD>/harian-<percobaan>.parquet`). `percobaan` is
+    /// unique per attempt (the job uses a UUID), which is what lets two writers that both think they own the unit write
+    /// side by side instead of one replacing the other. The manifest stores the result as `objek_kunci`.
+    pub fn unit_transaction_log(
+        provider_id: &str,
+        tanggal_wib: &str,
+        percobaan: &str,
+    ) -> Result<Self, GalatArsip> {
+        Self::baru(
+            "transaction_log",
+            provider_id,
+            tanggal_wib,
+            &format!("harian-{percobaan}"),
+        )
+    }
+
+    /// The key a manifest stored for the unit (provider, WIB date), after checking it belongs to that unit: the unit's own
+    /// prefix, then `harian` with an optional `-<hex attempt>`, then `.parquet`. A manifest that points elsewhere (another
+    /// provider or date, a path with `/` or `..`) is [`GalatArsip::Format`], and the caller refuses to read or verify it.
+    pub fn dari_manifest(
+        provider_id: &str,
+        tanggal_wib: &str,
+        tersimpan: &str,
+    ) -> Result<Self, GalatArsip> {
+        let dasar = Self::baru("transaction_log", provider_id, tanggal_wib, "harian")?;
+        let awalan = dasar
+            .as_str()
+            .strip_suffix(".parquet")
+            .unwrap_or(dasar.as_str());
+        let sisa = tersimpan
+            .strip_prefix(awalan)
+            .and_then(|r| r.strip_suffix(".parquet"));
+        let sah = match sisa {
+            Some("") => true,
+            Some(r) => {
+                r.len() > 1
+                    && r.starts_with('-')
+                    && r[1..].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            }
+            None => false,
+        };
+        if !sah {
+            return Err(GalatArsip::Format(
+                "kunci objek di manifest bukan milik unit ini".to_owned(),
+            ));
+        }
+        Ok(Self(tersimpan.to_owned()))
     }
 
     /// The key as the port and the SDK see it.
@@ -322,6 +426,33 @@ mod tests {
         let t = DekTerbungkus::dari_bytes(vec![0u8; 10]);
         assert!(t.kosong());
         assert!(p.buka(&t).is_err());
+    }
+
+    #[test]
+    fn kunci_dari_manifest_hanya_menerima_kunci_milik_unit() {
+        let p = "20000000-0000-7000-8000-000000000001";
+        let baik = KunciObjek::unit_transaction_log(p, "2026-01-01", "0192-ab").unwrap();
+        assert_eq!(
+            KunciObjek::dari_manifest(p, "2026-01-01", baik.as_str()).unwrap(),
+            baik
+        );
+        // the key of an older shape, without an attempt id, is still this unit's
+        let lama = KunciObjek::baru("transaction_log", p, "2026-01-01", "harian").unwrap();
+        assert!(KunciObjek::dari_manifest(p, "2026-01-01", lama.as_str()).is_ok());
+        // another date, another provider, a path out of the prefix, another file name
+        for salah in [
+            baik.as_str().replace("2026-01-01", "2026-01-02"),
+            baik.as_str().replace("20000000", "20000001"),
+            format!("{}/../x", baik.as_str().trim_end_matches(".parquet")),
+            baik.as_str().replace("harian-", "lain-"),
+            baik.as_str().replace("harian-0192-ab", "harian-zz"),
+            baik.as_str().trim_end_matches(".parquet").to_owned(),
+        ] {
+            assert!(
+                KunciObjek::dari_manifest(p, "2026-01-01", &salah).is_err(),
+                "{salah}"
+            );
+        }
     }
 
     #[test]

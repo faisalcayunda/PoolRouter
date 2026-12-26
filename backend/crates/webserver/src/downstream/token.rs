@@ -20,8 +20,8 @@ use uuid::Uuid;
 use super::gcra::{Gcra, retry_after_secs};
 use super::layers::ApiError;
 use super::server::AppState;
-use crate::api::downstream::{TipeToken, TokenRequest, TokenResponse};
-use crate::api::problem::ProblemKodeDown;
+use crate::api::downstream::{TokenRequest, TokenResponse, TokenType};
+use crate::api::problem::ProblemCode;
 
 /// Throttle of the token endpoint: per source IP and per `client_id`.
 pub trait TokenThrottle: Send + Sync + 'static {
@@ -67,16 +67,13 @@ fn count(alasan: &'static str) {
 
 fn bad_request(alasan: &'static str, error: &'static str) -> ApiError {
     count(alasan);
-    ApiError::new(StatusCode::BAD_REQUEST, ProblemKodeDown::ValidasiGagal).oauth_error(error)
+    ApiError::new(StatusCode::BAD_REQUEST, ProblemCode::ValidasiGagal).oauth_error(error)
 }
 
 fn throttled(wait: Duration) -> ApiError {
     count("dibatasi");
-    ApiError::new(
-        StatusCode::TOO_MANY_REQUESTS,
-        ProblemKodeDown::TokenDibatasi,
-    )
-    .retry_after(retry_after_secs(wait))
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, ProblemCode::TokenDibatasi)
+        .retry_after(retry_after_secs(wait))
 }
 
 /// RFC 6749 section 2.3.1: the id and secret are form-urlencoded before they
@@ -186,7 +183,7 @@ pub async fn issue_token(
         .map_err(|_| ApiError::unavailable())?;
     Ok(Json(TokenResponse {
         access_token,
-        token_type: TipeToken::Bearer,
+        token_type: TokenType::Bearer,
         expires_in: i64::try_from(expires_in).unwrap_or(900),
     }))
 }

@@ -13,6 +13,7 @@ const NIK = '3175000000000001';
 const PAGE: LogPage = {
   baris: [
     {
+      provider_id: '123e4567-e89b-12d3-a456-426614174000',
       kode_transaksi: 'TRX-2026-0042',
       client_id: 'c1',
       queue_id: 'q1',
@@ -20,6 +21,7 @@ const PAGE: LogPage = {
       client_nama: 'Dukcapil Jabar',
       nik: NIK,
       status_akses: 'ok',
+      sumber: 'online',
     },
   ],
   kursor: null,
@@ -84,6 +86,22 @@ describe('S12 pencarian log per NIK', () => {
     expect(client.cariLogNik).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['an empty object', {}],
+    ['null', null],
+  ])(
+    'a success answer that is %s shows the empty state, no pagination, and does not throw',
+    async (_name, body) => {
+      const client = stubClient({ cariLogNik: vi.fn().mockResolvedValue(body) });
+      renderWithI18n(<NikSearchScreen client={client} />);
+
+      await fillNikAndSearch();
+      expect(await screen.findByText('Belum ada hasil untuk pencarian ini')).toBeInTheDocument();
+      expect(screen.queryByRole('table')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Halaman berikutnya' })).not.toBeInTheDocument();
+    },
+  );
+
   it('does not claim a failed search was recorded', async () => {
     const client = stubClient({
       cariLogNik: vi.fn().mockRejectedValue(new ApiError(500, { status: 500 })),
@@ -137,7 +155,7 @@ describe('S12 pencarian log per NIK', () => {
     await user.paste('pendek');
     await user.click(confirm);
     expect(
-      await within(dialog).findByText('Alasan wajib diisi dengan 10–500 karakter.'),
+      await within(dialog).findByText('Alasan wajib diisi dengan 10 sampai 500 karakter.'),
     ).toBeInTheDocument();
     expect(client.cariLogNik).not.toHaveBeenCalled();
   });
@@ -180,6 +198,7 @@ describe('S12 layout from the Penpot frame', () => {
       'Waktu',
       'NIK',
       'Status akses',
+      'Sumber',
       'Kode transaksi',
       'Client',
       'Aksi',
@@ -187,12 +206,9 @@ describe('S12 layout from the Penpot frame', () => {
     const row = within(table.getAllByRole('row')[1]!);
     expect(row.getByRole('button', { name: /TRX-2026-0042/ })).toHaveTextContent('Payload');
     expect(screen.getByRole('button', { name: 'Ekspor hasil' })).toBeEnabled();
-    expect(screen.getByText('1–1 dari 1')).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Data di luar retensi online belum bisa dicari. Pencarian arsip tersedia di F1.',
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText('1 sampai 1 dari 1')).toBeInTheDocument();
+    // Inside the online window there is no retention banner.
+    expect(screen.queryByText('Sebagian data ada di arsip')).not.toBeInTheDocument();
   });
 
   it('uses one date range control beside the NIK field, as frame S12c does', () => {
@@ -288,6 +304,32 @@ describe('payload dialog', () => {
       kode_transaksi: 'TRX-2026-0042',
       alasan: 'Cek aduan W-2026-07',
     });
+  });
+
+  it('keeps the reason field outside the scrolling body and submits it with Enter', async () => {
+    const client = stubClient({ bukaPayload: vi.fn().mockResolvedValue(payload) });
+    renderWithI18n(
+      <PayloadDialog
+        isOpen
+        kodeTransaksi="TRX-2026-0042"
+        initialReason=""
+        client={client}
+        onClose={() => {}}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    const reasonField = within(dialog).getByLabelText('Alasan membuka payload');
+    expect(
+      within(screen.getByTestId('dialog-controls')).getByLabelText('Alasan membuka payload'),
+    ).toBe(reasonField);
+    expect(
+      within(screen.getByTestId('dialog-body')).queryByLabelText('Alasan membuka payload'),
+    ).toBeNull();
+    await user.click(reasonField);
+    await user.paste('Cek aduan W-2026-07');
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Ringkasan transaksi')).toBeInTheDocument();
+    expect(client.bukaPayload).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the NIK out of every persistent store and drops the payload on close', async () => {
@@ -401,7 +443,7 @@ describe('payload dialog', () => {
     const client = stubClient({
       bukaPayload: vi
         .fn()
-        .mockRejectedValue(new ApiError(410, { status: 410, kode: 'payload_dihapus' })),
+        .mockRejectedValue(new ApiError(410, { status: 410, code: 'payload_dihapus' })),
     });
     renderWithI18n(
       <PayloadDialog

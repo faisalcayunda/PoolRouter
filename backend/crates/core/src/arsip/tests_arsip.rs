@@ -16,8 +16,8 @@ use crate::admin::aman::{Nik, NilaiAman};
 use crate::arsip::kunci::PANJANG_DEK;
 use crate::arsip::{
     BARIS_PER_ROW_GROUP, BacaArsip, BarisArsip, GalatArsip, GalatVerifikasi, KunciObjek, Memori,
-    ParameterTulis, PembungkusDek, PembungkusKekAwal, PenyimpanArsip, RentangKodeTransaksi,
-    RingkasanObjek, S3, SaringanNik, TulisArsip, Verifikasi, VersiKunciHmac,
+    ParameterTulis, PembacaArsip, PembungkusDek, PembungkusKekAwal, PenyimpanArsip,
+    RentangKodeTransaksi, RingkasanObjek, S3, SaringanNik, TulisArsip, Verifikasi, VersiKunciHmac,
 };
 use crate::audit::NikHmac;
 
@@ -404,7 +404,7 @@ async fn ac18_satu_byte_berubah_gagal() {
     let mut bytes = memori.bytes_mentah(&kunci).unwrap();
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0xFF;
-    memori.put(&kunci, bytes).await.unwrap();
+    memori.timpa_untuk_uji(&kunci, bytes);
 
     let e = Verifikasi::verifikasi(&memori, &ringkasan)
         .await
@@ -507,12 +507,15 @@ async fn suite_kontrak(penyimpan: &dyn PenyimpanArsip) {
         b"sa".to_vec()
     );
 
-    // Writing the same key twice leaves the last object (idempotent).
-    penyimpan.put(&kunci, b"dua".to_vec()).await.unwrap();
-    assert_eq!(penyimpan.head(&kunci).await.unwrap(), Some(3));
+    // Writing the same key again is refused and leaves the first object: the port never overwrites.
     assert_eq!(
-        penyimpan.get_range(&kunci, 0..3).await.unwrap(),
-        b"dua".to_vec()
+        penyimpan.put(&kunci, b"dua".to_vec()).await.unwrap_err(),
+        GalatArsip::ObjekSudahAda
+    );
+    assert_eq!(penyimpan.head(&kunci).await.unwrap(), Some(4));
+    assert_eq!(
+        penyimpan.get_range(&kunci, 0..4).await.unwrap(),
+        b"satu".to_vec()
     );
 
     // A range past the end is an error, not a short read.
@@ -536,25 +539,54 @@ fn ac19_port_tanpa_hapus() {
     let _ = "PenyimpanArsip hanya punya put, get_range, head";
 }
 
-/// AC-19: a whole archive round-trip through the port, twice to the same key,
-/// leaves one object and the last content.
+/// The restore lane is built on [`PembacaArsip`] alone and its bucket credential may only read, so the read trait must not
+/// carry `put`. A compile-time check that runs in the plain test gate (a `compile_fail` doctest would not): the call below
+/// is ambiguous, and so does not compile, if `dyn PembacaArsip` ever implemented [`PenyimpanArsip`] (a `put` is then
+/// reachable from a reader). The converse holds too: every full store is a reader, so the archive lane can read back what
+/// it wrote.
+#[test]
+fn jalur_restore_tidak_bisa_put_pembaca_bukan_penyimpan() {
+    trait TidakAdaPut<A> {
+        fn periksa() {}
+    }
+    impl<T: ?Sized> TidakAdaPut<()> for T {}
+    impl<T: ?Sized + PenyimpanArsip> TidakAdaPut<u8> for T {}
+    <dyn PembacaArsip as TidakAdaPut<_>>::periksa();
+
+    fn _penyimpan_adalah_pembaca<T: PenyimpanArsip>() {
+        fn _butuh_pembaca<P: PembacaArsip + ?Sized>() {}
+        _butuh_pembaca::<T>();
+    }
+    // a store handed over as a reader keeps working for reads
+    let _pembaca: Arc<dyn PembacaArsip> = Arc::new(Memori::baru());
+}
+
+/// AC-19: a whole archive round-trip through the port to the same key twice: the second write is refused and the
+/// first object is intact. A retry uses another key, and both objects stay.
 #[tokio::test]
-async fn ac19_tulis_dua_kali_idempoten() {
+async fn ac19_tulis_dua_kali_ke_kunci_sama_ditolak() {
     let memori = Memori::baru();
     let kunci = KunciObjek::baru("transaction_log", "p", "2026-11-05", "00-06").unwrap();
+    let kunci_lain = KunciObjek::baru("transaction_log", "p", "2026-11-05", "00-06-b").unwrap();
     let p = pembungkus();
 
     let r1 = tulis_ke_memori(&memori, &kunci, baris_banyak(5), &p).await;
-    let r2 = tulis_ke_memori(&memori, &kunci, baris_banyak(9), &p).await;
-
+    let (isi, _) = TulisArsip::tulis(baris_banyak(9), &ParameterTulis::transaction_log(), &p)
+        .await
+        .unwrap();
+    assert_eq!(
+        memori.put(&kunci, isi.clone()).await.unwrap_err(),
+        GalatArsip::ObjekSudahAda
+    );
     assert_eq!(memori.jumlah_objek(), 1);
-    assert_ne!(r1.sha256, r2.sha256);
-    Verifikasi::verifikasi(&memori, &r2).await.unwrap();
+    Verifikasi::verifikasi(&memori, &r1).await.unwrap();
 
+    memori.put(&kunci_lain, isi).await.unwrap();
+    assert_eq!(memori.jumlah_objek(), 2);
     let baris = BacaArsip::baca_semua(Arc::new(memori), Arc::new(kunci), &pembungkus())
         .await
         .unwrap();
-    assert_eq!(baris.len(), 9, "objek terakhir yang menang");
+    assert_eq!(baris.len(), 5, "objek pertama yang bertahan");
 }
 
 /// AC-19: the S3 implementation is built from a bucket, and its `Debug` names
@@ -620,7 +652,7 @@ async fn ac20_galat_tidak_memuat_nilai() {
     let mut bytes = memori.bytes_mentah(&kunci).unwrap();
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0xFF;
-    memori.put(&kunci, bytes).await.unwrap();
+    memori.timpa_untuk_uji(&kunci, bytes);
     let e = BacaArsip::baca_semua(Arc::new(memori), Arc::new(kunci), &pembungkus())
         .await
         .unwrap_err();
@@ -701,10 +733,7 @@ async fn objek_terpotong_gagal_rapi() {
     tulis_ke_memori(&memori, &kunci, baris_banyak(20), &pembungkus()).await;
 
     let bytes = memori.bytes_mentah(&kunci).unwrap();
-    memori
-        .put(&kunci, bytes[..bytes.len() / 2].to_vec())
-        .await
-        .unwrap();
+    memori.timpa_untuk_uji(&kunci, bytes[..bytes.len() / 2].to_vec());
 
     let e = BacaArsip::baca_semua(Arc::new(memori), Arc::new(kunci), &pembungkus())
         .await
@@ -766,3 +795,80 @@ fn dek_terbungkus_lebih_panjang_dari_dek() {
 }
 
 const _: () = assert!(PANJANG_DEK == 32);
+
+// ---------------------------------------------------------------- N3: the check that opens a cell, and the verdict on a store
+
+/// The KEK that sealed the object opens its first cell; reading it costs far less than the object (one row group's
+/// first page, not every group).
+#[tokio::test]
+async fn periksa_dekripsi_membuka_satu_cell_dengan_kek_yang_benar() {
+    let memori = Memori::baru();
+    let kunci = KunciObjek::baru("transaction_log", "p", "2026-11-05", "00-06").unwrap();
+    tulis_ke_memori(&memori, &kunci, baris_banyak(50), &pembungkus()).await;
+    memori.lupakan_baca();
+    BacaArsip::periksa_dekripsi(
+        Arc::new(memori.clone()),
+        Arc::new(kunci.clone()),
+        &pembungkus(),
+    )
+    .await
+    .expect("KEK yang menulis membuka objeknya");
+    let dibaca: u64 = memori
+        .catatan_baca_kunci(&kunci)
+        .iter()
+        .map(|r| r.end - r.start)
+        .sum();
+    assert!(
+        dibaca > 0,
+        "pemeriksaan membaca sesuatu dari objek (bukan hanya footer)"
+    );
+}
+
+/// A KEK that is not the one that sealed the object fails the check, as `Pembungkus` (a statement about the key, not
+/// about the store).
+#[tokio::test]
+async fn periksa_dekripsi_kek_salah_gagal_sebagai_pembungkus() {
+    let memori = Memori::baru();
+    let kunci = KunciObjek::baru("transaction_log", "p", "2026-11-05", "00-06").unwrap();
+    tulis_ke_memori(&memori, &kunci, baris_banyak(20), &pembungkus()).await;
+    let e = BacaArsip::periksa_dekripsi(Arc::new(memori), Arc::new(kunci), &pembungkus_lain())
+        .await
+        .expect_err("KEK lain tidak boleh membuka");
+    assert!(matches!(e, GalatArsip::Pembungkus(_)), "{e:?}");
+}
+
+/// A store that errors on `head` is `Penyimpanan` (transient), not `ObjekHilang`: only a "not found" answer is a verdict
+/// that the object is gone.
+#[tokio::test]
+async fn head_yang_galat_bukan_objek_hilang() {
+    struct Rusak;
+    impl PembacaArsip for Rusak {
+        fn get_range<'a>(
+            &'a self,
+            _: &'a KunciObjek,
+            _: std::ops::Range<u64>,
+        ) -> futures::future::BoxFuture<'a, Result<Vec<u8>, GalatArsip>> {
+            Box::pin(async { Err(GalatArsip::Penyimpanan("503".to_owned())) })
+        }
+        fn head<'a>(
+            &'a self,
+            _: &'a KunciObjek,
+        ) -> futures::future::BoxFuture<'a, Result<Option<u64>, GalatArsip>> {
+            Box::pin(async { Err(GalatArsip::Penyimpanan("503".to_owned())) })
+        }
+    }
+    let ringkasan = RingkasanObjek {
+        kunci: KunciObjek::baru("transaction_log", "p", "2026-11-05", "00-06").unwrap(),
+        sha256: "0".repeat(64),
+        jumlah_baris: 1,
+        ukuran: 1,
+        rentang_kode_transaksi: None,
+        kunci_hmac_versi: VersiKunciHmac::F1,
+    };
+    let e = Verifikasi::verifikasi(&Rusak, &ringkasan)
+        .await
+        .expect_err("store galat");
+    assert!(matches!(e, GalatVerifikasi::Penyimpanan(_)), "{e:?}");
+    assert!(e.sementara());
+    assert!(!GalatVerifikasi::ObjekHilang.sementara());
+}

@@ -71,8 +71,16 @@ impl<T> From<T> for NilaiAman<T> {
 /// stored in a struct. Parsing is strict because a NIK that is 15 or 17 digits
 /// is not a NIK, and letting it through would make the `nik_hmac` of two
 /// different-looking inputs collide or diverge silently.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Nik(String);
+
+/// The derived `Debug` would print the 16 digits into any `{:?}`, `unwrap()` message or `tracing` field that holds a `Nik`
+/// (`assert_eq!` on a parse result, a `?nik` field). The values stay reachable through [`Nik::utuh`].
+impl fmt::Debug for Nik {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Nik(***)")
+    }
+}
 
 /// A string that is not a 16-digit NIK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

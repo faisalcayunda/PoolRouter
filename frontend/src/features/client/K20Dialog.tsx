@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, type PratinjauK20 } from '../../api/client';
 import { Button } from '../../components/m3/Button';
@@ -6,6 +6,7 @@ import { Dialog } from '../../components/m3/Dialog';
 import { InlineAlert } from '../../components/m3/InlineAlert';
 import { TextField } from '../../components/m3/TextField';
 import { errorMessage } from '../common/page';
+import { RequestError } from '../common/RequestError';
 import { REASON_MAX, REASON_MIN } from '../common/ReasonDialog';
 
 export interface K20DialogProps {
@@ -44,6 +45,8 @@ export function K20Dialog({
   const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
+  // Penjaga kirim-ganda: ref, bukan state; dua Enter atau klik beruntun terjadi sebelum render ulang.
+  const sending = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -71,7 +74,8 @@ export function K20Dialog({
 
   async function confirm() {
     setAttempted(true);
-    if (busy || preview === null || alasanError) return;
+    if (sending.current || preview === null || alasanError) return;
+    sending.current = true;
     setBusy(true);
     setFailure(null);
     try {
@@ -79,6 +83,7 @@ export function K20Dialog({
     } catch (error) {
       setFailure(error);
       setBusy(false);
+      sending.current = false;
     }
   }
 
@@ -92,6 +97,27 @@ export function K20Dialog({
       }}
       title={title}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
+      controls={
+        <form
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            void confirm();
+          }}
+        >
+          <TextField
+            label={t('clients.k20.reason')}
+            description={t('clients.k20.reason_help')}
+            value={alasan}
+            onChange={setAlasan}
+            autoComplete="off"
+            isRequired
+            isInvalid={attempted && alasanError !== null}
+            errorMessage={alasanError}
+          />
+        </form>
+      }
       footer={
         <>
           <Button variant="text" onPress={onClose}>
@@ -104,6 +130,14 @@ export function K20Dialog({
       }
     >
       <div className="flex flex-col gap-3 pt-2">
+        {failure !== null ? (
+          <RequestError>
+            {/* 403 dan galat jaringan punya kalimat sendiri; selebihnya aksi dianggap belum berhasil. */}
+            {failure instanceof ApiError && failure.status !== 403
+              ? t('risk.common.action_failed')
+              : errorMessage(t, i18n, failure).message}
+          </RequestError>
+        ) : null}
         {scope}
         <section aria-label={t('risk.common.preview_heading')} className="flex flex-col gap-2">
           <h3 className="typescale-title-small">{t('risk.common.preview_heading')}</h3>
@@ -144,24 +178,6 @@ export function K20Dialog({
           </p>
         </section>
         {notes}
-        {failure !== null ? (
-          <InlineAlert tone="error">
-            {/* 403 dan galat jaringan punya kalimat sendiri; selebihnya aksi dianggap belum berhasil. */}
-            {failure instanceof ApiError && failure.status !== 403
-              ? t('risk.common.action_failed')
-              : errorMessage(t, i18n, failure).message}
-          </InlineAlert>
-        ) : null}
-        <TextField
-          label={t('clients.k20.reason')}
-          description={t('clients.k20.reason_help')}
-          value={alasan}
-          onChange={setAlasan}
-          autoComplete="off"
-          isRequired
-          isInvalid={attempted && alasanError !== null}
-          errorMessage={alasanError}
-        />
       </div>
     </Dialog>
   );

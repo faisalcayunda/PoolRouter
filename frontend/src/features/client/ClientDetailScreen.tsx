@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, type ApiClient, type Client } from '../../api/client';
+import { api, ApiError, type ApiClient, type Client } from '../../api/client';
 import { Button } from '../../components/m3/Button';
 import { Card } from '../../components/m3/Card';
 import { InlineAlert } from '../../components/m3/InlineAlert';
@@ -17,9 +17,12 @@ import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { Forbidden } from '../provider/Forbidden';
 import { canManageClients, canViewClients } from './access';
 import { formatRefill, parseNumber, validateClientForm, type ClientFormValues } from './clientForm';
+import { Identifier } from '../common/Identifier';
 import { ClientSubnav } from './ClientSubnav';
+import { EndpointAssignmentPanel } from './EndpointAssignmentPanel';
 import { K20Dialog } from './K20Dialog';
 import { LimiterFields } from './LimiterFields';
+import { fieldDari, kodeDari } from '../../api/galat';
 
 function initialValues(c: Client, lng: string): ClientFormValues {
   return {
@@ -49,6 +52,13 @@ function EditForm({
   const [failure, setFailure] = useState<unknown>(null);
 
   const errors = validateClientForm(values);
+  // 422 `validasi_gagal` dengan `errors[{field: 'nama', kode: 'duplikat'}]` (`galat_tulis` di admin/klien.rs).
+  const namaDipakai =
+    failure instanceof ApiError &&
+    failure.status === 422 &&
+    failure.problem?.errors?.some(
+      (f) => fieldDari(f).replace(/^\//, '') === 'nama' && kodeDari(f) === 'duplikat',
+    ) === true;
   const burst = parseNumber(values.burst);
   const refill = parseNumber(values.refill);
   // Mengubah limiter menuntut alasan (server menolak tanpa itu); mengubah nama saja tidak.
@@ -84,13 +94,18 @@ function EditForm({
 
   return (
     <form noValidate onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">
-      {failure !== null ? (
+      {failure !== null && !namaDipakai ? (
         <InlineAlert tone="error">{errorMessage(t, i18n, failure).message}</InlineAlert>
       ) : null}
       <FieldGrid>
         <LimiterFields
           values={values}
-          onChange={setValues}
+          onChange={(next) => {
+            setValues(next);
+            // Pesan "sudah dipakai" menempel pada nama yang ditolak; mengubah nama menghapusnya.
+            if (namaDipakai && next.nama !== values.nama) setFailure(null);
+          }}
+          nameTaken={namaDipakai}
           errors={errors}
           showErrors={attempted}
         />
@@ -126,8 +141,8 @@ export interface ClientDetailScreenProps {
 
 /**
  * S08 detail satu client: ubah nama dan limiter (platform admin), aktifkan, dan nonaktifkan lewat
- * dialog K-20. client_owner membaca saja. Penugasan endpoint belum ada di layar ini karena API
- * tidak mengembalikan penugasan saat ini (lihat catatan tiket).
+ * dialog K-20, dan atur endpoint yang bisa diakses client (`EndpointAssignmentPanel`, hanya
+ * platform admin). client_owner membaca saja.
  */
 export function ClientDetailScreen({ clientId, client = api }: ClientDetailScreenProps): ReactNode {
   const { t, i18n } = useTranslation();
@@ -180,7 +195,7 @@ export function ClientDetailScreen({ clientId, client = api }: ClientDetailScree
       {data ? (
         <Card variant="container" className="flex flex-col gap-6 p-6">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="typescale-title-large text-primary-text">
+            <h2 className="typescale-title-large text-brand-navy">
               {t('clients.detail.settings')}
             </h2>
             <StatusLabel tone={data.aktif ? 'success' : 'neutral'}>
@@ -188,7 +203,7 @@ export function ClientDetailScreen({ clientId, client = api }: ClientDetailScree
             </StatusLabel>
           </div>
           <p className="typescale-body-medium text-on-surface-variant">
-            {t('client.col.id')}: <span className="break-all font-code">{data.client_id}</span>
+            {t('client.col.id')}: <Identifier>{data.client_id}</Identifier>
           </p>
 
           {manage ? (
@@ -217,6 +232,11 @@ export function ClientDetailScreen({ clientId, client = api }: ClientDetailScree
                     </Button>
                   )
                 }
+              />
+              <EndpointAssignmentPanel
+                client={client}
+                clientId={clientId}
+                onSaved={() => snackbar.notify(t('clients.endpoints.saved'))}
               />
             </>
           ) : (

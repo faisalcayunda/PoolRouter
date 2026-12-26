@@ -12,8 +12,8 @@ use chrono::{DateTime, Duration, Utc};
 use poolrouter_cli::{GalatCli, Konteks, PembacaPassword, Perintah, jalankan};
 use poolrouter_core::admin::TokenSesi;
 use poolrouter_core::admin::kelola_pengguna::{
-    self as kelola, GalatKelola, PemberianPeran, SEED_ADMIN_AUDITOR, SEED_AUDITOR,
-    SEED_CLIENT_OWNER, SEED_OPERATOR, SEED_PENYETUJU, SEED_PLATFORM_ADMIN,
+    self as kelola, GalatKelola, Jejak, Pemanggil, PemberianPeran, Rujukan, SEED_ADMIN_AUDITOR,
+    SEED_AUDITOR, SEED_CLIENT_OWNER, SEED_OPERATOR, SEED_PENYETUJU, SEED_PLATFORM_ADMIN,
 };
 use poolrouter_core::admin::seed_dukcapil::{
     SEED_DOWNSTREAM, SEED_ENDPOINT, SEED_PROVIDER, SEED_UPSTREAM,
@@ -28,6 +28,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const NILAI_UJI: &str = "nilai-uji-sintetis-qx-01";
+const ISSUER_UJI: &str = "https://sso.example.test/";
 const ALASAN: &str = "SPTJM-UJI-001 penugasan sintetis ARC-55";
 
 struct PasswordSintetis;
@@ -35,6 +36,10 @@ struct PasswordSintetis;
 impl PembacaPassword for PasswordSintetis {
     fn baca_password_baru(&mut self) -> io::Result<Zeroizing<String>> {
         Ok(Zeroizing::new(NILAI_UJI.to_owned()))
+    }
+
+    fn baca_baris_subjek(&mut self) -> io::Result<String> {
+        Ok("subjek-sintetis-dari-stdin".to_owned())
     }
 }
 
@@ -66,6 +71,7 @@ impl Uji {
             pool: self.admin.clone(),
             env,
             seed_password: seed.map(|s| SecretString::from(s.to_owned())),
+            oidc_issuer: Some(ISSUER_UJI.to_owned()),
             sekarang: self.sekarang,
         }
     }
@@ -100,10 +106,6 @@ impl Uji {
         .await
         .unwrap();
         for p in peran {
-            assert!(
-                !p.butuh_persetujuan(),
-                "fixture hanya untuk peran tanpa A-02"
-            );
             sqlx::query(
                 "INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh) VALUES ($1, $2, $1)",
             )
@@ -206,6 +208,15 @@ fn alasan() -> Alasan {
     Alasan::baru(ALASAN).unwrap()
 }
 
+/// Pelaku CLI `oleh` dengan jejak CLI dan jam sekarang.
+fn pemanggil<'a>(oleh: &'a str, jejak: &'a Jejak) -> Pemanggil<'a> {
+    Pemanggil {
+        oleh: Rujukan::Username(oleh),
+        jejak,
+        sekarang: Utc::now(),
+    }
+}
+
 fn buat(username: &str, oleh: &str) -> Perintah {
     Perintah::PenggunaBuat {
         username: username.to_owned(),
@@ -215,13 +226,12 @@ fn buat(username: &str, oleh: &str) -> Perintah {
     }
 }
 
-fn beri(username: &str, peran: Peran, oleh: &str, penyetuju: Option<&str>) -> Perintah {
+fn beri(username: &str, peran: Peran, oleh: &str) -> Perintah {
     Perintah::PeranBeri {
         username: username.to_owned(),
         peran,
         oleh: oleh.to_owned(),
         alasan: alasan(),
-        disetujui_oleh: penyetuju.map(str::to_owned),
         berlaku_sampai: None,
     }
 }
@@ -296,27 +306,56 @@ async fn buat_pengguna_hanya_oleh_platform_admin_aktif() {
 
 #[tokio::test]
 #[ignore]
-async fn a02_platform_admin_tidak_bisa_memberi_dirinya_auditor() {
+async fn self_grant_of_auditor_without_approver_is_accepted_and_recorded() {
+    // ADR-0012: no approver, and no ban on granting a role to oneself.
     let u = Uji::baru().await;
     let (id, admin) = u.pengguna("pa", &[Peran::PlatformAdmin], true).await;
-    let (_, penyetuju) = u.pengguna("pa-setuju", &[Peran::PlatformAdmin], true).await;
+    u.sesi(id).await;
 
-    let e = u
-        .jalankan(beri(&admin, Peran::Auditor, &admin, Some(&penyetuju)))
+    u.jalankan(beri(&admin, Peran::Auditor, &admin))
         .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            e,
-            GalatCli::Kelola(GalatKelola::PeranDiriSendiri(Peran::Auditor))
-        ),
-        "{e}"
+        .unwrap();
+    assert_eq!(
+        u.peran(&admin).await,
+        vec!["auditor".to_owned(), "platform_admin".to_owned()]
     );
-    assert_eq!(u.peran(&admin).await, vec!["platform_admin".to_owned()]);
     assert_eq!(
         u.jumlah_ubah_peran(id).await,
+        1,
+        "exactly one ubah_peran row"
+    );
+    assert_eq!(
+        u.jumlah_konfigurasi(id).await,
+        1,
+        "one audit_konfigurasi row"
+    );
+    assert_eq!(
+        u.jumlah_sesi(id).await,
         0,
-        "penolakan tidak menulis audit"
+        "the grantee's sessions are revoked"
+    );
+    let (diajukan, disetujui): (Uuid, Option<Uuid>) = sqlx::query_as(
+        "SELECT diajukan_oleh, disetujui_oleh FROM admin_user_peran \
+         WHERE pengguna_id = $1 AND peran = 'auditor'",
+    )
+    .bind(id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(diajukan, id);
+    assert_eq!(disetujui, None, "disetujui_oleh is always NULL");
+    let alasan_audit: Option<String> = sqlx::query_scalar(
+        "SELECT alasan FROM audit_akses WHERE aksi = 'ubah_peran' \
+         AND filter_kueri->>'target_pengguna_id' = $1::text",
+    )
+    .bind(id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(
+        alasan_audit.as_deref(),
+        Some(ALASAN),
+        "the reason is still recorded"
     );
 }
 
@@ -325,24 +364,12 @@ async fn a02_platform_admin_tidak_bisa_memberi_dirinya_auditor() {
 async fn beri_dan_cabut_peran_menulis_satu_ubah_peran_dan_mencabut_sesi() {
     let u = Uji::baru().await;
     let (_, admin) = u.pengguna("pa", &[Peran::PlatformAdmin], true).await;
-    let (_, penyetuju) = u.pengguna("pa-setuju", &[Peran::PlatformAdmin], true).await;
     let (target, nama) = u.pengguna("calon-auditor", &[], true).await;
     u.sesi(target).await;
     u.sesi(target).await;
     assert_eq!(u.jumlah_sesi(target).await, 2);
 
-    // Tanpa penyetuju: ditolak sebelum menyentuh data.
-    let e = u
-        .jalankan(beri(&nama, Peran::Auditor, &admin, None))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(e, GalatCli::Kelola(GalatKelola::PenyetujuWajib(_))),
-        "{e}"
-    );
-    assert_eq!(u.jumlah_sesi(target).await, 2);
-
-    u.jalankan(beri(&nama, Peran::Auditor, &admin, Some(&penyetuju)))
+    u.jalankan(beri(&nama, Peran::Auditor, &admin))
         .await
         .unwrap();
     assert_eq!(u.peran(&nama).await, vec!["auditor".to_owned()]);
@@ -377,11 +404,28 @@ async fn beri_dan_cabut_peran_menulis_satu_ubah_peran_dan_mencabut_sesi() {
     assert_eq!(u.jumlah_ubah_peran(target).await, 2);
     assert_eq!(u.jumlah_sesi(target).await, 0);
 
-    // Peran yang pernah dicabut bisa diberikan lagi (baris yang sama diperbarui).
-    u.jalankan(beri(&nama, Peran::Auditor, &admin, Some(&penyetuju)))
+    // A revoked role can be granted again (the same row is updated). A legacy approver from old data
+    // does not survive: disetujui_oleh goes back to NULL.
+    sqlx::query(
+        "UPDATE admin_user_peran SET disetujui_oleh = diajukan_oleh \
+         WHERE pengguna_id = $1 AND peran = 'auditor'",
+    )
+    .bind(target)
+    .execute(&u.su)
+    .await
+    .unwrap();
+    u.jalankan(beri(&nama, Peran::Auditor, &admin))
         .await
         .unwrap();
     assert_eq!(u.peran(&nama).await, vec!["auditor".to_owned()]);
+    let disetujui: Option<Uuid> = sqlx::query_scalar(
+        "SELECT disetujui_oleh FROM admin_user_peran WHERE pengguna_id = $1 AND peran = 'auditor'",
+    )
+    .bind(target)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(disetujui, None);
 }
 
 #[tokio::test]
@@ -444,15 +488,10 @@ async fn nonaktifkan_mencabut_sesi_dan_aktifkan_kembali() {
 async fn auditor_berlaku_sampai_wajib_di_poc() {
     let u = Uji::baru().await;
     let (_, admin) = u.pengguna("pa", &[Peran::PlatformAdmin], true).await;
-    let (_, penyetuju) = u.pengguna("pa-setuju", &[Peran::PlatformAdmin], true).await;
     let (_, nama) = u.pengguna("auditor-poc", &[], true).await;
 
     let e = u
-        .jalankan_di(
-            Environment::Poc,
-            None,
-            beri(&nama, Peran::Auditor, &admin, Some(&penyetuju)),
-        )
+        .jalankan_di(Environment::Poc, None, beri(&nama, Peran::Auditor, &admin))
         .await
         .unwrap_err();
     assert!(
@@ -460,7 +499,7 @@ async fn auditor_berlaku_sampai_wajib_di_poc() {
         "{e}"
     );
 
-    let mut p = beri(&nama, Peran::Auditor, &admin, Some(&penyetuju));
+    let mut p = beri(&nama, Peran::Auditor, &admin);
     if let Perintah::PeranBeri { berlaku_sampai, .. } = &mut p {
         *berlaku_sampai = Some(u.sekarang + Duration::days(30));
     }
@@ -526,6 +565,15 @@ async fn seed_pengguna_hanya_dev_ci_dan_idempoten() {
     ] {
         assert_eq!(u.peran(username).await, peran, "peran {username}");
     }
+    // ADR-0012: the seed no longer wires an approver; disetujui_oleh stays NULL.
+    let dengan_penyetuju: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM admin_user_peran p JOIN admin_user u USING (pengguna_id) \
+         WHERE u.username LIKE 'seed-%' AND p.disetujui_oleh IS NOT NULL",
+    )
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(dengan_penyetuju, 0, "seeded roles have no approver");
     let client: Option<Uuid> =
         sqlx::query_scalar("SELECT client_id FROM admin_user WHERE username = $1")
             .bind(SEED_CLIENT_OWNER)
@@ -718,6 +766,83 @@ async fn platform_admin_aktif_terakhir_tidak_bisa_dicabut_perannya() {
     assert_eq!(audit_b, 0, "penolakan tidak menulis audit");
 }
 
+/// Penjaga admin terakhir hanya menghitung platform_admin lain yang perannya tidak kedaluwarsa: baris
+/// dengan `berlaku_sampai` (bisa ada dari SQL langsung atau dari data lama) bisa lenyap tanpa ada yang
+/// menjalankan perintah, lalu sistem tanpa admin.
+#[tokio::test]
+#[ignore]
+async fn admin_dengan_peran_yang_bisa_kedaluwarsa_tidak_menyelamatkan_penjaga_admin_terakhir() {
+    let u = Uji::baru().await;
+    let (a, nama_a) = u.pengguna("pa-tetap", &[Peran::PlatformAdmin], true).await;
+    let (b, nama_b) = u.pengguna("pa-fana", &[], true).await;
+    sqlx::query(
+        "INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh, berlaku_sampai) \
+         VALUES ($1, 'platform_admin', $1, now() + interval '30 days')",
+    )
+    .bind(b)
+    .execute(&u.admin)
+    .await
+    .unwrap();
+    let dinonaktifkan = u.sisakan_admin(&[a, b]).await;
+
+    // B (still effective today) revokes A, the only admin whose grant does not expire.
+    let hasil = u.jalankan(cabut_admin(&nama_a, &nama_b)).await;
+    let peran_a = u.peran(&nama_a).await;
+    u.pulihkan(&dinonaktifkan).await;
+
+    let e = hasil.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::AdminTerakhir(_))),
+        "{e}"
+    );
+    assert_eq!(peran_a, vec!["platform_admin".to_owned()], "peran A utuh");
+}
+
+/// `peran beri platform_admin --berlaku-sampai` is refused: the grant must not expire, or the
+/// last-admin guard could not rely on it. Nothing is written.
+#[tokio::test]
+#[ignore]
+async fn peran_platform_admin_dengan_berlaku_sampai_ditolak() {
+    let u = Uji::baru().await;
+    let (_, admin) = u.pengguna("pa", &[Peran::PlatformAdmin], true).await;
+    let (target_id, nama) = u.pengguna("tgt-fana", &[], true).await;
+    let mut p = beri(&nama, Peran::PlatformAdmin, &admin);
+    if let Perintah::PeranBeri { berlaku_sampai, .. } = &mut p {
+        *berlaku_sampai = Some(u.sekarang + Duration::days(30));
+    }
+    let e = u.jalankan(p).await.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::BerlakuSampaiDilarang)),
+        "{e}"
+    );
+    assert!(u.peran(&nama).await.is_empty());
+    assert_eq!(u.jumlah_ubah_peran(target_id).await, 0);
+}
+
+/// `pengguna buat` takes only `[a-z0-9._-]{3,100}`, like the API.
+#[tokio::test]
+#[ignore]
+async fn pengguna_buat_menolak_username_di_luar_alfabet_aman() {
+    let u = Uji::baru().await;
+    let (_, admin) = u.pengguna("pa", &[Peran::PlatformAdmin], true).await;
+    for salah in [
+        "ada spasi",
+        "Besar",
+        "k\u{0430}t",
+        "kon\u{0007}trol",
+        "a@b.test",
+        "ab",
+    ] {
+        let e = u.jalankan(buat(salah, &admin)).await.unwrap_err();
+        assert!(
+            matches!(e, GalatCli::Kelola(GalatKelola::UsernameTidakValid)),
+            "{salah:?}: {e}"
+        );
+    }
+    let sah = format!("ops.admin-1.{}", Uuid::now_v7().simple());
+    u.jalankan(buat(&sah, &admin)).await.unwrap();
+}
+
 /// Dua platform_admin saling menonaktifkan pada waktu yang sama: masing-masing melihat admin lain
 /// masih aktif, jadi tanpa serialisasi keduanya lolos dan sistem terkunci. Beberapa putaran dengan
 /// pasangan baru karena balapan ini tidak bisa dipaksa tanpa kait di dalam transaksi.
@@ -736,7 +861,15 @@ async fn dua_penonaktifan_bersamaan_tidak_mengunci_sistem() {
             let (pool, gerbang) = (u.admin.clone(), gerbang.clone());
             tokio::spawn(async move {
                 gerbang.wait().await;
-                kelola::ubah_aktif(&pool, &target, false, &oleh, &alasan(), Utc::now()).await
+                let jejak = Jejak::cli();
+                kelola::ubah_aktif(
+                    &pool,
+                    &pemanggil(&oleh, &jejak),
+                    Rujukan::Username(&target),
+                    false,
+                    &alasan(),
+                )
+                .await
             })
         };
         let t1 = nonaktifkan(nama_b.clone(), nama_a.clone());
@@ -789,13 +922,13 @@ async fn dua_pencabutan_peran_bersamaan_tidak_mengunci_sistem() {
             let (pool, gerbang) = (u.admin.clone(), gerbang.clone());
             tokio::spawn(async move {
                 gerbang.wait().await;
+                let jejak = Jejak::cli();
                 kelola::cabut_peran(
                     &pool,
-                    &nama,
+                    &pemanggil(&nama, &jejak),
+                    Rujukan::Username(&nama),
                     Peran::PlatformAdmin,
-                    &nama,
                     &alasan(),
-                    Utc::now(),
                 )
                 .await
             })
@@ -898,7 +1031,15 @@ async fn dua_aktifkan_bersamaan_menulis_satu_audit() {
         let (nama, admin) = (nama.clone(), admin.clone());
         tokio::spawn(async move {
             gerbang.wait().await;
-            kelola::ubah_aktif(&pool, &nama, true, &admin, &alasan(), Utc::now()).await
+            let jejak = Jejak::cli();
+            kelola::ubah_aktif(
+                &pool,
+                &pemanggil(&admin, &jejak),
+                Rujukan::Username(&nama),
+                true,
+                &alasan(),
+            )
+            .await
         })
     };
     let (t1, t2) = (aktifkan(), aktifkan());
@@ -935,14 +1076,20 @@ async fn dua_beri_peran_bersamaan_menulis_satu_audit() {
         let (nama, admin) = (nama.clone(), admin.clone());
         tokio::spawn(async move {
             gerbang.wait().await;
+            let jejak = Jejak::cli();
             let p = PemberianPeran {
-                target: &nama,
+                target: Rujukan::Username(&nama),
                 peran: Peran::PlatformAdmin,
-                oleh: &admin,
-                disetujui_oleh: None,
                 berlaku_sampai: None,
             };
-            kelola::beri_peran(&pool, &p, &alasan(), Environment::Ci, Utc::now()).await
+            kelola::beri_peran(
+                &pool,
+                &pemanggil(&admin, &jejak),
+                &p,
+                &alasan(),
+                Environment::Ci,
+            )
+            .await
         })
     };
     let (t1, t2) = (beri_admin(), beri_admin());
@@ -1054,6 +1201,27 @@ async fn seed_pengguna_lalu_seed_dukcapil_hanya_dev_ci_dan_idempoten() {
     .unwrap();
     assert_eq!(utuh, 1, "rantai seed dukcapil utuh");
 
+    // Item 4: pool seed punya jendela laju dan porsi sync, jadi dispatcher tidak melewatinya dan
+    // `rate_limit_per_jam`/`porsi_sync_maks` terbaca sama dengan upsert admin.
+    let (t_mikro, rate_admin, porsi, mentah): (Option<String>, Option<String>, f64, String) =
+        sqlx::query_as(
+            "SELECT parameter_dispatch #>> '{rate,tph,t_mikro}', \
+                    parameter_dispatch #>> '{konfigurasi_admin,rate_limit_per_jam}', \
+                    porsi_sync_maks::float8, parameter_dispatch::text \
+               FROM upstream_pool WHERE nama = $1",
+        )
+        .bind(SEED_UPSTREAM)
+        .fetch_one(&u.su)
+        .await
+        .unwrap();
+    assert_eq!(
+        t_mikro.as_deref(),
+        Some("1000000"),
+        "pool seed harus punya jendela rate: {mentah}"
+    );
+    assert_eq!(rate_admin.as_deref(), Some("3600"));
+    assert!((porsi - 0.2).abs() < 1e-9, "porsi_sync_maks {porsi}");
+
     // Jalan kedua: tidak ada baris tambahan, termasuk audit.
     let teks = u
         .jalankan_di(Environment::Dev, None, Perintah::SeedDukcapil)
@@ -1066,4 +1234,448 @@ async fn seed_pengguna_lalu_seed_dukcapil_hanya_dev_ci_dan_idempoten() {
         "{teks}"
     );
     assert_eq!(hitung_rantai_dukcapil(&u).await, pertama);
+}
+
+/// ADR-0011: `mfa reset` clears the target's MFA row, recovery codes and sessions in one transaction
+/// and audits `reset_mfa` with the reason. It issues nothing, and refuses a non-admin actor, a
+/// self-reset, an unknown target and a target without MFA, leaving no audit row.
+#[tokio::test]
+#[ignore]
+async fn mfa_reset_menghapus_mfa_kode_dan_sesi_target_tanpa_menerbitkan_kode() {
+    let u = Uji::baru().await;
+    let (admin_id, admin) = u.pengguna("mfa-admin", &[Peran::PlatformAdmin], true).await;
+    let (target_id, target) = u
+        .pengguna("mfa-target", &[Peran::PlatformAdmin], true)
+        .await;
+    let alasan = Alasan::baru(ALASAN).unwrap();
+    let perintah = |username: &str, oleh: &str| Perintah::MfaReset {
+        username: username.to_owned(),
+        oleh: oleh.to_owned(),
+        alasan: alasan.clone(),
+    };
+
+    // The target has active TOTP, two recovery codes (one used) and two sessions; the actor has one.
+    sqlx::query(
+        "INSERT INTO pengguna_mfa (pengguna_id, secret_ciphertext, secret_dek_terbungkus, secret_nonce, kek_id, status, dikonfirmasi_at) \
+         VALUES ($1, '\\xaa', '\\xbb', '\\xcc', 'kek-1', 'aktif', now())",
+    )
+    .bind(target_id)
+    .execute(&u.su)
+    .await
+    .unwrap();
+    for dipakai in [false, true] {
+        sqlx::query(
+            "INSERT INTO kode_pemulihan_mfa (kode_id, pengguna_id, kode_hash, dipakai_at) \
+             VALUES ($1, $2, '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA', CASE WHEN $3 THEN now() END)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(target_id)
+        .bind(dipakai)
+        .execute(&u.su)
+        .await
+        .unwrap();
+    }
+    for (pengguna, awalan) in [(target_id, "11"), (target_id, "12"), (admin_id, "13")] {
+        sqlx::query(
+            "INSERT INTO admin_session (sesi_id, token_sha256, pengguna_id, kedaluwarsa_at) \
+             VALUES ($1, decode(repeat($2, 32), 'hex'), $3, now() + interval '8 hours')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(awalan)
+        .bind(pengguna)
+        .execute(&u.su)
+        .await
+        .unwrap();
+    }
+
+    let teks = u.jalankan(perintah(&target, &admin)).await.unwrap();
+    assert!(teks.contains(&target), "{teks}");
+    assert!(
+        !teks.to_lowercase().contains("kode pendaftaran"),
+        "tidak ada kode yang diterbitkan: {teks}"
+    );
+
+    let hitung = |sql: &'static str, id: Uuid| {
+        let su = u.su.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(id)
+                .fetch_one(&su)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        hitung(
+            "SELECT count(*) FROM pengguna_mfa WHERE pengguna_id = $1",
+            target_id
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        hitung(
+            "SELECT count(*) FROM kode_pemulihan_mfa WHERE pengguna_id = $1",
+            target_id
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        hitung(
+            "SELECT count(*) FROM admin_session WHERE pengguna_id = $1",
+            target_id
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        hitung(
+            "SELECT count(*) FROM admin_session WHERE pengguna_id = $1",
+            admin_id
+        )
+        .await,
+        1,
+        "sesi pelaku utuh"
+    );
+
+    // One audit row: the actor, the target, the reason, the CLI source; no secret material.
+    let (n, pelaku, peran, alasan_audit, sumber, filter): (
+        i64,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT count(*) OVER (), pengguna_id, peran, alasan, sesi_id, filter_kueri::text \
+               FROM audit_akses WHERE aksi = 'reset_mfa' AND target_pengguna_id = $1",
+    )
+    .bind(target_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        (
+            pelaku,
+            peran.as_str(),
+            alasan_audit.as_str(),
+            sumber.as_str()
+        ),
+        (admin_id, "platform_admin", ALASAN, "cli")
+    );
+    assert!(
+        filter.contains(&target) && !filter.contains("argon2"),
+        "{filter}"
+    );
+
+    // Nothing left to reset: refused, and no second row.
+    let e = u.jalankan(perintah(&target, &admin)).await.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::MfaTidakAda(_))),
+        "{e}"
+    );
+    // A pending enrolment is cleared too.
+    sqlx::query(
+        "INSERT INTO pengguna_mfa (pengguna_id, secret_ciphertext, secret_dek_terbungkus, secret_nonce, kek_id, status) \
+         VALUES ($1, '\\xaa', '\\xbb', '\\xcc', 'kek-1', 'menunggu_konfirmasi')",
+    )
+    .bind(target_id)
+    .execute(&u.su)
+    .await
+    .unwrap();
+    u.jalankan(perintah(&target, &admin)).await.unwrap();
+    assert_eq!(
+        hitung(
+            "SELECT count(*) FROM pengguna_mfa WHERE pengguna_id = $1",
+            target_id
+        )
+        .await,
+        0
+    );
+
+    // Refusals: a non-admin actor, a self-reset, an unknown target.
+    let (_, bukan_admin) = u.pengguna("mfa-biasa", &[], true).await;
+    let e = u
+        .jalankan(perintah(&target, &bukan_admin))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::PelakuBukanAdmin(_))),
+        "{e}"
+    );
+    let e = u.jalankan(perintah(&admin, &admin)).await.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::PelakuSamaDenganTarget)),
+        "{e}"
+    );
+    let e = u
+        .jalankan(perintah("tidak-ada-sama-sekali", &admin))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::TargetTidakAda(_))),
+        "{e}"
+    );
+    let total = hitung(
+        "SELECT count(*) FROM audit_akses WHERE aksi = 'reset_mfa' AND pengguna_id = $1",
+        admin_id,
+    )
+    .await;
+    assert_eq!(total, 2, "hanya dua reset sukses yang diaudit");
+}
+
+/// ADR-0011: `pengguna tautkan-sso` links one account to one identity and `lepas-sso` removes it,
+/// each in one transaction with its audit row. The subject is in the link table only: never in the
+/// audit row, the printed text or an error. Refused: a non-admin actor, an identity that belongs to
+/// another account, an account that is already linked, a bad subject, a missing issuer, nothing to
+/// unlink. No refusal leaves an audit row.
+#[tokio::test]
+#[ignore]
+async fn tautkan_dan_lepas_sso_menulis_audit_tanpa_subjek() {
+    let u = Uji::baru().await;
+    let (admin_id, admin) = u.pengguna("sso-admin", &[Peran::PlatformAdmin], true).await;
+    let (target_id, target) = u.pengguna("sso-target", &[Peran::Operator], true).await;
+    let (lain_id, lain) = u.pengguna("sso-lain", &[Peran::Operator], true).await;
+    let subjek = format!("sub-{}", Uuid::now_v7().simple());
+    let tautkan = |username: &str, subjek: &str, oleh: &str| Perintah::PenggunaTautkanSso {
+        username: username.to_owned(),
+        subjek: subjek.to_owned(),
+        oleh: oleh.to_owned(),
+        alasan: alasan(),
+    };
+    let lepas = |username: &str, oleh: &str| Perintah::PenggunaLepasSso {
+        username: username.to_owned(),
+        oleh: oleh.to_owned(),
+        alasan: alasan(),
+    };
+    let jumlah_audit = |aksi: &'static str, target: Uuid| {
+        let su = u.su.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM audit_akses WHERE aksi = $1 AND target_pengguna_id = $2",
+            )
+            .bind(aksi)
+            .bind(target)
+            .fetch_one(&su)
+            .await
+            .unwrap()
+        }
+    };
+
+    let teks = u.jalankan(tautkan(&target, &subjek, &admin)).await.unwrap();
+    assert!(teks.contains(&target) && !teks.contains(&subjek), "{teks}");
+    let (issuer, tersimpan, oleh): (String, String, Uuid) = sqlx::query_as(
+        "SELECT issuer, subjek, ditautkan_oleh FROM admin_user_sso WHERE pengguna_id = $1",
+    )
+    .bind(target_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(
+        (issuer.as_str(), tersimpan.as_str(), oleh),
+        (ISSUER_UJI, subjek.as_str(), admin_id)
+    );
+    // One audit row: the actor and target, the reason, the CLI source, and the subject nowhere.
+    let (n, pelaku, peran, alasan_audit, sumber, filter): (
+        i64,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT count(*) OVER (), pengguna_id, peran, alasan, sesi_id, filter_kueri::text \
+             FROM audit_akses WHERE aksi = 'tautkan_sso' AND target_pengguna_id = $1",
+    )
+    .bind(target_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        (
+            pelaku,
+            peran.as_str(),
+            alasan_audit.as_str(),
+            sumber.as_str()
+        ),
+        (admin_id, "platform_admin", ALASAN, "cli")
+    );
+    assert!(
+        !filter.contains(&subjek) && filter.contains(&target),
+        "{filter}"
+    );
+
+    // The identity belongs to the target now: another account may not take it.
+    let e = u
+        .jalankan(tautkan(&lain, &subjek, &admin))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::SsoIdentitasDipakai)),
+        "{e}"
+    );
+    assert!(!e.to_string().contains(&subjek));
+    // The target already has a link: one per account.
+    let e = u
+        .jalankan(tautkan(&target, "subjek-lain-tanpa-bentrok", &admin))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::SsoAkunSudahTertaut(_))),
+        "{e}"
+    );
+    // A non-admin actor, bad subjects and a missing issuer.
+    let (_, bukan_admin) = u.pengguna("sso-biasa", &[], true).await;
+    let e = u
+        .jalankan(tautkan(&lain, "subjek-x-1", &bukan_admin))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::PelakuBukanAdmin(_))),
+        "{e}"
+    );
+    for salah in ["   ", "a\nb", &"x".repeat(256)] {
+        let e = u.jalankan(tautkan(&lain, salah, &admin)).await.unwrap_err();
+        assert!(
+            matches!(e, GalatCli::Kelola(GalatKelola::SsoSubjekTidakValid)),
+            "{e}"
+        );
+    }
+    let mut tanpa_issuer = u.konteks(Environment::Ci, None);
+    tanpa_issuer.oidc_issuer = None;
+    let mut keluaran = Vec::new();
+    let e = jalankan(
+        tautkan(&lain, "subjek-y-1", &admin),
+        &tanpa_issuer,
+        &mut PasswordSintetis,
+        &mut keluaran,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, GalatCli::IssuerHilang), "{e}");
+    assert_eq!(
+        jumlah_audit("tautkan_sso", lain_id).await,
+        0,
+        "penolakan tidak diaudit"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_user_sso WHERE pengguna_id = $1")
+            .bind(lain_id)
+            .fetch_one(&u.su)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Unlink: the row goes, one audit row, and every session of the target ends (a compromised IdP
+    // identity must not keep a session it already opened).
+    u.sesi(target_id).await;
+    u.jalankan(lepas(&target, &admin)).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM admin_user_sso WHERE pengguna_id = $1")
+            .bind(target_id)
+            .fetch_one(&u.su)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(jumlah_audit("lepas_sso", target_id).await, 1);
+    assert_eq!(
+        u.jumlah_sesi(target_id).await,
+        0,
+        "melepas tautan SSO mencabut semua sesi target"
+    );
+    let e = u.jalankan(lepas(&target, &admin)).await.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::SsoTidakAda(_))),
+        "{e}"
+    );
+    assert_eq!(jumlah_audit("lepas_sso", target_id).await, 1);
+    // The identity is free again, for another account.
+    u.jalankan(tautkan(&lain, &subjek, &admin)).await.unwrap();
+}
+
+/// `pengguna reset-password` (the emergency path): the typed password replaces the hash, the account
+/// owes a change at the next login, every session of the target goes, one `audit_konfigurasi` row
+/// carries no password and no hash. The CLI may reset its own actor (no self-service guard on this
+/// path); `pengguna buat` leaves the flag false (the admin typed that password and knows it).
+#[tokio::test]
+#[ignore]
+async fn reset_password_menandai_wajib_ganti_mencabut_sesi_dan_tidak_membocorkan_kata_sandi() {
+    let u = Uji::baru().await;
+    let (admin_id, admin) = u.pengguna("pa-rp", &[Peran::PlatformAdmin], true).await;
+    let nama = format!("rp-{}", Uuid::now_v7().simple());
+    u.jalankan(buat(&nama, &admin)).await.unwrap();
+    let target = u.id(&nama).await;
+    let wajib = |id: Uuid| {
+        let su = u.su.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT ganti_password_wajib FROM admin_user WHERE pengguna_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&su)
+            .await
+            .unwrap()
+        }
+    };
+    assert!(
+        !wajib(target).await,
+        "pengguna buat: kata sandi bukan sementara"
+    );
+    u.sesi(target).await;
+    u.sesi(target).await;
+    let hash_lama: String =
+        sqlx::query_scalar("SELECT password_hash FROM admin_user WHERE pengguna_id = $1")
+            .bind(target)
+            .fetch_one(&u.su)
+            .await
+            .unwrap();
+
+    let reset = |username: &str, oleh: &str| Perintah::PenggunaResetPassword {
+        username: username.to_owned(),
+        oleh: oleh.to_owned(),
+        alasan: alasan(),
+    };
+    u.jalankan(reset(&nama, &admin)).await.unwrap();
+    assert!(wajib(target).await);
+    assert_eq!(u.jumlah_sesi(target).await, 0);
+    let hash_baru: String =
+        sqlx::query_scalar("SELECT password_hash FROM admin_user WHERE pengguna_id = $1")
+            .bind(target)
+            .fetch_one(&u.su)
+            .await
+            .unwrap();
+    assert_ne!(hash_lama, hash_baru);
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT aksi, coalesce(nilai_baru::text, '') FROM audit_konfigurasi \
+         WHERE entitas_jenis = 'admin_user' AND entitas_id = $1 ORDER BY terjadi_at, audit_konfigurasi_id",
+    )
+    .bind(target)
+    .fetch_all(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "buat, lalu reset");
+    assert_eq!(rows[1].0, "ubah");
+    assert!(rows[1].1.contains("direset") && !rows[1].1.contains(NILAI_UJI));
+    assert!(!rows[1].1.contains("argon2"));
+
+    // Only an active platform admin may reset; the target must exist.
+    let (_, biasa) = u.pengguna("biasa-rp", &[Peran::Operator], true).await;
+    let e = u.jalankan(reset(&nama, &biasa)).await.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::PelakuBukanAdmin(_))),
+        "{e}"
+    );
+    let e = u.jalankan(reset("tidak-ada-rp", &admin)).await.unwrap_err();
+    assert!(
+        matches!(e, GalatCli::Kelola(GalatKelola::TargetTidakAda(_))),
+        "{e}"
+    );
+    // The emergency path may reset its own actor (the HTTP path refuses that).
+    u.jalankan(reset(&admin, &admin)).await.unwrap();
+    assert!(wajib(admin_id).await);
 }

@@ -27,16 +27,17 @@ import { useQuery } from '../common/useQuery';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
 import { MaskedNik } from '../common/MaskedNik';
 import { ScrollArea } from '../common/ScrollArea';
-import { accessTone } from '../log/accessTone';
+import { accessLabel, accessTone } from '../log/accessTone';
 import { PayloadDialog } from '../log/PayloadDialog';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
-import { enumLabel } from '../../i18n/enums';
+import { useMfaSegar } from '../auth/useMfaSegar';
+import { arsipHref, tanggalDari } from './arsipForm';
 
 const NIK_LENGTH = 16;
 
 /** Table cell classes shared with the other v2 tables (S08 client list). */
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 export interface NikSearchScreenProps {
   client?: ApiClient;
@@ -47,8 +48,9 @@ export interface NikSearchScreenProps {
  * reason dialog comes before the request, and every page turn repeats the reason so the audit row
  * matches the page the auditor actually saw (ADR-0003 rev 3 3.6a–c).
  */
-export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNode {
+export function NikSearchScreen({ client: clientProp = api }: NikSearchScreenProps): ReactNode {
   const { t, i18n } = useTranslation();
+  const { client, dialogMfa } = useMfaSegar(clientProp);
   const format = useFormatter();
   const titleRef = useFocusOnMount<HTMLHeadingElement>();
   useDocumentTitle(t('title.page.nik_search'));
@@ -139,8 +141,8 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
 
   /**
    * Hand the finished CSV to the browser. Kept inline because the export is the only download in
-   * F0; the object URL is revoked on the next task so the browser has already started the
-   * download before the blob is released, and nothing is leaked.
+   * F0; the object URL is revoked one second later: `click()` only queues the download, and some
+   * browsers read the blob after the next task, so revoking at tick 0 could cancel it.
    */
   function saveDownload(berkas: EksporBerkas) {
     const url = URL.createObjectURL(berkas.blob);
@@ -150,7 +152,7 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   async function runExport(alasan: string) {
@@ -165,20 +167,25 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
       saveDownload(berkas);
     } catch (error) {
       setExportNotice(
-        error instanceof ApiError && error.kode === 'ekspor_terlalu_besar' ? 'too_large' : 'error',
+        error instanceof ApiError && error.code === 'export_too_large' ? 'too_large' : 'error',
       );
     } finally {
       setExporting(false);
     }
   }
 
-  const rows = query.status === 'success' ? query.data.baris : [];
+  // A success answer without `baris` or `kursor` reads as an empty last page, never as a crash.
+  const rows = query.status === 'success' ? (query.data?.baris ?? []) : [];
+  const providerIds = new Set(rows.map((r) => r.provider_id));
+  const providerTunggal = providerIds.size === 1 ? [...providerIds][0] : undefined;
+  const kursor = query.status === 'success' ? (query.data?.kursor ?? null) : null;
 
   const searched = query.status === 'success';
-  const lastPage = searched && !query.data.kursor;
+  const lastPage = searched && !kursor;
 
   return (
     <section className="flex flex-col gap-6">
+      {dialogMfa}
       <PageHeader
         title={t('nik.page.title')}
         subtitle={t('nik.page.subtitle')}
@@ -293,7 +300,7 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
                 <table className="w-full border-collapse text-left">
                   <caption className="sr-only">{t('nik.page.title')}</caption>
                   <thead>
-                    <tr className="typescale-title-small text-on-surface-variant">
+                    <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                       <th scope="col" className={TH}>
                         {t('log.col.time')}
                       </th>
@@ -302,6 +309,9 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
                       </th>
                       <th scope="col" className={TH}>
                         {t('log.col.access')}
+                      </th>
+                      <th scope="col" className={TH}>
+                        {t('nik.col.source')}
                       </th>
                       <th scope="col" className={`hide-md ${TH}`}>
                         {t('log.col.code')}
@@ -328,13 +338,21 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
                         </td>
                         <td data-label={t('log.col.access')} className={TD}>
                           <StatusLabel tone={accessTone(row.status_akses)}>
-                            {enumLabel(i18n, 'status_akses', row.status_akses)}
+                            {accessLabel(i18n, row.status_akses)}
+                          </StatusLabel>
+                        </td>
+                        <td data-label={t('nik.col.source')} className={TD}>
+                          <StatusLabel
+                            tone={row.sumber === 'arsip' ? 'info' : 'neutral'}
+                            icon={null}
+                          >
+                            {t(row.sumber === 'arsip' ? 'nik.source.arsip' : 'nik.source.online')}
                           </StatusLabel>
                         </td>
                         <td data-label={t('log.col.code')} className={`hide-md ${TD}`}>
                           <Link
                             href={`/log/${encodeURIComponent(row.kode_transaksi)}`}
-                            className="m3-focus rounded-small text-primary-text underline-offset-2 hover:underline"
+                            className="m3-focus rounded-small text-accent underline-offset-2 m3-link-target hover:underline"
                             aria-label={t('log.row.aria', { kode: row.kode_transaksi })}
                           >
                             {row.kode_transaksi}
@@ -371,10 +389,10 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
           </p>
           <Pagination
             page={page}
-            pageCount={query.data.kursor ? page + 1 : page}
+            pageCount={kursor ? page + 1 : page}
             onPageChange={(next) => {
               if (next < page) setCursors((trail) => trail.slice(0, -1));
-              else if (query.data.kursor) setCursors((trail) => [...trail, query.data.kursor!]);
+              else if (kursor) setCursors((trail) => [...trail, kursor]);
             }}
             prevLabel={t('common.pagination.prev_page')}
             nextLabel={t('common.pagination.next_page')}
@@ -393,7 +411,29 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
         </div>
       ) : null}
 
-      {searched ? <InlineAlert tone="info">{t('nik.page.retention')}</InlineAlert> : null}
+      {searched && query.data?.di_luar_retensi_online ? (
+        <InlineAlert
+          tone="warning"
+          live="polite"
+          heading={t('nik.retention.title')}
+          action={
+            <Link
+              // Only the dates of the submitted search travel in the link; the NIK never does.
+              href={arsipHref({
+                dari: tanggalDari(submitted!.body.dari),
+                sampai: tanggalDari(submitted!.body.sampai),
+                // The rows say which provider they went to; one provider across the page means the form can be prefilled.
+                ...(providerTunggal ? { provider: providerTunggal } : {}),
+              })}
+              className="m3-focus rounded-small text-accent underline-offset-2 m3-link-target hover:underline"
+            >
+              {t('nik.retention.action')}
+            </Link>
+          }
+        >
+          {t('nik.retention.body')}
+        </InlineAlert>
+      ) : null}
 
       <ReasonDialog
         isOpen={reasonOpen}
@@ -421,7 +461,8 @@ export function NikSearchScreen({ client = api }: NikSearchScreenProps): ReactNo
         isOpen={payloadFor !== null}
         kodeTransaksi={payloadFor?.kode_transaksi ?? ''}
         initialReason={reason}
-        client={client}
+        // Klien asli: PayloadDialog membungkusnya sendiri; klien yang sudah terbungkus bukan untuk dibungkus lagi.
+        client={clientProp}
         reasonCopy={{
           body: t('nik.payload.body'),
           fieldLabel: t('nik.reason.field'),

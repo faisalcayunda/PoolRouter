@@ -90,7 +90,16 @@ ROLLBACK TO s;
 SELECT t.gagal($$SELECT t.buat_request('{"status":"done","attempt_count":1,"completed_at":"2026-11-03T00:00:00Z","webhook_status":"menunggu"}')$$,
   '23514', 'done needs output_payload (or a purge stamp)');
 ROLLBACK TO s;
-SELECT t.gagal($$SELECT t.buat_request('{"status":"queued","output_payload":{"a":1}}')$$, '23514', 'output_payload only for done');
+SELECT t.gagal($$SELECT t.buat_request('{"status":"queued","output_payload":{"a":1}}')$$, '23514', 'output_payload only for done/failed');
+ROLLBACK TO s;
+INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, filter_kueri, jumlah_record, hasil, sumber_ip, sesi_id)
+  VALUES (gen_random_uuid(), 'a1000000-0000-7000-8000-000000000001', 'operator', 'ekspor_log', 'tersamar', '{"dari":"2026-12-08T00:00:00Z"}', 5, 'diizinkan', '127.0.0.1', 's1');
+ROLLBACK TO s;
+CREATE TEMP TABLE _f AS SELECT t.buat_request('{"mode":"sync","status":"in_flight","attempt_count":1,"ttl_expires_at":null,"dispatch_key":null}') AS id;
+UPDATE request SET status = 'failed', failure_reason = 'provider_error_permanen', completed_at = now(),
+  final_kode_transaksi = gen_random_uuid(), output_payload = '{"http_status":400,"body":{"err":"bad"}}'::jsonb
+  WHERE request_id = (SELECT id FROM _f);
+DROP TABLE _f;
 ROLLBACK TO s;
 SELECT t.gagal($$SELECT t.buat_request('{"status":"rejected","reject_reason":"kuota_habis","reject_http_status":429,"completed_at":"2026-11-03T00:00:00Z",
   "idempotency_key":"k1","idempotency_fingerprint":"0000000000000000000000000000000000000000000000000000000000000000"}')$$, '23514', 'rejected keeps no idempotency key');
@@ -265,14 +274,14 @@ SELECT t.gagal($$INSERT INTO client_kredensial (credential_id, client_id, jenis,
   VALUES (gen_random_uuid(), '10000000-0000-7000-8000-000000000001', 'api_key', '\x09', '00000000-0000-7000-8000-000000000001')$$,
   '23514', 'at most 2 active credentials per client');
 ROLLBACK TO s;
--- A-02 separation of duties
-SELECT t.gagal($$INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh, disetujui_oleh)
-  VALUES ('00000000-0000-7000-8000-000000000001', 'auditor', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000002')$$,
-  '23514', 'platform admin cannot grant auditor to themselves (A-02)');
+-- A-02 relaxed (ADR-0012, migration 20261119000001): no approver, self-grant allowed
+SELECT t.jalan($$INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh, disetujui_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000001', 'auditor', '00000000-0000-7000-8000-000000000001', NULL)$$,
+  'platform admin can grant auditor to themselves without an approver (ADR-0012)');
 ROLLBACK TO s;
-SELECT t.gagal($$INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh, disetujui_oleh)
-  VALUES ('00000000-0000-7000-8000-000000000002', 'operator', '00000000-0000-7000-8000-000000000001', '00000000-0000-7000-8000-000000000001')$$,
-  '23514', 'approver differs from proposer');
+SELECT t.jalan($$INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh, disetujui_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000002', 'operator', '00000000-0000-7000-8000-000000000001', NULL)$$,
+  'operator can be granted without an approver (ADR-0012)');
 ROLLBACK TO s;
 SELECT t.gagal($$INSERT INTO admin_user_peran (pengguna_id, peran, diajukan_oleh, disetujui_oleh)
   VALUES ('00000000-0000-7000-8000-000000000002', 'client_owner', '00000000-0000-7000-8000-000000000001', NULL)$$,

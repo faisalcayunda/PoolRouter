@@ -111,6 +111,12 @@ pub fn kunci_retry(pool: &str) -> String {
     format!("pr:retry:{{{pool}}}")
 }
 
+/// `pr:sehat:{<pool>}`, the health state of one account (ADR-0014 D3). Same hash tag as the quota keys of the pool, so the
+/// token script can read it. The rebuild leaves it alone: a lost key means a closed account.
+pub fn kunci_sehat(pool: &str) -> String {
+    format!("pr:sehat:{{{pool}}}")
+}
+
 /// `pr:rl:{<pool>}:<jenis>` or `pr:rl:{<pool>}:<jenis>:sync`.
 pub fn kunci_rl(pool: &str, jenis: &str, porsi_sync: bool) -> String {
     if porsi_sync {
@@ -598,6 +604,7 @@ mod tests {
         assert_eq!(kunci_antre("p1"), "pr:antre:{p1}");
         assert_eq!(kunci_slot("p1"), "pr:slot:{p1}");
         assert_eq!(kunci_retry("p1"), "pr:retry:{p1}");
+        assert_eq!(kunci_sehat("p1"), "pr:sehat:{p1}");
         assert_eq!(kunci_rl("p1", "tps", false), "pr:rl:{p1}:tps");
         assert_eq!(kunci_rl("p1", "tph", true), "pr:rl:{p1}:tph:sync");
         assert_eq!(member_slot("req-1", 2), "req-1:2");

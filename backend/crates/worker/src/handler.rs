@@ -35,21 +35,27 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use poolrouter_adapter_provider::client::Allowlist;
 use poolrouter_core::kuota::metrik;
+use poolrouter_core::kuota::pemulihan::member_slot;
 use poolrouter_core::kuota::store::{
     AsalLepas, HasilKlaim, HasilTambah, KonteksKuota, KuotaStore, ModeJendela,
 };
 use poolrouter_core::kuota::sumber_pg::periode_dari_baris;
 use poolrouter_core::queue::QueueError;
 use poolrouter_core::retry::{KebijakanBackoff, SumberAcakBackoff};
-use poolrouter_core::secret::{Amplop, Brankas};
+use poolrouter_core::rute::metrik::akun_transisi;
+use poolrouter_core::rute::sehat::{CacheKonfigurasiSehat, jitter_permil, kelas_sehat};
+use poolrouter_core::secret::Brankas;
+use poolrouter_core::secret_akun::buka_secret_akun;
+use poolrouter_core::upstream_metrik::{StatusAkses, upstream_attempt};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::keputusan::{self, StatusFinal};
+use crate::keputusan::{self, Akhir, StatusFinal};
 use crate::render;
 use crate::upstream::{PemanggilProvider, PermintaanKabel};
 
@@ -88,6 +94,9 @@ pub enum Hasil {
     Retry(DateTime<Utc>),
     /// Reconciler sudah menutup percobaan ini; hasil terlambat dibuang (T-06).
     HasilTerlambat,
+    /// Akun request dinonaktifkan (K-20) selagi downstream pool punya rute aktif lain: request kembali `queued`, tanpa
+    /// panggilan dan tanpa baris log (ADR-0014 D14 butir 3).
+    Dipindah,
 }
 
 /// Ekspresi `webhook_status` untuk transisi terminal (ADR-0001 §4.1, §3a.5):
@@ -111,7 +120,12 @@ const SQL_BACA: &str = "SELECT r.status, r.mode, r.attempt_count, r.client_id, \
         p.wajib_log_nik, pv.versi AS provider_versi, pv.log_mode AS log_mode_provider, \
         pv.dokumen AS dokumen_provider, \
         coalesce(ev.versi, r.endpoint_config_version) AS endpoint_versi, \
-        ev.log_mode AS log_mode_endpoint, ev.dokumen AS dokumen_endpoint \
+        ev.log_mode AS log_mode_endpoint, ev.dokumen AS dokumen_endpoint, \
+        EXISTS (SELECT 1 FROM downstream_pool_rute r2 \
+                  JOIN upstream_pool u2 ON u2.upstream_pool_id = r2.upstream_pool_id \
+                 WHERE r2.downstream_pool_id = r.downstream_pool_id \
+                   AND r2.upstream_pool_id <> r.upstream_pool_id \
+                   AND r2.aktif AND u2.aktif) AS ada_rute_lain \
    FROM request r \
    JOIN upstream_pool u ON u.upstream_pool_id = r.upstream_pool_id \
    JOIN provider p ON p.provider_id = r.provider_id \
@@ -124,11 +138,41 @@ const SQL_BACA: &str = "SELECT r.status, r.mode, r.attempt_count, r.client_id, \
 
 /// Gerbang dispatch (§3a.4 butir 1): predikat keenam entitas aktif dibaca dari
 /// tabel di transaksi yang sama, lewat fungsi yang juga dipakai penyapu.
+///
+/// ADR-0014 D14 butir 3: the gate function no longer names an inactive account when the request can move to another active
+/// route, so the CAS also asks that the account of the request is active. An inactive account is never called.
+///
+/// The CAS also binds the account the message was read for (`$4`, the pool of step 1). After K-20 re-queues a request the
+/// dispatcher can send it to another account with the same `attempt_count`; a worker still holding the old message must lose
+/// here, not claim the old account's slot and call a deactivated account with its secret (ADR-0014 D14 butir 3).
 const SQL_CAS: &str = "UPDATE request \
     SET status = 'in_flight', attempt_count = attempt_count + 1, \
         first_attempt_at = coalesce(first_attempt_at, $3) \
   WHERE request_id = $1 AND status = 'dispatched' AND attempt_count = $2 \
-    AND NOT EXISTS (SELECT 1 FROM fn_entitas_nonaktif_pertama($1))";
+    AND upstream_pool_id = $4 \
+    AND NOT EXISTS (SELECT 1 FROM fn_entitas_nonaktif_pertama($1)) \
+    AND EXISTS (SELECT 1 FROM upstream_pool u \
+                 WHERE u.upstream_pool_id = request.upstream_pool_id AND u.aktif)";
+
+/// The account was deactivated between the claim and the CAS, and the downstream pool has another active route: the request
+/// goes back to `queued` instead of being closed (ADR-0014 D14 butir 3). Compare-and-set on `dispatched` and the attempt count,
+/// so it cannot race the sweeper or the mass action into a second transition; an entity that closes (client, endpoint, ...)
+/// is handled before this statement is reached.
+const SQL_GERBANG_PINDAH: &str = "UPDATE request r SET status = 'queued' \
+  WHERE r.request_id = $1 AND r.status = 'dispatched' AND r.attempt_count = $2 AND r.upstream_pool_id = $3 \
+    AND NOT EXISTS (SELECT 1 FROM fn_entitas_nonaktif_pertama($1)) \
+    AND fn_upstream_bisa_pindah($1) \
+ RETURNING r.upstream_pool_id AS objek";
+
+/// The mass action (`fn_nonaktifkan_entitas`) already moved this request back to `queued` between the worker's slot claim and
+/// its CAS: same attempt, still attributed to the account, and the newest history row is the admin's `dispatched -> queued`
+/// with `pool_nonaktif` (the worker's own move writes actor `worker`, so a second worker cannot count it twice). The claim
+/// took one off `antre` of the account for a request that is still waiting there (ADR-0014 D14 butir 5).
+const SQL_DIPINDAH_ADMIN: &str = "SELECT EXISTS (SELECT 1 FROM request r \
+   WHERE r.request_id = $1 AND r.status = 'queued' AND r.attempt_count = $2 AND r.upstream_pool_id = $3 \
+     AND (SELECT h.status_dari = 'dispatched' AND h.status_ke = 'queued' AND h.alasan = 'pool_nonaktif' \
+                 AND h.aktor <> 'worker' AND h.objek_pemicu_id = $3 \
+            FROM request_status_history h WHERE h.request_id = r.request_id ORDER BY h.seq DESC LIMIT 1))";
 
 const SQL_HISTORY: &str = "INSERT INTO request_status_history \
     (request_id, seq, status_dari, status_ke, alasan, aktor, objek_pemicu_id) \
@@ -167,7 +211,7 @@ const SQL_GERBANG_GAGAL: &str = concat!(
 
 const SQL_LENGKAPI_LOG: &str = "UPDATE transaction_log \
     SET responded_at = $2, duration_ms = $3, status_akses = $4, provider_http_status = $5, \
-        error_class = $6, response_payload = $7, response_hash = $8 \
+        error_class = $6, response_payload = $7, response_hash = $8, provider_response_code = $9 \
   WHERE kode_transaksi = $1 AND status_akses IS NULL";
 
 const SQL_DONE: &str = concat!(
@@ -181,7 +225,7 @@ const SQL_DONE: &str = concat!(
 const SQL_GAGAL: &str = concat!(
     "UPDATE request r \
         SET status = 'failed', completed_at = now(), final_kode_transaksi = $3, \
-            failure_reason = $4, webhook_status = ",
+            failure_reason = $4, output_payload = $5, webhook_status = ",
     status_webhook!(),
     " WHERE r.request_id = $1 AND r.status = 'in_flight' AND r.attempt_count = $2"
 );
@@ -245,6 +289,8 @@ pub struct Handler<P, K> {
     brankas: Brankas,
     acak: Box<dyn SumberAcakBackoff>,
     worker_id: String,
+    /// Settings of the account health recorder, read from `konfigurasi_platform` at most every 30 s (ADR-0014 D3).
+    sehat: CacheKonfigurasiSehat,
 }
 
 impl<P, K> Handler<P, K>
@@ -267,6 +313,7 @@ where
             brankas,
             acak,
             worker_id: worker_id.into(),
+            sehat: CacheKonfigurasiSehat::baru(),
         }
     }
 
@@ -323,11 +370,21 @@ where
         let input_payload: Option<Json<Value>> = kol(&b, "input_payload")?;
         let input = render::nilai_input(input_payload.as_ref().map(|j| &j.0));
         let nama = render::nama_secret(&[dok.base_url.as_str(), dok.body_template.as_str()]);
-        let secret = self.buka_secret(&nama).await?;
+        let secret = self.buka_secret(pool_id, &nama).await?;
 
         let kode = Uuid::now_v7();
         let rakitan = render::rakit(&dok, &input, &literal, &secret, kode)
             .map_err(|e| konfigurasi(format!("render template: {e}")))?;
+        // Allowlist egress seperti `siapkan` di jalur sync (R-04): nilai secret di
+        // URL (mis. userinfo) bisa menggeser host hasil render. Ditolak sebelum
+        // CAS, slot, dan log; pesan galat tidak memuat URL maupun nilai.
+        let allowlist = Allowlist::dari_base_url(&dok.base_url)
+            .map_err(|_| konfigurasi("base_url provider bukan URL http(s) yang sah"))?;
+        let url_kabel = reqwest::Url::parse(&rakitan.kabel_url)
+            .map_err(|_| konfigurasi("URL hasil render bukan URL yang sah"))?;
+        if !allowlist.izinkan(&url_kabel) {
+            return Err(konfigurasi("URL hasil render di luar allowlist provider"));
+        }
 
         let log_mode_provider: Option<String> = kol(&b, "log_mode_provider")?;
         let log_mode_endpoint: Option<String> = kol(&b, "log_mode_endpoint")?;
@@ -341,6 +398,8 @@ where
         };
         let request_payload = full.then(|| Json(render::payload_permintaan(&dok.metode, &rakitan)));
 
+        // Another active route besides this account: an account-level refusal is then not final (ADR-0014 D8 butir 4).
+        let ada_rute_lain: bool = kol(&b, "ada_rute_lain")?;
         let ttl: Option<DateTime<Utc>> = kol(&b, "ttl_expires_at")?;
         let ttl = ttl.ok_or_else(|| konfigurasi("request async tanpa ttl_expires_at"))?;
         let kebijakan = KebijakanBackoff {
@@ -406,6 +465,7 @@ where
             .bind(request_id)
             .bind(attempt_count)
             .bind(requested_at)
+            .bind(pool_id)
             .execute(&mut *tx)
             .await
             .map_err(galat_pg)?
@@ -414,7 +474,7 @@ where
         if !menang {
             tx.rollback().await.map_err(galat_pg)?;
             return self
-                .gerbang(request_id, attempt_count, &pool, &rid, nomor)
+                .gerbang(request_id, attempt_count, pool_id, &pool, &rid, nomor)
                 .await;
         }
         tulis_history(&mut tx, request_id, "dispatched", "in_flight", None, None).await?;
@@ -483,7 +543,18 @@ where
         let durasi = i32::try_from(mulai.elapsed().as_millis()).unwrap_or(i32::MAX);
         let sekarang = Utc::now();
 
-        let akhir = keputusan::nilai_hasil(&hasil, &dok.respons, &input);
+        let akhir = keputusan::nilai_hasil(&hasil, &secret);
+        // Satu kenaikan per panggilan yang kembali, sebelum penulisan database:
+        // hasil terlambat yang dibuang di bawah tetap percobaan yang dilihat provider.
+        upstream_attempt(
+            pool_id,
+            StatusAkses::dari_str(akhir.status_akses),
+            akhir.error_class,
+        );
+        // Same rule for the account's health (ADR-0014 D3 butir 7, 8): every call that returned is an input, also the
+        // late one dropped below. The member is the slot member this attempt holds, so a half-open probe closes itself.
+        self.catat_sehat(pool_id, &member_slot(&rid, nomor), &akhir)
+            .await;
         let status = keputusan::status_final(
             &akhir,
             &kebijakan,
@@ -491,6 +562,7 @@ where
             sekarang,
             ttl,
             self.acak.as_ref(),
+            ada_rute_lain,
         );
         let response_payload = if full {
             hasil
@@ -502,9 +574,7 @@ where
         };
 
         // SHA-256 byte body mentah (sebelum parse dan penyamaran secret); NULL
-        // tanpa respons HTTP (transport gagal), juga untuk `chk_tls`. Kode
-        // respons provider (`provider_response_code`) tetap NULL: dokumen
-        // provider F0 tidak menunjuk field kode.
+        // tanpa respons HTTP (transport gagal), juga untuk `chk_tls`.
         let response_hash = hasil.as_ref().ok().map(|r| r.sha256_hex());
 
         // Langkah 7: lengkapi log + status dalam satu transaksi.
@@ -518,6 +588,7 @@ where
             .bind(akhir.error_class.map(|k| k.as_str()))
             .bind(response_payload)
             .bind(response_hash)
+            .bind(Option::<&str>::None)
             .execute(&mut *tx)
             .await
             .map_err(galat_pg)?
@@ -542,12 +613,13 @@ where
                     .rows_affected();
                 (d, "done", None, Hasil::Done)
             }
-            StatusFinal::Gagal(reason) => {
+            StatusFinal::Gagal(reason, output) => {
                 let d = sqlx::query(SQL_GAGAL)
                     .bind(request_id)
                     .bind(n)
                     .bind(kode)
                     .bind(*reason)
+                    .bind(output.as_ref().map(|v| Json(v.clone())))
                     .execute(&mut *tx)
                     .await
                     .map_err(galat_pg)?
@@ -598,6 +670,7 @@ where
         &self,
         request_id: Uuid,
         attempt_count: i32,
+        pool_id: Uuid,
         pool: &str,
         rid: &str,
         nomor: i64,
@@ -615,7 +688,9 @@ where
             .map_err(galat_pg)?;
         let Some(baris) = baris else {
             tx.rollback().await.map_err(galat_pg)?;
-            return Ok(Hasil::KalahCas);
+            return self
+                .pindah(request_id, attempt_count, pool_id, pool, rid, nomor)
+                .await;
         };
         let alasan: String = kol(&baris, "alasan")?;
         let objek: Uuid = kol(&baris, "objek")?;
@@ -644,40 +719,102 @@ where
         Ok(Hasil::Gerbang { status: ke, alasan })
     }
 
-    /// Buka secret provider yang dirujuk template. Nama yang tidak ada atau
-    /// gagal dibuka menolak pesan sebelum commit (tanpa panggilan).
-    async fn buka_secret(&self, nama: &[String]) -> Result<BTreeMap<String, String>, QueueError> {
-        let mut peta = BTreeMap::new();
-        if nama.is_empty() {
-            return Ok(peta);
-        }
-        let baris = sqlx::query(
-            "SELECT nama_secret, secret_ciphertext, secret_dek_terbungkus, secret_nonce, kek_id \
-               FROM provider_secret WHERE nama_secret = ANY($1)",
+    /// Records what the returned call means for the account's health (ADR-0014 D3). Best-effort: the Redis command has
+    /// 250 ms, and a failure only means the account learns nothing from this call. The line carries the account id and
+    /// the error text of the store, never a URL or a secret.
+    async fn catat_sehat(&self, pool_id: Uuid, member: &str, akhir: &Akhir) {
+        let hasil = kelas_sehat(akhir.error_class, akhir.retry_after);
+        let konf = self.sehat.baca(&self.pool).await;
+        let pool = pool_id.to_string();
+        match tokio::time::timeout(
+            BATAS_REDIS,
+            self.kuota
+                .catat_sehat(&pool, member, &hasil, &konf, jitter_permil()),
         )
-        .bind(nama.to_vec())
-        .fetch_all(&self.pool)
         .await
-        .map_err(galat_pg)?;
-        for b in &baris {
-            let nonce: Vec<u8> = kol(b, "secret_nonce")?;
-            let amplop = Amplop {
-                nama: kol(b, "nama_secret")?,
-                ciphertext: kol(b, "secret_ciphertext")?,
-                dek_terbungkus: kol(b, "secret_dek_terbungkus")?,
-                nonce: <[u8; 12]>::try_from(nonce.as_slice())
-                    .map_err(|_| konfigurasi("secret_nonce bukan 12 byte"))?,
-                kek_id: kol(b, "kek_id")?,
-            };
-            let nilai = self.brankas.dekripsi(&amplop).map_err(|e| {
-                konfigurasi(format!("secret {} tidak dapat dibuka: {e:?}", amplop.nama))
-            })?;
-            peta.insert(amplop.nama.clone(), nilai.ke_dalam());
+        {
+            Ok(Ok(Some(t))) => akun_transisi(pool_id, &t),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => {
+                tracing::warn!(upstream_pool_id = %pool_id, error = %e, "worker: pencatatan kesehatan akun gagal");
+            }
+            Err(_) => {
+                tracing::warn!(upstream_pool_id = %pool_id, "worker: pencatatan kesehatan akun melewati 250 ms");
+            }
         }
-        if let Some(hilang) = nama.iter().find(|n| !peta.contains_key(*n)) {
-            return Err(konfigurasi(format!("secret {hilang} tidak ada")));
-        }
-        Ok(peta)
+    }
+
+    /// No entity closes the request, but the CAS failed: if the account was deactivated and another active route exists, the
+    /// request moves back to `queued` (ADR-0014 D14 butir 3). The slot claim at step 3 already took one off `antre` of the
+    /// account, while the request stays attributed to it until the next dispatch, so `antre` goes up again and the slot is
+    /// released. If the mass action got there first (the request is already `queued` on the account by the admin's
+    /// transition), the claim still took one off `antre` for a request that waits there, so `antre` goes up again and the
+    /// slot is released too. Anything else means another writer won: ack without effects. One window stays: when the
+    /// dispatcher has already sent the request to another account (B1), the claim and the dispatcher's own correction have
+    /// both lowered `antre` of the old account, and only the next rebuild repairs it (ADR-0014 section 7).
+    async fn pindah(
+        &self,
+        request_id: Uuid,
+        attempt_count: i32,
+        pool_id: Uuid,
+        pool: &str,
+        rid: &str,
+        nomor: i64,
+    ) -> Result<Hasil, QueueError> {
+        let mut tx = self.pool.begin().await.map_err(galat_pg)?;
+        let baris = sqlx::query(SQL_GERBANG_PINDAH)
+            .bind(request_id)
+            .bind(attempt_count)
+            .bind(pool_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(galat_pg)?;
+        let Some(baris) = baris else {
+            tx.rollback().await.map_err(galat_pg)?;
+            let sudah_dipindah: bool = sqlx::query_scalar(SQL_DIPINDAH_ADMIN)
+                .bind(request_id)
+                .bind(attempt_count)
+                .bind(pool_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(galat_pg)?;
+            if sudah_dipindah {
+                self.antre_naik(pool, rid).await;
+                self.lepas(pool, rid, nomor).await;
+                tracing::info!(request_id = %request_id, upstream_pool_id = %pool_id,
+                    "worker: request sudah dipindah K-20, klaim dikembalikan");
+            }
+            return Ok(Hasil::KalahCas);
+        };
+        let akun: Uuid = kol(&baris, "objek")?;
+        tulis_history(
+            &mut tx,
+            request_id,
+            "dispatched",
+            "queued",
+            Some("pool_nonaktif".to_owned()),
+            Some(akun),
+        )
+        .await?;
+        tx.commit().await.map_err(galat_pg)?;
+        self.antre_naik(pool, rid).await;
+        self.lepas(pool, rid, nomor).await;
+        tracing::info!(request_id = %request_id, upstream_pool_id = %akun,
+            "worker: akun dinonaktifkan, request kembali ke antrean");
+        Ok(Hasil::Dipindah)
+    }
+
+    /// Buka secret yang dirujuk template untuk akun (upstream pool) request ini: override akun
+    /// dulu, lalu global (ADR-0014 D2). Nama yang tidak ada atau gagal dibuka menolak pesan
+    /// sebelum commit (tanpa panggilan). Pesan galat menyebut nama dan akun, tidak pernah nilai.
+    async fn buka_secret(
+        &self,
+        upstream_pool_id: Uuid,
+        nama: &[String],
+    ) -> Result<BTreeMap<String, String>, QueueError> {
+        buka_secret_akun(&self.pool, &self.brankas, upstream_pool_id, nama)
+            .await
+            .map_err(|e| konfigurasi(e.to_string()))
     }
 
     /// Sesudah commit retry: klaim slot (langkah 3) sudah mengurangi `antre`,

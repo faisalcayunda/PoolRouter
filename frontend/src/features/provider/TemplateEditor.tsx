@@ -53,7 +53,7 @@ export function TemplateEditor({
         />
       </div>
       {description ? (
-        <Text slot="description" className="typescale-body-medium text-on-surface-variant">
+        <Text slot="description" className="typescale-body-small text-on-surface-variant">
           {description}
         </Text>
       ) : null}

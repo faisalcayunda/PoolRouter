@@ -27,15 +27,15 @@ export function Radio({ className, children, ...props }: RadioProps) {
       <span
         aria-hidden="true"
         className={cx(
-          'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+          'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors motion-reduce:transition-none',
           'border-on-surface-variant',
-          'group-data-[selected]:border-primary-text',
+          'group-data-[selected]:border-accent',
           'group-data-[disabled]:border-on-surface/38',
         )}
       >
         <span
           className={cx(
-            'h-2.5 w-2.5 rounded-full bg-primary-text opacity-0 transition-opacity',
+            'h-2.5 w-2.5 rounded-full bg-accent opacity-0 transition-opacity motion-reduce:transition-none',
             'group-data-[selected]:opacity-100',
           )}
         />

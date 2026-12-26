@@ -25,6 +25,25 @@ describe('buildParameter: editor rule terstruktur menghasilkan bentuk ParameterR
     expect(buildParameter(base({}), [], null)).toEqual({ ok: true, row: { nama: 'NIK' } });
   });
 
+  it('wajib hanya dikirim bila true dan kembali dari baris yang tersimpan', () => {
+    expect(buildParameter(base({ wajib: true }), [], null)).toEqual({
+      ok: true,
+      row: { nama: 'NIK', wajib: true },
+    });
+    expect(buildParameter(base({ wajib: false }), [], null)).toEqual({
+      ok: true,
+      row: { nama: 'NIK' },
+    });
+    const row: ParameterRule = {
+      nama: 'NIK',
+      wajib: true,
+      rule: { jenis: 'regex', pola: '^\\d{16}$' },
+    };
+    expect(draftFromParameter(row).wajib).toBe(true);
+    expect(draftFromParameter({ nama: 'X' }).wajib).toBe(false);
+    expect(buildParameter(draftFromParameter(row), [], null)).toEqual({ ok: true, row });
+  });
+
   it('regex hanya membawa pola', () => {
     expect(buildParameter(base({ jenis: 'regex', pola: '^\\d{16}$' }), [], null)).toEqual({
       ok: true,
@@ -123,5 +142,46 @@ describe('daftar parameter ke payload ProviderConfig', () => {
     expect(parseParameters('[{')).toBeNull();
     expect(parseParameters('{}')).toBeNull();
     expect(parseParameters('[]')).toEqual([]);
+  });
+});
+
+describe('buildParameter: pesan galat opsional per rule (`rule.message`)', () => {
+  it('pesan ikut ke rule dan kembali ke draft dari baris yang tersimpan', () => {
+    const built = buildParameter(
+      base({ jenis: 'regex', pola: '^\\d{16}$', pesan: '  NIK harus 16 digit  ' }),
+      [],
+      null,
+    );
+    expect(built).toEqual({
+      ok: true,
+      row: {
+        nama: 'NIK',
+        rule: { jenis: 'regex', pola: '^\\d{16}$', message: 'NIK harus 16 digit' },
+      },
+    });
+    if (built.ok) expect(draftFromParameter(built.row).pesan).toBe('NIK harus 16 digit');
+  });
+
+  it('pesan kosong tidak dikirim, dan pesan tanpa rule dibuang', () => {
+    expect(buildParameter(base({ jenis: 'regex', pola: 'x', pesan: '' }), [], null)).toEqual({
+      ok: true,
+      row: { nama: 'NIK', rule: { jenis: 'regex', pola: 'x' } },
+    });
+    expect(buildParameter(base({ pesan: 'tanpa rule' }), [], null)).toEqual({
+      ok: true,
+      row: { nama: 'NIK' },
+    });
+  });
+
+  it('pesan lebih dari 200 karakter, kosong, atau berbaris ganda ditolak', () => {
+    for (const pesan of ['a'.repeat(201), '   ', 'baris satu\nbaris dua']) {
+      expect(buildParameter(base({ jenis: 'regex', pola: 'x', pesan }), [], null)).toEqual({
+        ok: false,
+        errors: { pesan: 'pesan_panjang' },
+      });
+    }
+    expect(
+      buildParameter(base({ jenis: 'regex', pola: 'x', pesan: 'a'.repeat(200) }), [], null).ok,
+    ).toBe(true);
   });
 });

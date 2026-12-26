@@ -28,14 +28,19 @@ use super::sesi::{
     perpanjang,
 };
 use super::token::HashToken;
+use crate::audit::MetodeLogin;
 
-/// Satu baris `admin_session`: sesi, pengguna, dibuat, terakhir aktif, dan stempel MFA.
+/// Satu baris `admin_session`: sesi, pengguna, dibuat, terakhir aktif, stempel MFA, apakah
+/// pengguna punya TOTP aktif, cara login, dan apakah pengguna masih wajib mengganti kata sandinya.
 type BarisSesi = (
     Uuid,
     Uuid,
     DateTime<Utc>,
     DateTime<Utc>,
     Option<DateTime<Utc>>,
+    bool,
+    String,
+    bool,
 );
 
 /// A session as read back: the owner, plus the two instants the rules need.
@@ -45,6 +50,15 @@ pub struct SesiTersimpan {
     pub pengguna_id: Uuid,
     pub keadaan: KeadaanSesi,
     pub mfa_terverifikasi_at: Option<DateTime<Utc>>,
+    /// The user has a confirmed TOTP enrolment (`pengguna_mfa.status = 'aktif'`) right now, read in
+    /// the same query as the session, so a call needs no second round trip to know whether the
+    /// fresh step-up applies to it.
+    pub mfa_aktif: bool,
+    pub metode_login: MetodeLogin,
+    /// `admin_user.ganti_password_wajib`: the password is a temporary one and its holder has not
+    /// replaced it yet. The admin gateway answers every operation except the password change with
+    /// 403 while this is true. Read in the same query as the session.
+    pub ganti_password_wajib: bool,
 }
 
 /// Why a token does not identify a usable session. All variants answer 401; they
@@ -115,8 +129,15 @@ impl SesiStore {
         user_agent: Option<&str>,
         sekarang: DateTime<Utc>,
     ) -> Result<SesiTersimpan, GalatSesi> {
-        self.terbitkan_dengan_mfa(pengguna_id, hash, user_agent, sekarang, None)
-            .await
+        self.terbitkan_dengan_mfa(
+            pengguna_id,
+            hash,
+            user_agent,
+            sekarang,
+            None,
+            MetodeLogin::Password,
+        )
+        .await
     }
 
     /// Insert a session that has already passed the MFA step (AC-10, AC-13).
@@ -131,8 +152,38 @@ impl SesiStore {
         user_agent: Option<&str>,
         sekarang: DateTime<Utc>,
     ) -> Result<SesiTersimpan, GalatSesi> {
-        self.terbitkan_dengan_mfa(pengguna_id, hash, user_agent, sekarang, Some(sekarang))
-            .await
+        self.terbitkan_metode(
+            pengguna_id,
+            hash,
+            user_agent,
+            sekarang,
+            true,
+            MetodeLogin::Password,
+        )
+        .await
+    }
+
+    /// Insert a session for a first factor of `metode` (`admin_session.metode_login`).
+    /// `terverifikasi_mfa` stamps `mfa_terverifikasi_at = sekarang` in the same `INSERT`: the user
+    /// passed the code step, or (SSO) the ID token proved a second factor.
+    pub async fn terbitkan_metode(
+        &self,
+        pengguna_id: Uuid,
+        hash: &HashToken,
+        user_agent: Option<&str>,
+        sekarang: DateTime<Utc>,
+        terverifikasi_mfa: bool,
+        metode: MetodeLogin,
+    ) -> Result<SesiTersimpan, GalatSesi> {
+        self.terbitkan_dengan_mfa(
+            pengguna_id,
+            hash,
+            user_agent,
+            sekarang,
+            terverifikasi_mfa.then_some(sekarang),
+            metode,
+        )
+        .await
     }
 
     async fn terbitkan_dengan_mfa(
@@ -142,15 +193,17 @@ impl SesiStore {
         user_agent: Option<&str>,
         sekarang: DateTime<Utc>,
         mfa_terverifikasi_at: Option<DateTime<Utc>>,
+        metode: MetodeLogin,
     ) -> Result<SesiTersimpan, GalatSesi> {
         let sesi_id = Uuid::now_v7();
         let kedaluwarsa = sekarang + Duration::seconds(self.batas.absolut_detik);
         let ua = user_agent.map(potong_user_agent);
-        sqlx::query(
+        let ganti_password_wajib: bool = sqlx::query_scalar(
             "INSERT INTO admin_session \
              (sesi_id, token_sha256, pengguna_id, dibuat_at, terakhir_aktif_at, kedaluwarsa_at, user_agent, \
-              mfa_terverifikasi_at) \
-             VALUES ($1, decode($2, 'hex'), $3, $4, $4, $5, $6, $7)",
+              mfa_terverifikasi_at, metode_login) \
+             VALUES ($1, decode($2, 'hex'), $3, $4, $4, $5, $6, $7, $8) \
+             RETURNING (SELECT ganti_password_wajib FROM admin_user WHERE pengguna_id = $3)",
         )
         .bind(sesi_id)
         .bind(hash.as_str())
@@ -159,13 +212,18 @@ impl SesiStore {
         .bind(kedaluwarsa)
         .bind(ua)
         .bind(mfa_terverifikasi_at)
-        .execute(&self.pool)
+        .bind(metode.as_str())
+        .fetch_one(&self.pool)
         .await?;
         Ok(SesiTersimpan {
             sesi_id,
             pengguna_id,
             keadaan: KeadaanSesi::baru(sekarang, sekarang),
             mfa_terverifikasi_at,
+            // A stamp at issue means the user just passed the code step.
+            mfa_aktif: mfa_terverifikasi_at.is_some(),
+            metode_login: metode,
+            ganti_password_wajib,
         })
     }
 
@@ -174,19 +232,36 @@ impl SesiStore {
     /// explicit revocation runs.
     pub async fn baca(&self, hash: &HashToken) -> Result<Option<SesiTersimpan>, GalatSesi> {
         let baris: Option<BarisSesi> = sqlx::query_as(
-            "SELECT s.sesi_id, s.pengguna_id, s.dibuat_at, s.terakhir_aktif_at, s.mfa_terverifikasi_at \
+            "SELECT s.sesi_id, s.pengguna_id, s.dibuat_at, s.terakhir_aktif_at, s.mfa_terverifikasi_at, \
+                    coalesce(m.status = 'aktif', false), s.metode_login, u.ganti_password_wajib \
              FROM admin_session s JOIN admin_user u USING (pengguna_id) \
+             LEFT JOIN pengguna_mfa m ON m.pengguna_id = s.pengguna_id \
              WHERE s.token_sha256 = decode($1, 'hex') AND u.aktif",
         )
         .bind(hash.as_str())
         .fetch_optional(&self.pool)
         .await?;
         Ok(baris.map(
-            |(sesi_id, pengguna_id, dibuat, aktif, mfa_terverifikasi_at)| SesiTersimpan {
+            |(
                 sesi_id,
                 pengguna_id,
-                keadaan: KeadaanSesi::baru(dibuat, aktif),
+                dibuat,
+                aktif,
                 mfa_terverifikasi_at,
+                mfa_aktif,
+                metode,
+                ganti_password_wajib,
+            )| {
+                SesiTersimpan {
+                    sesi_id,
+                    pengguna_id,
+                    keadaan: KeadaanSesi::baru(dibuat, aktif),
+                    mfa_terverifikasi_at,
+                    mfa_aktif,
+                    // The column has a CHECK; an unknown value cannot be read back.
+                    metode_login: MetodeLogin::dari_teks(&metode).unwrap_or(MetodeLogin::Password),
+                    ganti_password_wajib,
+                }
             },
         ))
     }

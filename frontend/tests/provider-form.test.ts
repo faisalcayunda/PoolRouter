@@ -48,7 +48,6 @@ describe('toProviderConfig (PUT penggantian penuh, ARC-101)', () => {
       config_schema_version: 2,
       body_template: PROVIDER_V2.body_template,
       parameters: PROVIDER_V2.parameters,
-      respons_skema: PROVIDER_V2.respons_skema,
       data_balikan: PROVIDER_V2.data_balikan,
       alasan: 'Ganti pin TLS sesuai surat BGN.',
     });
@@ -85,15 +84,14 @@ describe('toProviderConfig (PUT penggantian penuh, ARC-101)', () => {
     if (create.ok) expect(create.body).not.toHaveProperty('alasan');
   });
 
-  it('flags invalid JSON, a non-https URL, and a missing data_balikan for v2', () => {
+  it('flags invalid JSON, a non-http(s) URL, and a missing data_balikan for v2', () => {
     const built = toProviderConfig(
       {
         ...emptyDraft(),
         nama: 'provider-contoh-b',
-        base_url: 'http://provider.example.test',
+        base_url: 'ftp://provider.example.test',
         body_template: '{}',
         parameters: '[{',
-        respons_skema: '[]',
         config_schema_version: 2,
       },
       'create',
@@ -104,7 +102,6 @@ describe('toProviderConfig (PUT penggantian penuh, ARC-101)', () => {
     expect(built.errors).toEqual({
       base_url: { kode: 'https_wajib' },
       parameters: { kode: 'json_tidak_sah' },
-      respons_skema: { kode: 'json_bukan_objek' },
       data_balikan: { kode: 'required_untuk_versi_2' },
     });
     expect(firstInvalid(built.errors)).toBe('base_url');
@@ -112,19 +109,39 @@ describe('toProviderConfig (PUT penggantian penuh, ARC-101)', () => {
 });
 
 describe('serverErrors (422 validasi_gagal)', () => {
+  it('routes tidak_untuk_http on /tls_trust to the summary list with its own sentence', () => {
+    const mapped = serverErrors({
+      errors: [{ loc: ['tls_trust'], type: 'not_for_http', msg: 'tls_trust: not_for_http' }],
+    } as never);
+    expect(mapped?.lainnya).toMatchObject([{ kode: 'tidak_untuk_http', lokasi: '/tls_trust' }]);
+  });
+
   it('maps a JSON pointer to its top-level field and keeps position and name', () => {
     const mapped = serverErrors({
-      kode: 'validasi_gagal',
+      code: 'validation_error',
       errors: [
         {
-          field: '/body_template',
-          kode: 'template_tidak_seimbang',
-          posisi: { baris: 1, kolom: 9 },
+          loc: ['body_template'],
+          type: 'template_unbalanced',
+          msg: 'body_template: template_unbalanced',
+          ctx: { line: 1, column: 9 },
         },
-        { field: '/parameters/0/rule/pola', kode: 'regex_tidak_sah' },
-        { field: '/base_url', kode: 'format' },
-        { field: '/alasan', kode: 'rentang', batas: 10 },
-        { field: '/config_schema_version', kode: 'config_schema_version_tidak_didukung' },
+        {
+          loc: ['parameters', 0, 'rule', 'pola'],
+          type: 'regex_tidak_sah',
+          msg: 'parameters.0.rule.pola: regex_tidak_sah',
+        },
+        {
+          loc: ['base_url'],
+          type: 'string_pattern_mismatch',
+          msg: 'base_url: string_pattern_mismatch',
+        },
+        { loc: ['alasan'], type: 'out_of_range', msg: 'alasan: out_of_range', ctx: { limit: 10 } },
+        {
+          loc: ['config_schema_version'],
+          type: 'config_schema_version_unsupported',
+          msg: 'config_schema_version: config_schema_version_unsupported',
+        },
       ],
     });
 
@@ -151,7 +168,7 @@ describe('serverErrors (422 validasi_gagal)', () => {
   });
 
   it('returns null for a problem without field errors', () => {
-    expect(serverErrors({ kode: 'akses_ditolak' })).toBeNull();
+    expect(serverErrors({ code: 'forbidden' })).toBeNull();
   });
 });
 
@@ -226,10 +243,10 @@ describe('bahan TLS per mode (ARC-239)', () => {
 
   it('maps server 422 codes on the TLS fields, including a pin index', () => {
     const mapped = serverErrors({
-      kode: 'validasi_gagal',
+      code: 'validation_error',
       errors: [
-        { field: '/tls_ca_pem', kode: 'pem_tidak_sah' },
-        { field: '/tls_pin_spki/1', kode: 'pin_tidak_sah' },
+        { loc: ['tls_ca_pem'], type: 'invalid_pem', msg: 'tls_ca_pem: invalid_pem' },
+        { loc: ['tls_pin_spki', 1], type: 'invalid_pin', msg: 'tls_pin_spki.1: invalid_pin' },
       ],
     } as never);
     expect(mapped?.fields.tls_ca_pem?.kode).toBe('pem_tidak_sah');

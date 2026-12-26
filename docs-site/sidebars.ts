@@ -11,14 +11,20 @@ const apiItems = apiSidebar.map((item) =>
 
 const sidebars: SidebarsConfig = {
   docs: [
-    'index',
-    'mulai-cepat',
-    'autentikasi',
-    'sync-vs-async',
-    'webhook',
-    'idempotensi-dan-batas-laju',
-    { type: 'category', label: 'Referensi API', items: apiItems },
-    'kode-error',
+    {
+      type: 'category',
+      label: 'Panduan',
+      className: 'pr-cat-guides',
+      collapsible: false,
+      items: ['index', 'mulai-cepat', 'panduan-integrasi', 'autentikasi', 'sync-vs-async', 'webhook', 'idempotensi-dan-batas-laju'],
+    },
+    {
+      type: 'category',
+      label: 'Referensi',
+      className: 'pr-cat-reference',
+      collapsible: false,
+      items: [...apiItems, 'kode-error'],
+    },
   ],
 };
 

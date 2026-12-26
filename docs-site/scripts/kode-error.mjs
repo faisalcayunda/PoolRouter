@@ -2,11 +2,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 
-/** Returns components.schemas.ProblemKodeDown.enum in spec order. */
-export function readProblemKodeDown(specYamlText) {
-  const codes = parse(specYamlText)?.components?.schemas?.ProblemKodeDown?.enum;
+/** Returns components.schemas.ProblemCode.enum in spec order. */
+export function readProblemCode(specYamlText) {
+  const codes = parse(specYamlText)?.components?.schemas?.ProblemCode?.enum;
   if (!Array.isArray(codes) || codes.length === 0) {
-    throw new Error('components.schemas.ProblemKodeDown.enum not found in the spec');
+    throw new Error('components.schemas.ProblemCode.enum not found in the spec');
   }
   return codes;
 }
@@ -52,11 +52,11 @@ export function buildPage(codes, sections) {
   });
   return [
     '---',
-    'title: Kode error',
+    'title: Error code',
     'sidebar_position: 99',
     '---',
     '',
-    'Halaman ini dibuat otomatis dari `docs/masalah.md`. Setiap error API berbentuk `application/problem+json` dan field `kode` berisi salah satu nilai di bawah. Daftar ini tertutup: kode baru hanya dikirim bersama versi API baru.',
+    'Setiap error API berbentuk `application/problem+json`, dan field `code` berisi salah satu nilai di bawah. Daftar ini tertutup: kode baru hanya dikirim bersama versi API baru. Setiap bagian menjelaskan kapan kode itu muncul.',
     '',
     blocks.join('\n\n'),
     '',
@@ -65,7 +65,7 @@ export function buildPage(codes, sections) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
-  const codes = readProblemKodeDown(read('../../backend/openapi/downstream-api.yaml'));
+  const codes = readProblemCode(read('../../backend/openapi/downstream-api.yaml'));
   const page = buildPage(codes, extractSections(read('../../docs/masalah.md')));
   writeFileSync(new URL('../docs/kode-error.md', import.meta.url), page);
   console.log(`Wrote docs/kode-error.md (${codes.length} codes)`);

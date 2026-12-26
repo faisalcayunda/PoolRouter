@@ -1,6 +1,5 @@
 .env
 .env.*
-!.env.example
 data/
 deploy/compose/env/*.env
 deploy/compose/secrets/
@@ -15,3 +14,14 @@ docs-site/build
 docs-site/.docusaurus
 docs-site/docs/api/
 docs-site/docs/kode-error.md
+docs-site/src/data/explorer.json
+
+# impeccable: per-developer consent and hook cache stay local
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+
+# macOS Finder metadata
+.DS_Store
+
+# Agent worktrees (local only)
+.claude/worktrees/

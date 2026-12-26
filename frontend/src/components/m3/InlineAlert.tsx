@@ -29,9 +29,9 @@ const TONE: Record<
   NonNullable<InlineAlertProps['tone']>,
   { box: string; icon: keyof typeof icons }
 > = {
-  info: { box: 'border border-info/25 bg-info-container text-on-info-container', icon: 'info' },
+  info: { box: 'border border-info/40 bg-info-container text-on-info-container', icon: 'info' },
   success: {
-    box: 'border border-success/30 bg-success-container text-on-success-container',
+    box: 'border border-success/40 bg-success-container text-on-success-container',
     icon: 'checkCircle',
   },
   warning: {
@@ -39,7 +39,7 @@ const TONE: Record<
     icon: 'warning',
   },
   error: {
-    box: 'border border-error/25 bg-error-container text-on-error-container',
+    box: 'border border-error/40 bg-error-container text-on-error-container',
     icon: 'error',
   },
 };

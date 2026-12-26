@@ -5,12 +5,12 @@ import { renderWithI18n } from '../../../tests/render';
 import type { Me } from '../../api/client';
 import { KUNCI_LOGIN_PEMULIHAN, RecoveryBanner, type RecoveryBannerProps } from './RecoveryBanner';
 
-function makeMe(sisa: number, wajib = true): Me {
+function makeMe(sisa: number, aktif = true): Me {
   return {
     pengguna_id: '00000000-0000-0000-0000-000000000001',
     username: 'u',
     peran: ['platform_admin'],
-    mfa: { wajib, aktif: true, sisa_kode_pemulihan: sisa },
+    mfa: { aktif, sisa_kode_pemulihan: sisa },
   } as unknown as Me;
 }
 
@@ -29,7 +29,7 @@ describe('RecoveryBanner (AC-32)', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('tidak tampil untuk peran tanpa kewajiban MFA', () => {
+  it('tidak tampil bila TOTP belum aktif (MFA opsional, tidak ada kewajiban)', () => {
     renderBanner({ me: makeMe(2, false) });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
@@ -37,14 +37,22 @@ describe('RecoveryBanner (AC-32)', () => {
   it('sisa 0: alert error yang diumumkan assertive', () => {
     renderBanner({ me: makeMe(0) });
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('Kode pemulihan Anda habis. Atur ulang MFA.');
+    expect(alert).toHaveTextContent('Kode pemulihan Anda habis.');
     expect(alert).toHaveAttribute('aria-live', 'assertive');
     expect(screen.queryByRole('button', { name: 'Tutup' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Buat kode baru' })).toHaveAttribute(
+      'href',
+      '/keamanan',
+    );
   });
 
   it('sisa <= 3: peringatan dengan jumlah sisa; Tutup hanya menyembunyikan di sesi ini', async () => {
     const { unmount } = renderBanner({ me: makeMe(3) });
     expect(screen.getByRole('alert')).toHaveTextContent('tinggal 3');
+    expect(screen.getByRole('link', { name: 'Buat kode baru' })).toHaveAttribute(
+      'href',
+      '/keamanan',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Tutup' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     unmount();
@@ -61,6 +69,7 @@ describe('RecoveryBanner (AC-32)', () => {
     sessionStorage.setItem(KUNCI_LOGIN_PEMULIHAN, '1');
     const { unmount } = renderBanner({ me: makeMe(9) });
     expect(screen.getByRole('alert')).toHaveTextContent('masuk menggunakan kode pemulihan');
+    expect(screen.queryByRole('link', { name: 'Buat kode baru' })).not.toBeInTheDocument();
     expect(sessionStorage.getItem(KUNCI_LOGIN_PEMULIHAN)).toBeNull();
     unmount();
     renderBanner({ me: makeMe(9) });

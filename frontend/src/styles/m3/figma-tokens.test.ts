@@ -8,7 +8,7 @@ import {
 } from './figmaSpec';
 
 /**
- * UI v3 (ARC-366, spec ui-v3-figma §3): nilai token di kode sama dengan spec. Dibaca dari berkas,
+ * (ARC-366, spec ui-v3-figma §3): nilai token di kode sama dengan spec. Dibaca dari berkas,
  * karena jsdom tidak memuat CSS; `tailwind.css` membuat utilitas dari variabel yang sama.
  */
 const root = process.cwd();
@@ -31,9 +31,9 @@ const theme = JSON.parse(read('src/styles/m3/theme.json')) as {
 
 const camel = (role: string) => role.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 
-describe('UI v3 color roles (spec §3)', () => {
-  it('defines exactly the 49 roles of the spec', () => {
-    expect(Object.keys(FIGMA_COLOR_ROLES)).toHaveLength(49);
+describe('color roles (DESIGN.md)', () => {
+  it('defines exactly the 48 roles of DESIGN.md', () => {
+    expect(Object.keys(FIGMA_COLOR_ROLES)).toHaveLength(48);
     const defined = [...color.keys()].filter((k) => k.startsWith('--md-sys-color-'));
     expect(defined.map((k) => k.replace('--md-sys-color-', '')).sort()).toEqual(
       Object.keys(FIGMA_COLOR_ROLES).sort(),
@@ -48,14 +48,14 @@ describe('UI v3 color roles (spec §3)', () => {
     expect(theme.schemes.light[camel(role)]?.toLowerCase()).toBe(hex);
   });
 
-  it('maps every role to a Tailwind colour utility, including primary-text', () => {
+  it('maps every role to a Tailwind colour utility', () => {
     for (const role of Object.keys(FIGMA_COLOR_ROLES)) {
       expect(tailwind).toContain(`--color-${role}: var(--md-sys-color-${role});`);
     }
   });
 });
 
-describe('UI v3 typeface (spec §3)', () => {
+describe('typeface (DESIGN.md)', () => {
   it('uses Hanken Grotesk for brand, Inter for plain and keeps JetBrains Mono', () => {
     expect(tokens.get('--md-ref-typeface-brand')).toMatch(/^'Hanken Grotesk Variable'/);
     expect(tokens.get('--md-ref-typeface-plain')).toMatch(/^'Inter Variable'/);
@@ -74,7 +74,7 @@ describe('UI v3 typeface (spec §3)', () => {
   });
 });
 
-describe('UI v3 typescale, shape, elevation (spec §3)', () => {
+describe('typescale, shape, elevation (DESIGN.md)', () => {
   it.each(Object.entries(FIGMA_TYPESCALE))('%s', (name, v) => {
     const p = `--md-sys-typescale-${name}`;
     expect(tokens.get(`${p}-size`)).toBe(v.size);
@@ -87,7 +87,7 @@ describe('UI v3 typescale, shape, elevation (spec §3)', () => {
     expect(tokens.get(`--md-sys-shape-corner-${name}`)).toBe(value);
   });
 
-  it('elevation level1 is Figma Shadow/xs and the Tailwind shadow uses it', () => {
+  it('elevation level1 is the resting edge and the Tailwind shadow uses it', () => {
     expect(tokens.get('--md-sys-elevation-level1')).toBe(FIGMA_ELEVATION_LEVEL1);
     expect(tailwind).toContain('--shadow-level1: var(--md-sys-elevation-level1);');
   });

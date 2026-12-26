@@ -3,7 +3,7 @@ title: Mulai cepat
 sidebar_position: 2
 ---
 
-Dua langkah: ambil token, lalu kirim satu permintaan sinkron. Nilai rahasia ditulis sebagai variabel lingkungan; jangan menaruhnya di kode atau URL.
+Ada dua langkah: ambil token, lalu kirim satu request sync. Simpan nilai secret di environment variable, jangan di kode atau URL.
 
 ## 1. Ambil token
 
@@ -14,7 +14,7 @@ curl -X POST https://<host-poolrouter>/v1/oauth/token \
   -d client_secret="${CLIENT_SECRET}"
 ```
 
-Respons 200:
+Response 200:
 
 ```json
 {
@@ -24,20 +24,20 @@ Respons 200:
 }
 ```
 
-Token berlaku 900 detik dan tidak ada `refresh_token`. Detail ada di [Autentikasi](/autentikasi) dan [`issueToken`](/api/issue-token).
+Token berlaku 900 detik dan tidak ada `refresh_token`. Detailnya ada di [Autentikasi](/autentikasi) dan [`issueToken`](/api/issue-token).
 
-## 2. Kirim permintaan sinkron
+## 2. Kirim request sync
 
 ```bash
 curl -X POST https://<host-poolrouter>/v1/endpoints/${ENDPOINT_ID}/sync \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
-    "input": { "NAMA_LGKP": "Budi Santoso", "NIK": "3201234567890001" },
+    "input": { "NAMA_LGKP": "Budi Santoso", "NIK": "0000000000000001" },
     "metadata": { "status_penerima_manfaat": "sesuai" }
   }'
 ```
 
-Respons 200 berisi `request_id`, `status` bernilai `done`, dan `hasil` per elemen yang Anda kirim, tanpa NIK. Field `input` dan `metadata` harus sesuai kontrak endpoint; ambil kontraknya lewat [`getEndpointKontrak`](/api/get-endpoint-kontrak). Field yang tidak dikenal ditolak 422.
+Response 200 berisi `request_id`, `status` bernilai `done`, dan `result` untuk setiap elemen yang Anda kirim, tanpa NIK. Isi `input` dan `metadata` harus sesuai contract endpoint, yang bisa Anda ambil lewat [`getEndpointContract`](/api/get-endpoint-contract). Server menolak field yang tidak dikenal dengan 422.
 
-Untuk pengiriman lewat antrean, lihat [Sinkron dan asinkron](/sync-vs-async).
+Untuk pengiriman lewat queue, baca [Sync dan async](/sync-vs-async).

@@ -27,7 +27,5 @@ ALTER TABLE client_webhook ADD CONSTRAINT ck_webhook_secret_lengkap CHECK (
 );
 
 -- DELETE grant: AC-24 says deleteWebhookAllowlistEntry removes a row idempotently.
-GRANT DELETE ON webhook_domain_allowlist TO pr_admin_api;
 
 -- SELECT grant: AC-23 allows PA to read their own client's webhook delivery log.
-GRANT SELECT ON webhook_log TO pr_admin_api;

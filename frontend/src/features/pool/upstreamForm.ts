@@ -1,4 +1,5 @@
 import type { Problem, UpstreamPool, UpstreamPoolConfig } from '../../api/client';
+import { batasDari, fieldDari, kodeDari } from '../../api/galat';
 
 /**
  * Model form upstream pool (S06b, ARC-102). `PUT /upstream-pools/{id}` adalah penggantian penuh:
@@ -38,7 +39,11 @@ export const NUMBER_RULES = {
 
 export type NumberField = keyof typeof NUMBER_RULES;
 
+/** Nama akun (ADR-0014 D1): 1 sampai 200 karakter, unik; kosong berarti server memakai `upstream-<id>` atau nama lama. */
+export const NAMA_MAKS = 200;
+
 export interface UpstreamDraft extends Record<NumberField, string> {
+  nama: string;
   provider_id: string;
   jendela_kuota: JendelaKuota;
   reset_kuota_zona: string;
@@ -49,6 +54,7 @@ export type DraftField = keyof UpstreamDraft;
 
 /** Urutan field di layar; fokus pindah ke field salah pertama menurut urutan ini. */
 export const FIELD_ORDER: readonly DraftField[] = [
+  'nama',
   'provider_id',
   'kuota_harian',
   'rate_limit_per_jam',
@@ -81,6 +87,7 @@ export type DraftErrors = Partial<Record<DraftField, FieldIssue>>;
 /** Bawaan KP-01 untuk field yang boleh dikosongkan di pool baru; tujuh field wajib tanpa bawaan. */
 export function emptyDraft(): UpstreamDraft {
   return {
+    nama: '',
     provider_id: '',
     kuota_harian: '',
     rate_limit_per_jam: '',
@@ -108,6 +115,7 @@ export function keFraksiPersen(fraksi: number): string {
 
 export function draftFromPool(pool: UpstreamPool): UpstreamDraft {
   return {
+    nama: pool.nama,
     provider_id: pool.provider_id,
     kuota_harian: String(pool.kuota_harian),
     rate_limit_per_jam: String(pool.rate_limit_per_jam),
@@ -159,6 +167,8 @@ export function toUpstreamConfig(draft: UpstreamDraft, mode: 'create' | 'update'
     num[field] = value;
   }
 
+  const nama = draft.nama.trim();
+  if (nama.length > NAMA_MAKS) errors.nama = { kode: 'nama_rentang', max: NAMA_MAKS };
   if (draft.provider_id === '') errors.provider_id = { kode: 'wajib' };
   if (draft.reset_kuota_zona.trim() === '') errors.reset_kuota_zona = { kode: 'wajib' };
 
@@ -198,6 +208,7 @@ export function toUpstreamConfig(draft: UpstreamDraft, mode: 'create' | 'update'
   return {
     ok: true,
     body: {
+      ...(nama !== '' && { nama }),
       provider_id: draft.provider_id,
       kuota_harian: n('kuota_harian'),
       rate_limit_per_jam: n('rate_limit_per_jam'),
@@ -227,14 +238,21 @@ export function serverErrors(problem: Problem | null): { fields: DraftErrors; la
   const fields: DraftErrors = {};
   let lainnya = 0;
   for (const err of problem?.errors ?? []) {
-    const name = err.field.replace(/^\/+/, '').split('/').pop() ?? err.field;
+    const name = fieldDari(err).replace(/^\/+/, '').split('/').pop() ?? fieldDari(err);
     const field = SERVER_FIELD[name] ?? (FIELD_ORDER as readonly string[]).find((f) => f === name);
     if (field === undefined) {
       lainnya += 1;
     } else {
+      const kode = kodeDari(err);
       fields[field as DraftField] = {
-        kode: 'server',
-        ...(err.batas !== undefined && { batas: err.batas }),
+        kode:
+          field === 'nama' && kode === 'sudah_dipakai'
+            ? kode
+            : field === 'nama' && kode === 'rentang'
+              ? 'nama_rentang'
+              : 'server',
+        ...(field === 'nama' && kode === 'rentang' && { max: NAMA_MAKS }),
+        ...(batasDari(err) !== undefined && { batas: batasDari(err) }),
       };
     }
   }

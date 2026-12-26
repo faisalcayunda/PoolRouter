@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::config::{Component, Config, RabbitmqConfig};
+use crate::config::{Config, RabbitmqConfig};
 
 /// Initialise JSON logging. The filter comes from `RUST_LOG` (default `info`).
 ///
@@ -139,15 +139,7 @@ pub struct DependencyReadiness {
 impl DependencyReadiness {
     /// Build the probe clients from the component configuration. Connections
     /// are lazy, so a dead dependency shows up in `/readyz`, not at startup.
-    pub fn from_config(component: Component, cfg: &Config) -> Result<Self, String> {
-        let role = *component
-            .db_roles()
-            .first()
-            .ok_or_else(|| "component has no database role".to_owned())?;
-        let password = cfg
-            .postgres
-            .password(role)
-            .ok_or_else(|| format!("missing password for the {} role", role.role_name()))?;
+    pub fn from_config(cfg: &Config) -> Result<Self, String> {
         let sslmode = cfg
             .postgres
             .sslmode
@@ -161,8 +153,8 @@ impl DependencyReadiness {
                     .host(&cfg.postgres.host)
                     .port(cfg.postgres.port)
                     .database(&cfg.postgres.name)
-                    .username(role.role_name())
-                    .password(password)
+                    .username(&cfg.postgres.user)
+                    .password(cfg.postgres.password())
                     .ssl_mode(sslmode),
             );
         let r = cfg
@@ -310,10 +302,13 @@ pub fn spawn_ready_server_with_liveness_on(
 /// pernah menerima apa pun. Bila proses sudah punya recorder global lain,
 /// `/metrics` memakai recorder kosong seperti sebelumnya.
 ///
+/// Publik supaya uji integrasi bisa membaca gauge yang diisi job (mis.
+/// `metrik_platform`) dari recorder proses yang sama dengan `/metrics`.
+///
 /// Recorder yang dipasang lewat `install_recorder` tidak punya upkeep
 /// sendiri; histogram akan tumbuh tanpa batas bila `run_upkeep` tidak
 /// dipanggil berkala. Harus dipanggil dari dalam runtime tokio.
-fn handle_metrik() -> PrometheusHandle {
+pub fn handle_metrik() -> PrometheusHandle {
     static HANDLE: std::sync::OnceLock<PrometheusHandle> = std::sync::OnceLock::new();
     HANDLE
         .get_or_init(|| match PrometheusBuilder::new().install_recorder() {
@@ -433,6 +428,18 @@ mod tests {
         }
     }
 
+    /// The probe server binds inside a spawned task. Wait until the port accepts a connection instead of guessing how long
+    /// that takes (a fixed sleep fails on a loaded host and wastes time on an idle one).
+    async fn tunggu_dengar(addr: &str) {
+        for _ in 0..500 {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{addr} tidak mendengarkan dalam 5 detik");
+    }
+
     #[tokio::test]
     async fn healthcheck_at_fails_without_listener() {
         let code = healthcheck_at("127.0.0.1:19191").await;
@@ -443,7 +450,7 @@ mod tests {
     async fn healthcheck_at_succeeds_when_readyz_serves_ok() {
         let addr = "127.0.0.1:19192";
         spawn_ready_server_on(addr, Arc::new(Ready));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         let code = healthcheck_at(addr).await;
         assert_eq!(code, ExitCode::SUCCESS);
     }
@@ -452,7 +459,7 @@ mod tests {
     async fn readyz_reports_down_dependency_but_healthz_stays_ok() {
         let addr = "127.0.0.1:19193";
         spawn_ready_server_on(addr, Arc::new(NotReady));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         assert_eq!(healthcheck_at(addr).await, ExitCode::FAILURE);
         let healthz = reqwest::get(format!("http://{addr}/healthz"))
             .await
@@ -471,7 +478,7 @@ mod tests {
     async fn healthz_gagal_bila_liveness_terpasang_melaporkan_mati() {
         let addr = "127.0.0.1:19194";
         spawn_ready_server_with_liveness_on(addr, Arc::new(Ready), Arc::new(Mati));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         let healthz = reqwest::get(format!("http://{addr}/healthz"))
             .await
             .unwrap();
@@ -486,7 +493,7 @@ mod tests {
         let addr = "127.0.0.1:19195";
         let status = crate::queue::StatusKonsumen::baru(Duration::from_secs(90));
         spawn_ready_server_with_liveness_on(addr, Arc::new(Ready), status);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         let healthz = reqwest::get(format!("http://{addr}/healthz"))
             .await
             .unwrap();
@@ -500,7 +507,7 @@ mod tests {
         let addr = "127.0.0.1:19199";
         spawn_ready_server_on(addr, Arc::new(Ready));
         metrics::gauge!("poolrouter_uji_runtime_metrics").set(42.0);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         let badan = reqwest::get(format!("http://{addr}/metrics"))
             .await
             .unwrap()
@@ -518,14 +525,14 @@ mod tests {
         // Worker mati tetapi dependensi siap: liveness gagal, readiness lolos.
         let addr = "127.0.0.1:19196";
         spawn_ready_server_with_liveness_on(addr, Arc::new(Ready), Arc::new(Mati));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         assert_eq!(liveness_at(addr).await, ExitCode::FAILURE);
         assert_eq!(healthcheck_at(addr).await, ExitCode::SUCCESS);
 
         // Dependensi turun tetapi proses hidup: liveness tetap lolos.
         let addr = "127.0.0.1:19197";
         spawn_ready_server_on(addr, Arc::new(NotReady));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tunggu_dengar(addr).await;
         assert_eq!(liveness_at(addr).await, ExitCode::SUCCESS);
         assert_eq!(healthcheck_at(addr).await, ExitCode::FAILURE);
 

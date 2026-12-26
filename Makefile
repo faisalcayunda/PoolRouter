@@ -24,15 +24,24 @@ COMPOSE_PROFILES ?=
 EFF_PROFILES := $(if $(COMPOSE_PROFILES),$(COMPOSE_PROFILES),$(if $(filter dev,$(ENV)),bundled-infra,))
 PROFILE_ARGS := $(addprefix --profile ,$(EFF_PROFILES))
 # Provider P3 (Docker Compose v2 dari container). Variabel ini hanya dibaca oleh podman.
-# Provider membaca file env dan direktori secret dari luar repo lewat mount read-only.
-SECRETS_DIR := $(shell sed -n 's/^POOLROUTER_SECRETS_DIR=//p' "$(ENV_FILE)" 2>/dev/null | head -n 1)
-EXTRA_MOUNTS := $(abspath $(dir $(ENV_FILE))):$(SECRETS_DIR)
+# Provider membaca file env dari luar repo lewat mount read-only. Secret ada di file env itu (ADR-0013),
+# jadi tidak ada direktori secret lagi.
+EXTRA_MOUNTS := $(abspath $(dir $(ENV_FILE)))
 COMPOSE_ENV := PODMAN_COMPOSE_PROVIDER=$(CURDIR)/$(COMPOSE_DIR)/bin/compose-provider POOLROUTER_EXTRA_MOUNTS=$(EXTRA_MOUNTS)
 COMPOSE := $(COMPOSE_ENV) $(CONTAINER_ENGINE) compose -p $(PROJECT) $(COMPOSE_FILES) --env-file $(ENV_FILE)
 LINT_ENV_FILES := $(COMPOSE_DIR)/env/dev.env.example
 IMAGE_TAG ?= dev
 
-.PHONY: check-env compose-up compose-down compose-ps compose-logs compose-config compose-migrate compose-seed compose-lint compose-test-dind image image-frontend image-postgres e2e-api-asli
+.PHONY: dev-env check-env compose-up compose-down compose-ps compose-logs compose-config compose-bootstrap compose-migrate compose-first-run compose-seed compose-lint compose-test-dind image image-frontend image-docs image-postgres e2e-api-asli
+
+# dev-env: tulis file env dev lengkap ke OUT dengan nilai acak (mode 0600). OUT wajib diisi eksplisit dan harus di luar
+# repositori (skrip menolak path di dalam repo); menolak menimpa file yang ada. Pakai file itu lewat ENV_FILE=<OUT>.
+# Untuk direktori secret lama (mempertahankan KEK, kunci HMAC, dan password role): scripts/dev-env.sh from-dir.
+OUT ?=
+dev-env:
+	@test "$(ENV)" = dev || { echo "dev-env hanya untuk ENV=dev; untuk staging dan prod isi file env di host target" >&2; exit 2; }
+	@test -n "$(OUT)" || { echo "dev-env: isi OUT=<path file env di luar repositori>, mis. make dev-env OUT=<dir>/dev.env" >&2; exit 2; }
+	sh scripts/dev-env.sh gen "$(OUT)"
 
 check-env:
 	@case "$(ENV)" in dev|staging|prod) ;; *) echo "ENV harus dev, staging, atau prod" >&2; exit 2 ;; esac
@@ -45,15 +54,41 @@ compose-config: check-env
 	$(COMPOSE) --profile '*' config -q
 
 # COMPOSE_UP_SERVICES: bila diisi, hanya service itu (dan dependensinya) yang dinaikkan; kosong = semua.
+# COMPOSE_UP_FLAGS: flag tambahan untuk `up`, mis. `--no-deps` (melewati db-bootstrap dan migrate; hanya untuk rollback
+# ke image yang belum punya penjaga skema, lihat docs/runbook/deploy.md).
+# `up` menjalankan db-bootstrap (hanya bundled-infra) lalu migrate lebih dulu; service aplikasi baru naik bila
+# migrate exit 0. Perlu POSTGRES_PASSWORD dan POOLROUTER_DB_PASSWORD di file env pada setiap `up`.
 COMPOSE_UP_SERVICES ?=
+COMPOSE_UP_FLAGS ?=
 compose-up: check-env
-	$(COMPOSE) $(PROFILE_ARGS) up -d --wait $(COMPOSE_UP_SERVICES)
+	$(COMPOSE) $(PROFILE_ARGS) up -d --wait $(COMPOSE_UP_FLAGS) $(COMPOSE_UP_SERVICES)
 
-# compose-migrate: jalankan setelah compose-up (bundled-infra sudah healthy). Tidak menaikkan app.
+# compose-bootstrap: hanya bundled-infra (dev dan uji). Menjalankan service `db-bootstrap` (backend/db/bootstrap.sh) dengan
+# superuser bundel (`POSTGRES_PASSWORD`): membuat satu login POOLROUTER_DB_USER bila belum ada, mengganti passwordnya dari
+# POOLROUTER_DB_PASSWORD, menyerahkan database kepadanya, dan mencabut hak PUBLIC. `compose-up` sudah menjalankannya di
+# setiap `up`. Staging dan prod tidak memakai target ini: login dan database dibuat Infrastruktur (docs/runbook/deploy.md).
+compose-bootstrap: check-env
+	$(COMPOSE) $(PROFILE_ARGS) run --rm db-bootstrap
+
+# compose-migrate: menerapkan migrasi skema (service `migrate`, akun database yang sama dengan aplikasi). Sejak migrate ikut setiap
+# `up`, target ini hanya untuk menjalankannya sendirian (mis. memeriksa hasilnya sebelum menaikkan app). Aman diulang
+# dan aman untuk upgrade staging dan PoC `ENV=prod`: tidak menyentuh role, password, atau kepemilikan database.
+# Bila POOLROUTER_BOOTSTRAP_ADMIN_USERNAME dan POOLROUTER_BOOTSTRAP_ADMIN_PASSWORD terisi di file env dan tabel
+# `admin_user` masih kosong, job ini juga membuat platform_admin pertama (ADR-0013); selain itu hanya skema.
+# Di volume baru login harus ada lebih dulu (bundled-infra: `compose-up` atau `compose-bootstrap`). Tidak menaikkan app.
 compose-migrate: check-env
-	$(COMPOSE) $(PROFILE_ARGS) --profile migrate run --rm migrate
+	$(COMPOSE) $(PROFILE_ARGS) run --rm migrate
 
-# compose-seed: seed sintetis di compose dev (ARC-237). Jalankan setelah compose-migrate. Profil `cli`
+# compose-first-run: pintasan dev, compose-bootstrap lalu compose-migrate (tanpa menaikkan app; `compose-up` sudah
+# melakukan keduanya sebelum app). Hanya ENV=dev,
+# supaya tidak pernah ikut jalan di staging atau prod. Resep memanggil dua target lewat $(SUBMAKE) agar `make -n`
+# tidak menjalankan apa pun.
+compose-first-run: check-env
+	@test "$(ENV)" = dev || { echo "compose-first-run hanya untuk ENV=dev; di lingkungan lain jalankan compose-bootstrap lalu compose-migrate satu per satu" >&2; exit 2; }
+	$(SUBMAKE) compose-bootstrap
+	$(SUBMAKE) compose-migrate
+
+# compose-seed: seed sintetis di compose dev (ARC-237). `run backend-cli` menunggu migrate (menjalankannya bila perlu). Profil `cli`
 # memakai image backend yang memuat backend-cli. Hanya ENV=dev; di luar itu backend-cli menolak juga.
 compose-seed: check-env
 	@test "$(ENV)" = dev || { echo "compose-seed hanya untuk ENV=dev" >&2; exit 2; }
@@ -102,6 +137,18 @@ image-frontend:
 	@test -f frontend/Containerfile || { echo "frontend/Containerfile tidak ada" >&2; exit 2; }
 	$(CONTAINER_ENGINE) build -f frontend/Containerfile -t localhost/poolrouter-frontend:$(IMAGE_TAG) frontend
 
+# image-docs: image situs dokumentasi API downstream (docs-site/, nginx, port 8080, path /docs/). Konteks = akar repo
+# karena build membaca backend/openapi dan docs/masalah.md; daftar-izin konteks ada di docs-site/.dockerignore (Podman lewat
+# --ignorefile, Docker lewat Containerfile.dockerignore). DOCS_BASE_URL (bawaan /docs/) dan DOCS_SITE_URL terkunci saat build.
+# CONTAINER_LABEL (mis. arctiva.issue=ARC-<n>) memberi label pada image.
+DOCS_BASE_URL ?=
+DOCS_SITE_URL ?=
+image-docs:
+	@test -f docs-site/Containerfile || { echo "docs-site/Containerfile tidak ada" >&2; exit 2; }
+	$(CONTAINER_ENGINE) build $(if $(CONTAINER_LABEL),--label $(CONTAINER_LABEL)) $(if $(filter podman,$(CONTAINER_ENGINE)),--ignorefile docs-site/.dockerignore) \
+		$(if $(DOCS_BASE_URL),--build-arg DOCS_BASE_URL=$(DOCS_BASE_URL)) $(if $(DOCS_SITE_URL),--build-arg DOCS_SITE_URL=$(DOCS_SITE_URL)) \
+		-f docs-site/Containerfile -t localhost/poolrouter-docs:$(IMAGE_TAG) .
+
 # image-postgres: image PostgreSQL 17 + pgBackRest (deploy/compose/backup/), konteks folder itu.
 # ARC_ISSUE (mis. ARC-215) memberi label arctiva.issue pada image.
 image-postgres:
@@ -119,7 +166,7 @@ STACKS := backend $(if $(wildcard frontend/Makefile),frontend)
 help:
 	@echo "gate resmi: make setup test lint RUNNER=<podman|docker> FRONTEND_RUNNER=<podman|docker> CONTAINER_LABEL=arctiva.issue=ARC-<n>"
 	@echo "runner: podman (Mac Operator) atau docker bila ada; pakai runner kontainer yang tersedia."
-	@echo "targets: setup test lint fmt clean (gate repo, delegasi ke stack); test-dry-run (uji regresi make -n, tanpa Docker); test-image-cli (biner di image backend); compose-up compose-down compose-ps compose-logs compose-config compose-migrate compose-seed compose-lint compose-test-dind image image-frontend"
+	@echo "targets: setup test lint fmt clean (gate repo, delegasi ke stack); test-dry-run (uji regresi make -n, tanpa Docker); test-image-cli (biner di image backend); dev-env (file env dev berisi secret acak); compose-up compose-down compose-ps compose-logs compose-config compose-bootstrap compose-migrate compose-first-run compose-seed compose-lint compose-test-dind image image-frontend image-docs"
 	@echo "Push: tidak ada push langsung ke main. Branch agent/<ID>-<slug> -> PR ke main -> merge Operator (CLAUDE.md)."
 
 # push-main: sengaja menolak. Aturan repo tidak mengizinkan push langsung ke main, dan jalur push

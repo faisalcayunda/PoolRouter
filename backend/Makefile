@@ -92,7 +92,7 @@ WORK_DIR := $(if $(filter podman docker,$(RUNNER)),/work,$(CURDIR))
 # Repo root on the execution side (/repo is the read-only mount in the podman container).
 REPO_DIR := $(if $(filter podman docker,$(RUNNER)),/repo,$(CURDIR)/..)
 
-.PHONY: help check-label check-disk clean-shared clean-cache-shared setup test test-rust test-nik db-test uji-pg uji-pg-cargo uji-pg-worker uji-pg-cargo-worker uji-lua uji-redis uji-redis-cargo uji-amqp uji-amqp-cargo lua-rakit lua-rakit-check lint fmt clean openapi openapi-check uji-image-cli
+.PHONY: help check-label check-disk clean-shared clean-cache-shared setup test test-rust test-nik test-secret-sh db-test uji-pg uji-pg-cargo uji-pg-worker uji-pg-cargo-worker uji-pg-mfa uji-pg-cargo-mfa uji-lua uji-redis uji-redis-cargo uji-amqp uji-amqp-cargo lua-rakit lua-rakit-check lint fmt clean openapi openapi-check uji-image-cli
 
 # Podman toolchain containers must carry the owning issue label, so untracked containers cannot appear (SHAA-222).
 # Docker lane: cek ruang kosong sebelum target apa pun yang memakai container (SHAA-373).
@@ -150,7 +150,12 @@ UJI_KONTAINER := db-test uji-pg uji-lua uji-redis uji-amqp
 test-nik:
 	sh ../scripts/cek-nik-sintetis.sh
 
-test: uji-image-cli test-rust test-nik $(UJI_KONTAINER)
+# test-secret-sh: penanganan secret di sisi shell (bootstrap.sh, entrypoint dan drill backup, dev-env.sh, scan-secrets.sh).
+# Skrip shell murni di host, tanpa kontainer dan tanpa PostgreSQL.
+test-secret-sh:
+	sh ../scripts/test-secret-sh.sh
+
+test: uji-image-cli test-rust test-nik test-secret-sh $(UJI_KONTAINER)
 
 # Containerfile membangun dan memasang semua biner termasuk backend-cli (ARC-236). Statis: tanpa engine,
 # jadi tidak tergantung RUNNER. Pemeriksaan di dalam image: `make test-image-cli IMAGE=...` dari akar repo.
@@ -175,17 +180,19 @@ uji-pg: check-label $(CHECK_DISK)
 	CONTAINER_ENGINE=$(DB_ENGINE) ARC_ISSUE=$(patsubst arctiva.issue=%,%,$(CONTAINER_LABEL)) \
 	sh db/test/uji-pg.sh "$(SUBMAKE) uji-pg-cargo RUNNER=$(RUNNER) CONTAINER_LABEL=$(CONTAINER_LABEL)"
 
-uji-pg-cargo: BUILD_LOCK_OPTS += --network host -e POOLROUTER_TEST_DATABASE_URL -e POOLROUTER_TEST_DATABASE_URL_API -e POOLROUTER_TEST_DATABASE_URL_SU -e POOLROUTER_TEST_DATABASE_URL_CONTROLLER -e POOLROUTER_TEST_DATABASE_URL_WEBHOOK -e POOLROUTER_TEST_REDIS
+uji-pg-cargo: BUILD_LOCK_OPTS += --network host -e POOLROUTER_TEST_DATABASE_URL -e POOLROUTER_TEST_DATABASE_URL_API -e POOLROUTER_TEST_DATABASE_URL_OWNER -e POOLROUTER_TEST_DATABASE_URL_SU -e POOLROUTER_TEST_DATABASE_URL_CONTROLLER -e POOLROUTER_TEST_DATABASE_URL_WEBHOOK -e POOLROUTER_TEST_REDIS
 uji-pg-cargo: BUILD_LOCK_OPTS += -e POOLROUTER_TEST_DATABASE_URL_WORKER
 # ARC-211: penyusun data balikan diuji sebagai pr_job_balikan (WORKER sudah dipakai pr_worker, ARC-71).
 uji-pg-cargo: BUILD_LOCK_OPTS += -e POOLROUTER_TEST_DATABASE_URL_JOB_BALIKAN
+# BE-4: job arsip dan worker restore diuji sebagai pr_job_arsip dan pr_restore.
+uji-pg-cargo: BUILD_LOCK_OPTS += -e POOLROUTER_TEST_DATABASE_URL_JOB_ARSIP -e POOLROUTER_TEST_DATABASE_URL_RESTORE
 uji-pg-cargo: check-label $(CHECK_DISK)
 	# Bootstrap backend-cli wajib paling awal: hanya sah saat admin_user masih kosong (ARC-55).
 	$(HEAVY) cargo test --locked -p poolrouter-cli --test cli_bootstrap_pg -- --ignored --test-threads=1 --nocapture
 	$(HEAVY) cargo test --locked -p poolrouter-cli --test cli_pg -- --ignored --test-threads=1 --nocapture
 	$(HEAVY) cargo test --locked -p poolrouter-cli --test cli_urai_pg -- --ignored --test-threads=1 --nocapture
-	$(HEAVY) cargo test --locked -p poolrouter-core --test sesi_store_pg --test mfa_store_pg --test rencana_alokasi --test penyusun_pg --test balikan_handler_pg -p poolrouter-adapter-provider --test secret_pg -p poolrouter-webserver --test admin_sesi_pg --test admin_secret_pg --test admin_client_pg --test admin_provider_pg --test admin_log_pg --test admin_k20_pg --test admin_mfa_pg --test admin_k20_client_http_pg --test downstream_permintaan_pg --test admin_pool_pg --test admin_endpoint_pg -- --ignored --test-threads=1 --nocapture
-	$(HEAVY) cargo test --locked -p poolrouter-webserver --test downstream_konfigurasi_pg -- --test-threads=1 --nocapture
+	$(HEAVY) cargo test --locked -p poolrouter-core --test sesi_store_pg --test skema_pg --test mfa_store_pg --test rencana_alokasi --test penyusun_pg --test balikan_handler_pg -p poolrouter-adapter-provider --test secret_pg -p poolrouter-webserver --test admin_sesi_pg --test admin_secret_pg --test admin_client_pg --test admin_provider_pg --test admin_log_pg --test admin_k20_pg --test admin_mfa_pg --test admin_mfa_mandiri_pg --test admin_oidc_pg --test admin_pengguna_pg --test admin_k20_client_http_pg --test downstream_permintaan_pg --test admin_pool_pg --test admin_endpoint_pg --test admin_dashboard_pg --test admin_alert_pg --test admin_arsip_pg -- --ignored --test-threads=1 --nocapture
+	$(HEAVY) cargo test --locked -p poolrouter-webserver --test downstream_konfigurasi_pg -- --include-ignored --test-threads=1 --nocapture
 	$(HEAVY) cargo test --locked -p poolrouter-controller -- --ignored --test-threads=1 --nocapture
 	$(HEAVY) cargo test --locked -p poolrouter-worker -- --ignored --test-threads=1 --nocapture
 
@@ -196,8 +203,18 @@ uji-pg-worker: check-label $(CHECK_DISK)
 	sh db/test/uji-pg.sh "$(SUBMAKE) uji-pg-cargo-worker RUNNER=$(RUNNER) CONTAINER_LABEL=$(CONTAINER_LABEL)"
 
 uji-pg-cargo-worker: BUILD_LOCK_OPTS += --network host -e POOLROUTER_TEST_DATABASE_URL_SU -e POOLROUTER_TEST_DATABASE_URL_WORKER -e POOLROUTER_TEST_REDIS
+uji-pg-cargo-worker: BUILD_LOCK_OPTS += -e POOLROUTER_TEST_DATABASE_URL_JOB_ARSIP -e POOLROUTER_TEST_DATABASE_URL_RESTORE
 uji-pg-cargo-worker: check-label $(CHECK_DISK)
 	$(HEAVY) cargo test --locked -p poolrouter-worker -- --include-ignored --test-threads=1 --nocapture
+
+# Uji MFA, SSO dan login admin saja (ADR-0011), untuk iterasi terarah. `uji-pg-cargo` tetap menjalankan berkas yang sama.
+uji-pg-mfa: check-label $(CHECK_DISK)
+	CONTAINER_ENGINE=$(DB_ENGINE) ARC_ISSUE=$(patsubst arctiva.issue=%,%,$(CONTAINER_LABEL)) \
+	sh db/test/uji-pg.sh "$(SUBMAKE) uji-pg-cargo-mfa RUNNER=$(RUNNER) CONTAINER_LABEL=$(CONTAINER_LABEL)"
+
+uji-pg-cargo-mfa: BUILD_LOCK_OPTS += --network host -e POOLROUTER_TEST_DATABASE_URL -e POOLROUTER_TEST_DATABASE_URL_SU -e POOLROUTER_TEST_REDIS
+uji-pg-cargo-mfa: check-label $(CHECK_DISK)
+	$(HEAVY) cargo test --locked -p poolrouter-webserver --test admin_mfa_pg --test admin_mfa_mandiri_pg --test admin_oidc_pg --test admin_sesi_pg --no-fail-fast -- --ignored --test-threads=1 --nocapture
 
 # Lua quota scripts (SHAA-195). `lua/` holds sources with `-- sisip:` markers;
 # `scripts/rakit-lua.sh` inlines `potongan/*.lua` into `rakitan/*.lua`, and that

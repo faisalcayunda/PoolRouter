@@ -48,10 +48,10 @@ pub(super) async fn get_webhook_config(
     Path(client_id): Path<Uuid>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN, "getWebhookConfig").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
     pastikan_milik(&peminta, client_id)?;
 
-    let baris: Option<(String, bool, Option<i64>)> = sqlx::query_as(
+    // A row created by rotate-first has webhook_url NULL but a secret; a missing row is still 404.
+    let baris: Option<(Option<String>, bool, Option<i64>)> = sqlx::query_as(
         "SELECT webhook_url, aktif, secret_versi::bigint FROM client_webhook WHERE client_id = $1",
     )
     .bind(client_id)
@@ -65,7 +65,9 @@ pub(super) async fn get_webhook_config(
     Ok((
         StatusCode::OK,
         axum::Json(WebhookConfig {
-            webhook_url: Some(webhook_url),
+            // Omitted from the wire when the address is not set yet (rotate-first); the schema marks
+            // `webhook_url` as nullable and not required, and the client reads it as empty.
+            webhook_url,
             aktif,
             secret_versi,
         }),
@@ -83,14 +85,23 @@ pub(super) async fn put_webhook_config(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(client_id): Path<Uuid>,
-    axum::Json(body): axum::Json<PutWebhookBody>,
+    body: super::gerbang::JsonGerbang<PutWebhookBody>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN, "putWebhookConfig").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    // The URL decides where the signed deliveries (with NIK) go, so this is a step-up operation (ADR-0011 item 6),
+    // checked before the ownership check, the body and any lookup: a refusal costs nothing.
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     pastikan_milik(&peminta, client_id)?;
+    let body = body.ambil()?;
     ada_client(&s, client_id).await?;
-    periksa_https(&body.webhook_url)?;
-    periksa_allowlist(&s, &body.webhook_url).await?;
+    periksa_skema(&body.webhook_url)?;
+    let host = host_url(&body.webhook_url)?;
+    // The allowlist gates turning a webhook on. Turning it off must stay possible
+    // for a host the platform admin has since removed, otherwise the owner cannot
+    // stop the `ditolak_allowlist` failures; the sender skips inactive configs.
+    if body.aktif {
+        periksa_allowlist(&s, &host).await?;
+    }
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
     let secret_versi: Option<i64> = sqlx::query_scalar(
@@ -142,20 +153,27 @@ pub(super) async fn rotate_webhook_secret(
     Path(client_id): Path<Uuid>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN, "rotateWebhookSecret").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     pastikan_milik(&peminta, client_id)?;
+    // An unknown client is still 404 (before, the absent config row gave 404; now the row may be inserted,
+    // so check the client explicitly or the FK would surface as a 500).
+    ada_client(&s, client_id).await?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
-    let lama: Option<Option<i64>> = sqlx::query_scalar(
-        "SELECT secret_versi::bigint FROM client_webhook WHERE client_id = $1 FOR UPDATE",
+    // Lock an existing row, or create it. Rotate-first (owner decision 2026-11-24 B): a client may fetch the
+    // signing secret before it saves an address, so the row is inserted with webhook_url NULL, aktif=false.
+    // The no-op UPDATE on a hit takes the row lock the old `FOR UPDATE` took, keeping rotations serialized.
+    let lama: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO client_webhook (client_id, aktif, diubah_oleh) \
+         VALUES ($1, false, $2) \
+         ON CONFLICT (client_id) DO UPDATE SET diubah_oleh = client_webhook.diubah_oleh \
+         RETURNING secret_versi::bigint",
     )
     .bind(client_id)
-    .fetch_optional(&mut *tx)
+    .bind(peminta.pengguna_id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| galat_db(&e))?;
-    let Some(lama) = lama else {
-        return Err(Galat::tidak_ditemukan());
-    };
 
     let versi = lama.unwrap_or(0) + 1;
     let secret = buat_secret_webhook().map_err(|_| Galat::layanan())?;
@@ -221,7 +239,6 @@ pub(super) async fn list_webhook_log(
     Query(params): Query<ListLogQuery>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN, "listWebhookLog").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
     pastikan_milik(&peminta, client_id)?;
     ada_client(&s, client_id).await?;
 
@@ -235,7 +252,9 @@ pub(super) async fn list_webhook_log(
                 batas: Some(other.len() as f64),
             }]));
         }
-        None => (true, true),
+        // No filter means both outcomes. The two flags are filters, not selections:
+        // `true` keeps only that outcome, so neither flag means everything.
+        None => (false, false),
     };
     let (dari, sampai) = (params.dari, params.sampai);
     let kursor = params
@@ -311,19 +330,38 @@ async fn ada_client(s: &AdminState, client_id: Uuid) -> Result<(), Galat> {
     Ok(())
 }
 
-fn periksa_https(webhook_url: &str) -> Result<(), Galat> {
+/// The address scheme must be `http` or `https` (owner decision 2026-11-24: plain http is now allowed in
+/// every environment). Anything else, including a missing scheme, is rejected with `webhook_not_https`;
+/// the code keeps its original wire value so existing clients and the contract do not churn.
+fn periksa_skema(webhook_url: &str) -> Result<(), Galat> {
     let parsed = webhook_url.parse::<axum::http::Uri>().ok();
-    if parsed.as_ref().and_then(|u| u.scheme_str()) != Some("https") {
+    if !matches!(
+        parsed.as_ref().and_then(|u| u.scheme_str()),
+        Some("http" | "https")
+    ) {
         return Err(Galat::baru(
             StatusCode::UNPROCESSABLE_ENTITY,
             ProblemKodeAdmin::WebhookTidakHttps,
         ));
     }
+    // Userinfo (`https://user:pass@host`) would be stored and returned in clear and
+    // is never needed: the receiver is authenticated by the HMAC signature.
+    if parsed
+        .as_ref()
+        .and_then(|u| u.authority())
+        .is_some_and(|a| a.as_str().contains('@'))
+    {
+        return Err(galat_validasi(vec![FieldError {
+            field: "webhook_url",
+            kode: "format",
+            batas: None,
+        }]));
+    }
     Ok(())
 }
 
-async fn periksa_allowlist(s: &AdminState, webhook_url: &str) -> Result<(), Galat> {
-    let host = webhook_url
+fn host_url(webhook_url: &str) -> Result<String, Galat> {
+    webhook_url
         .parse::<axum::http::Uri>()
         .ok()
         .and_then(|u| u.host().map(str::to_lowercase))
@@ -332,11 +370,14 @@ async fn periksa_allowlist(s: &AdminState, webhook_url: &str) -> Result<(), Gala
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ProblemKodeAdmin::WebhookTidakHttps,
             )
-        })?;
+        })
+}
+
+async fn periksa_allowlist(s: &AdminState, host: &str) -> Result<(), Galat> {
     let jumlah: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM webhook_domain_allowlist WHERE domain = $1 AND aktif",
     )
-    .bind(&host)
+    .bind(host)
     .fetch_one(&s.pool)
     .await
     .map_err(|e| galat_db(&e))?;
@@ -395,7 +436,16 @@ fn kelas_dari_db(kelas: &str) -> KelasErrorWebhook {
         "rate_limit_provider" => KelasErrorWebhook::RateLimitProvider,
         "respons_tidak_valid" => KelasErrorWebhook::ResponsTidakValid,
         "tls" => KelasErrorWebhook::Tls,
-        _ => KelasErrorWebhook::ProviderSementara,
+        "provider_sementara" => KelasErrorWebhook::ProviderSementara,
+        "domain_tidak_diizinkan" => KelasErrorWebhook::DomainTidakDiizinkan,
+        "ip_terlarang" => KelasErrorWebhook::IpTerlarang,
+        "redirect_ditolak" => KelasErrorWebhook::RedirectDitolak,
+        "http_bukan_2xx" => KelasErrorWebhook::HttpBukan2xx,
+        "gagal_jaringan" => KelasErrorWebhook::GagalJaringan,
+        "klaim_kedaluwarsa" => KelasErrorWebhook::KlaimKedaluwarsa,
+        "dekripsi_gagal" => KelasErrorWebhook::DekripsiGagal,
+        // `gagal_internal` and any value a newer sender writes that this build does not know yet.
+        _ => KelasErrorWebhook::GagalInternal,
     }
 }
 

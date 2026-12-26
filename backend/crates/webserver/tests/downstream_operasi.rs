@@ -17,25 +17,25 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use chrono::Utc;
-use poolrouter_core::kuota::store::HasilToken;
+use poolrouter_core::kuota::store::{HasilIntake, HasilToken};
 use poolrouter_core::retry::ErrorClass;
-use poolrouter_core::status_api::StatusInternal;
+use poolrouter_core::rute::{AcakRuteAwsLc, KursorRute, StrategiRute};
+use poolrouter_core::status_api::{StatusInternal, failure_reason_api};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 
 use poolrouter_adapter_provider::dokumen::DokumenProvider;
-use poolrouter_webserver::api::downstream::HasilElemen;
 use poolrouter_webserver::api::downstream_sesi::{
     DownstreamState, KunciIdempoten, OperasiDownstream, TUNGGU_TOKEN_SYNC, router,
 };
-use poolrouter_webserver::api::enums::{JenisObjek, StatusHasil};
+use poolrouter_webserver::api::enums::ObjectKind;
 use poolrouter_webserver::downstream::downstream_sesi::SesiKlien;
 use poolrouter_webserver::downstream::downstream_sesi::fake::FakeSession;
 use poolrouter_webserver::downstream::downstream_sesi::{Fut as DFut, GalatDownstream, Hasil};
 use poolrouter_webserver::downstream::intake::{FieldInputKontrak, FieldMetadataKontrak};
-use poolrouter_webserver::downstream::kuota_gerbang::fake::{FakeKuota, status_token};
+use poolrouter_webserver::downstream::kuota_gerbang::fake::{FakeKuota, SkripAkun, status_token};
 use poolrouter_webserver::downstream::pemanggil::{
     HasilProvider, Kirim, KlienProvider, PanggilanProvider, PanggilanSiap, PemanggilHttp,
     PemanggilProvider, SumberPanggilan, Transport,
@@ -43,7 +43,7 @@ use poolrouter_webserver::downstream::pemanggil::{
 use poolrouter_webserver::downstream::pengenal::{Fut, GalatPengenal, PengenalDownstream};
 use poolrouter_webserver::downstream::permintaan::fake::{FakePermintaan, baris_kosong};
 use poolrouter_webserver::downstream::permintaan::{
-    HasilPanggilan, Mode, PoolRute, RantaiEndpoint,
+    HasilPanggilan, Mode, PoolRute, RantaiEndpoint, ResponsPassthrough,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -86,6 +86,7 @@ impl PemanggilProvider for PemanggilTetap {
                     HasilProvider {
                         hasil,
                         response_payload: None,
+                        retry_after: None,
                     }
                 })
             });
@@ -114,6 +115,7 @@ fn rantai(endpoint: Uuid) -> RantaiEndpoint {
                 nama: n.to_owned(),
                 tipe: "string".to_owned(),
                 wajib: false,
+                aturan: None,
             })
             .collect(),
         field_metadata: vec![
@@ -141,7 +143,10 @@ fn rantai(endpoint: Uuid) -> RantaiEndpoint {
             retry_rasio: 0.1,
             retry_min_per_jam: 20,
             parameter_dispatch: json!({}),
+            prioritas_rute: 1,
+            bobot: 1,
         }],
+        strategi_rute: StrategiRute::Urutan,
         limiter_burst: 20,
         limiter_isi_ulang_mikro: 1_000_000,
     }
@@ -203,6 +208,8 @@ impl Uji {
             pemanggil,
             kunci_idempoten: KunciIdempoten::baru(b"kunci-hmac-sintetis"),
             tunggu_token_sync: TUNGGU_TOKEN_SYNC,
+            acak: Arc::new(AcakRuteAwsLc),
+            kursor: KursorRute::baru(),
         });
         let app = router(Arc::new(DownstreamState {
             pengenal: Arc::new(PengenalTetap(klien)),
@@ -337,7 +344,7 @@ async fn idempoten_sama_200_tanpa_baris_dan_tanpa_kuota_beda_422() {
     beda["input"]["NAMA_LGKP"] = json!("Nama Lain Sintetis");
     let (s3, _, v3) = u.asinkron(&beda, Some("kunci-001")).await;
     assert_eq!(s3, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(v3["kode"], "idempotency_key_konflik");
+    assert_eq!(v3["code"], "idempotency_key_conflict");
     assert_eq!(u.jumlah_baris(), 1, "konflik tanpa baris");
     assert_eq!(u.kuota.hitung.lock().unwrap().penolakan, 1);
 }
@@ -347,7 +354,7 @@ async fn idempotency_key_tidak_sah_400_tanpa_baris() {
     let u = Uji::baru();
     let (s, _, v) = u.asinkron(&body_sah(), Some("ada spasi")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(v["kode"], "validasi_gagal");
+    assert_eq!(v["code"], "validation_error");
     assert_eq!(u.jumlah_baris(), 0);
 }
 
@@ -360,8 +367,18 @@ async fn field_tak_dikenal_422_baris_rejected_tanpa_input_dan_tanpa_kuota() {
     let (s, h, v) = u.asinkron(&b, Some("kunci-002")).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     no_store(&h);
-    assert_eq!(v["kode"], "validasi_gagal");
-    assert_eq!(v["errors"][0]["field"], "TRESHOLD");
+    assert_eq!(v["code"], "validation_error");
+    assert!(v.get("kode").is_none() && v.get("type").is_none(), "{v}");
+    assert_eq!(v["detail"], "The request has 1 validation error.");
+    assert_eq!(v["errors"][0]["loc"], json!(["input", "TRESHOLD"]));
+    assert_eq!(v["errors"][0]["type"], "extra_forbidden");
+    assert_eq!(
+        v["errors"][0]["msg"],
+        "TRESHOLD is not an input element of this endpoint"
+    );
+    for terlarang in ["kode", "code", "field", "message", "input"] {
+        assert!(v["errors"][0].get(terlarang).is_none(), "{v}");
+    }
     assert!(!v.to_string().contains(NIK), "NIK tidak ada di body error");
     let semua = u.permintaan.semua();
     assert_eq!(semua.len(), 1);
@@ -386,7 +403,7 @@ async fn body_bukan_json_400_baris_dengan_metadata_kosong() {
         .kirim(Method::POST, &path, Some(b"{\"input\": ".to_vec()), None)
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(v["kode"], "validasi_gagal");
+    assert_eq!(v["code"], "validation_error");
     let semua = u.permintaan.semua();
     assert_eq!(semua[0].1.reject_http, Some(400));
     assert_eq!(semua[0].1.metadata, json!({}));
@@ -401,10 +418,14 @@ async fn limiter_habis_429_penolakan_berlebih_tanpa_baris() {
     b["input"]["PASSWORD"] = json!("x");
     let (s, h, v) = u.asinkron(&b, None).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(v["kode"], "penolakan_berlebih");
+    assert_eq!(v["code"], "too_many_rejections");
     assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "2");
     let kunci: Vec<&String> = v.as_object().unwrap().keys().collect();
-    assert_eq!(kunci.len(), 4, "body hanya empat field: {v}");
+    assert_eq!(
+        kunci.len(),
+        4,
+        "body hanya status, title, code, detail: {v}"
+    );
     assert_eq!(u.jumlah_baris(), 0);
 }
 
@@ -415,7 +436,7 @@ async fn kuota_habis_429_dengan_retry_after_dan_baris() {
     *u.kuota.kuota.lock().unwrap() = 0;
     let (s, h, v) = u.asinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(v["kode"], "kuota_habis");
+    assert_eq!(v["code"], "quota_exhausted");
     assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "42");
     let semua = u.permintaan.semua();
     assert_eq!(semua[0].1.reject_reason, Some("kuota_habis"));
@@ -426,19 +447,19 @@ async fn kuota_habis_429_dengan_retry_after_dan_baris() {
 async fn endpoint_nonaktif_403_pool_dan_provider_503_tanpa_retry_after() {
     // AC-15.
     for (jenis, http, teks) in [
-        (JenisObjek::Endpoint, StatusCode::FORBIDDEN, "endpoint"),
+        (ObjectKind::Endpoint, StatusCode::FORBIDDEN, "endpoint"),
         (
-            JenisObjek::DownstreamPool,
+            ObjectKind::DownstreamPool,
             StatusCode::SERVICE_UNAVAILABLE,
             "downstream_pool",
         ),
         (
-            JenisObjek::UpstreamPool,
+            ObjectKind::UpstreamPool,
             StatusCode::SERVICE_UNAVAILABLE,
             "upstream_pool",
         ),
         (
-            JenisObjek::Provider,
+            ObjectKind::Provider,
             StatusCode::SERVICE_UNAVAILABLE,
             "provider",
         ),
@@ -447,8 +468,9 @@ async fn endpoint_nonaktif_403_pool_dan_provider_503_tanpa_retry_after() {
         u.permintaan.ubah_rantai(|r| r.nonaktif = Some(jenis));
         let (s, h, v) = u.asinkron(&body_sah(), None).await;
         assert_eq!(s, http, "{teks}");
-        assert_eq!(v["kode"], "objek_nonaktif");
-        assert_eq!(v["jenis_objek"], teks);
+        assert_eq!(v["code"], "object_inactive");
+        assert_eq!(v["object_kind"], teks);
+        assert!(v.get("jenis_objek").is_none(), "{v}");
         assert!(h.get(header::RETRY_AFTER).is_none(), "{teks}");
         let semua = u.permintaan.semua();
         assert_eq!(semua[0].1.reject_reason, Some("objek_nonaktif"));
@@ -463,7 +485,7 @@ async fn redis_mati_503_retry_after_5_tanpa_baris() {
     *u.kuota.mati.lock().unwrap() = true;
     let (s, h, v) = u.asinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(v["kode"], "layanan_tidak_tersedia");
+    assert_eq!(v["code"], "service_unavailable");
     assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "5");
     assert_eq!(u.jumlah_baris(), 0);
 }
@@ -481,7 +503,7 @@ async fn endpoint_tidak_ditugaskan_404() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(v["kode"], "tidak_ditemukan");
+    assert_eq!(v["code"], "not_found");
     assert_eq!(u.jumlah_baris(), 0);
 }
 
@@ -503,7 +525,11 @@ async fn polling_mengikuti_pemetaan_status_dan_tidak_menyentuh_kuota() {
     let id = Uuid::now_v7();
     let mut b = baris_kosong(c, Mode::Async, StatusInternal::Done);
     b.attempt_count = 1;
-    b.output = Some(json!({"NAMA_LGKP": {"status": "sesuai", "skor": 90}}));
+    b.output = Some(json!({
+        "http_status": 200,
+        "content_type": "application/json",
+        "body": {"NAMA_LGKP": "Sesuai (90)"}
+    }));
     u.permintaan.sisipkan(id, b);
     cases.push((id, "done"));
 
@@ -511,6 +537,11 @@ async fn polling_mengikuti_pemetaan_status_dan_tidak_menyentuh_kuota() {
     let mut b = baris_kosong(c, Mode::Async, StatusInternal::Failed);
     b.attempt_count = 1;
     b.failure_reason = Some("provider_error_permanen".to_owned());
+    b.output = Some(json!({
+        "http_status": 400,
+        "content_type": "application/json",
+        "body": {"error": "invalid_request"}
+    }));
     u.permintaan.sisipkan(id, b);
     cases.push((id, "failed"));
 
@@ -521,7 +552,33 @@ async fn polling_mengikuti_pemetaan_status_dan_tidak_menyentuh_kuota() {
         assert_eq!(s, StatusCode::OK);
         no_store(&h);
         assert_eq!(v["status"], *harap);
-        assert_eq!(v.get("hasil").is_some(), *harap == "done", "{v}");
+        assert_eq!(
+            v.get("provider_response").is_some(),
+            *harap == "done" || *harap == "failed",
+            "{v}"
+        );
+        assert!(v.get("result").is_none() && v.get("hasil").is_none(), "{v}");
+        if *harap == "done" {
+            assert_eq!(
+                v["provider_response"],
+                json!({
+                    "http_status": 200,
+                    "content_type": "application/json",
+                    "body": {"NAMA_LGKP": "Sesuai (90)"}
+                }),
+                "{v}"
+            );
+        } else if *harap == "failed" {
+            assert_eq!(
+                v["provider_response"],
+                json!({
+                    "http_status": 400,
+                    "content_type": "application/json",
+                    "body": {"error": "invalid_request"}
+                }),
+                "{v}"
+            );
+        }
         assert_eq!(v.get("failure_reason").is_some(), *harap == "failed", "{v}");
         assert!(v.get("cancel_reason").is_none());
     }
@@ -571,7 +628,7 @@ async fn cancel_queued_200_lalu_409_dan_processing_409() {
     assert_eq!(s, StatusCode::OK);
     no_store(&h);
     assert_eq!(v["status"], "cancelled");
-    assert_eq!(v["cancel_reason"], "dibatalkan_client");
+    assert_eq!(v["cancel_reason"], "cancelled_by_client");
     let semua = u.permintaan.semua();
     assert!(semua[0].1.input.is_none(), "P-02 menghapus input");
 
@@ -584,8 +641,9 @@ async fn cancel_queued_200_lalu_409_dan_processing_409() {
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(v["kode"], "tidak_bisa_dibatalkan");
-    assert_eq!(v["status_api"], "cancelled");
+    assert_eq!(v["code"], "cannot_cancel");
+    assert_eq!(v["current_status"], "cancelled");
+    assert!(v.get("status_api").is_none(), "{v}");
 
     // Menunggu retry (attempt_count > 0) adalah processing, tidak bisa dibatalkan.
     let retry = Uuid::now_v7();
@@ -601,7 +659,8 @@ async fn cancel_queued_200_lalu_409_dan_processing_409() {
         )
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(v["status_api"], "processing");
+    assert_eq!(v["current_status"], "processing");
+    assert!(v.get("status_api").is_none(), "{v}");
 
     let (s, _, v) = u
         .kirim(
@@ -612,32 +671,43 @@ async fn cancel_queued_200_lalu_409_dan_processing_409() {
         )
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(v["kode"], "tidak_ditemukan");
+    assert_eq!(v["code"], "not_found");
 }
 
 // ------------------------------------------------------------------ sync
 
 fn hasil_sesuai() -> HasilPanggilan {
-    let mut hasil = BTreeMap::new();
-    hasil.insert(
-        "NAMA_LGKP".to_owned(),
-        HasilElemen {
-            status: StatusHasil::Sesuai,
-            skor: Some(90),
-        },
-    );
-    // Elemen yang tidak dikirim client tidak boleh muncul (U-43).
-    hasil.insert(
-        "TGL_LHR".to_owned(),
-        HasilElemen {
-            status: StatusHasil::Sesuai,
-            skor: None,
-        },
-    );
-    HasilPanggilan::Berhasil {
+    let body = json!({
+        "NAMA_LGKP": "Sesuai (90)",
+        "TGL_LHR": "Sesuai",
+    });
+    HasilPanggilan::Berhasil(ResponsPassthrough {
         http_status: 200,
-        hasil,
-    }
+        content_type: Some("application/json".to_owned()),
+        raw_body: body.to_string().into_bytes(),
+        output: json!({
+            "http_status": 200,
+            "content_type": "application/json",
+            "body": body,
+        }),
+    })
+}
+
+#[tokio::test]
+async fn sync_meneruskan_respons_200_dan_non_2xx_provider_apa_adanya() {
+    let u = Uji::dengan(Some(hasil_sesuai()));
+    let (s, h, v) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    no_store(&h);
+    assert_eq!(h.get("x-poolrouter-source").unwrap(), "provider");
+    assert!(h.contains_key("x-poolrouter-request-id"));
+    assert_eq!(v["NAMA_LGKP"], "Sesuai (90)");
+    assert_eq!(v["TGL_LHR"], "Sesuai");
+    let semua = u.permintaan.semua();
+    assert_eq!(semua.len(), 1);
+    let r = &semua[0].1;
+    assert_eq!(r.status, StatusInternal::Done);
+    assert_eq!(r.log[0].1, Some("berhasil"));
 }
 
 #[tokio::test]
@@ -645,7 +715,8 @@ async fn sync_tanpa_klien_provider_503_tanpa_baris_dan_tanpa_kuota() {
     let u = Uji::baru();
     let (s, h, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(v["kode"], "layanan_tidak_tersedia");
+    assert_eq!(v["code"], "service_unavailable");
+    assert_eq!(h.get("x-poolrouter-source").unwrap(), "gateway");
     assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "5");
     assert_eq!(u.jumlah_baris(), 0);
     let hit = u.kuota.hitung.lock().unwrap();
@@ -653,19 +724,17 @@ async fn sync_tanpa_klien_provider_503_tanpa_baris_dan_tanpa_kuota() {
 }
 
 #[tokio::test]
-async fn sync_done_200_hanya_elemen_yang_dikirim() {
-    // AC-27, AC-28.
+async fn sync_done_200_mencatat_output_dan_kuota() {
     let u = Uji::dengan(Some(hasil_sesuai()));
     let (s, h, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     no_store(&h);
-    assert_eq!(v["status"], "done");
-    assert_eq!(v["hasil"]["NAMA_LGKP"]["status"], "sesuai");
-    assert!(v["hasil"].get("TGL_LHR").is_none());
+    assert_eq!(h.get("x-poolrouter-source").unwrap(), "provider");
     let semua = u.permintaan.semua();
     assert_eq!(semua.len(), 1);
     let r = &semua[0].1;
     assert_eq!(r.status, StatusInternal::Done);
+    assert!(r.output.is_some());
     assert_eq!(
         r.history,
         vec![StatusInternal::InFlight, StatusInternal::Done]
@@ -705,11 +774,13 @@ async fn sync_gagal_dipetakan_502_504_dengan_request_id() {
     ] {
         let u = Uji::dengan(Some(HasilPanggilan::Gagal {
             kelas,
-            http_status: Some(503),
+            respons: None,
         }));
         let (s, h, v) = u.sinkron(&body_sah(), None).await;
         assert_eq!(s, http, "{kelas:?}");
-        assert_eq!(v["kode"], kode);
+        assert_eq!(h.get("x-poolrouter-source").unwrap(), "gateway");
+        assert_eq!(v["code"], failure_reason_api(kode));
+        assert!(v.get("kode").is_none() && v.get("type").is_none(), "{v}");
         assert!(h.get(header::RETRY_AFTER).is_none());
         let semua = u.permintaan.semua();
         assert_eq!(v["request_id"], json!(semua[0].0));
@@ -719,12 +790,39 @@ async fn sync_gagal_dipetakan_502_504_dengan_request_id() {
 }
 
 #[tokio::test]
+async fn sync_provider_menolak_http_diteruskan_as_is() {
+    let body = json!({"RESPONSE_CODE": "08", "RESPONSE_DESC": "NIK tidak ditemukan"});
+    let u = Uji::dengan(Some(HasilPanggilan::Gagal {
+        kelas: ErrorClass::Lainnya,
+        respons: Some(ResponsPassthrough {
+            http_status: 422,
+            content_type: Some("application/json".to_owned()),
+            raw_body: body.to_string().into_bytes(),
+            output: json!({"http_status": 422, "content_type": "application/json", "body": body}),
+        }),
+    }));
+    let (s, h, v) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(h.get("x-poolrouter-source").unwrap(), "provider");
+    assert_eq!(v["RESPONSE_CODE"], "08");
+    assert_eq!(v["RESPONSE_DESC"], "NIK tidak ditemukan");
+    assert!(h.get(header::RETRY_AFTER).is_none());
+    let semua = u.permintaan.semua();
+    assert_eq!(semua[0].1.status, StatusInternal::Failed);
+    assert_eq!(
+        semua[0].1.failure_reason.as_deref(),
+        Some("provider_error_permanen")
+    );
+    assert!(semua[0].1.output.is_some());
+}
+
+#[tokio::test]
 async fn sync_dengan_idempotency_key_400_tanpa_baris_memakai_token_limiter() {
     // AC-25 (U-45h).
     let u = Uji::dengan(Some(hasil_sesuai()));
     let (s, _, v) = u.sinkron(&body_sah(), Some("kunci-sync")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(v["kode"], "idempotency_key_tidak_didukung");
+    assert_eq!(v["code"], "idempotency_key_unsupported");
     assert_eq!(u.jumlah_baris(), 0);
     assert_eq!(u.kuota.hitung.lock().unwrap().penolakan, 1);
     assert_eq!(*u.pemanggil.as_ref().unwrap().jumlah.lock().unwrap(), 0);
@@ -738,7 +836,7 @@ async fn sync_porsi_habis_429_dengan_baris_dan_tanpa_panggilan() {
         Some(HasilToken::PorsiSyncHabis(status_token(5_000_000)));
     let (s, h, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(v["kode"], "porsi_sync_habis");
+    assert_eq!(v["code"], "sync_share_exhausted");
     assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "5");
     let semua = u.permintaan.semua();
     assert_eq!(semua[0].1.reject_reason, Some("porsi_sync_habis"));
@@ -752,8 +850,183 @@ async fn sync_kuota_token_habis_429_kuota_habis() {
     *u.kuota.token_ditolak.lock().unwrap() = Some(HasilToken::KuotaHabis(status_token(0)));
     let (s, h, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(v["kode"], "kuota_habis");
+    assert_eq!(v["code"], "quota_exhausted");
     assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "42");
+    assert_eq!(*u.pemanggil.as_ref().unwrap().jumlah.lock().unwrap(), 0);
+}
+
+/// Router dengan dua akun (dua rute) pada downstream pool endpoint; mengembalikan id akun A < B.
+fn uji_dua_rute(hasil: HasilPanggilan) -> (Uji, Uuid, Uuid) {
+    let pemanggil = Arc::new(PemanggilTetap {
+        hasil,
+        jumlah: Arc::new(Mutex::new(0)),
+        tunda: Duration::ZERO,
+        batas: Arc::new(Mutex::new(None)),
+    });
+    let mut akun = (Uuid::nil(), Uuid::nil());
+    let mut u = Uji::rakit(Some(pemanggil.clone() as Arc<dyn PemanggilProvider>), |r| {
+        let mut b = r.rute[0].clone();
+        b.upstream_pool_id = Uuid::now_v7();
+        r.rute.push(b);
+        akun = (r.rute[0].upstream_pool_id, r.rute[1].upstream_pool_id);
+    });
+    u.pemanggil = Some(pemanggil);
+    (u, akun.0, akun.1)
+}
+
+fn habis_kuota(retry_after: u64) -> SkripAkun {
+    SkripAkun {
+        intake: vec![HasilIntake::KuotaHabis {
+            terpakai: 0,
+            antre: 0,
+        }],
+        retry_after_kuota: Some(retry_after),
+        ..SkripAkun::default()
+    }
+}
+
+#[tokio::test]
+async fn async_satu_rute_membooking_satu_satunya_rute_dengan_satu_intake_f0() {
+    // R-1: satu rute, satu intake F0, booking di rute itu.
+    let u = Uji::baru();
+    let (s, _, v) = u.asinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let id: Uuid = serde_json::from_value(v["queue_id"].clone()).unwrap();
+    let akun = u.permintaan.rantai.lock().unwrap().as_ref().unwrap().rute[0].upstream_pool_id;
+    let semua = u.permintaan.semua();
+    let baris = semua.iter().find(|(i, _)| *i == id).unwrap();
+    assert_eq!(baris.1.antre_upstream_pool_id, Some(akun));
+    let h = u.kuota.hitung.lock().unwrap();
+    assert_eq!((h.intake, h.intake_rute), (1, 0));
+}
+
+/// ADR-0014 D7 butir 1: async tidak pernah menolak karena kesehatan. Semua akun terbuka tetap 202, dibooking di akun
+/// pertama lewat putaran kedua.
+#[tokio::test]
+async fn async_dua_rute_semua_terbuka_202_dibooking_di_akun_pertama() {
+    let (u, a, b) = uji_dua_rute(hasil_sesuai());
+    let lolos = HasilIntake::Lolos {
+        terpakai: 0,
+        antre: 0,
+    };
+    for (akun, detik) in [(a, 30), (b, 10)] {
+        u.kuota.atur(
+            akun,
+            SkripAkun {
+                intake: vec![
+                    HasilIntake::AkunTerbuka {
+                        tunggu_mikro: detik * 1_000_000,
+                    },
+                    lolos.clone(),
+                ],
+                ..SkripAkun::default()
+            },
+        );
+    }
+    let (s, _, v) = u.asinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let id: Uuid = serde_json::from_value(v["queue_id"].clone()).unwrap();
+    let semua = u.permintaan.semua();
+    let baris = semua.iter().find(|(i, _)| *i == id).unwrap();
+    assert_eq!(baris.1.antre_upstream_pool_id, Some(a));
+    assert_eq!(u.kuota.hitung.lock().unwrap().penolakan, 0);
+}
+
+#[tokio::test]
+async fn async_dua_rute_semua_habis_kuota_429_retry_after_terkecil_dengan_baris() {
+    let (u, a, b) = uji_dua_rute(hasil_sesuai());
+    u.kuota.atur(a, habis_kuota(90));
+    u.kuota.atur(b, habis_kuota(30));
+    let (s, h, v) = u.asinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "quota_exhausted");
+    assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "30");
+    let semua = u.permintaan.semua();
+    assert_eq!(semua[0].1.reject_reason, Some("kuota_habis"));
+    assert_eq!(semua[0].1.antre_upstream_pool_id, None);
+}
+
+#[tokio::test]
+async fn sync_satu_rute_tidak_menyentuh_skrip_rute() {
+    // R-1: downstream pool dengan satu rute aktif menjalankan skrip F0 apa adanya.
+    let u = Uji::dengan(Some(hasil_sesuai()));
+    let (s, _, _) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let h = u.kuota.hitung.lock().unwrap();
+    assert_eq!((h.intake, h.token), (1, 1));
+    assert_eq!((h.intake_rute, h.token_rute), (0, 0));
+}
+
+#[tokio::test]
+async fn sync_dua_rute_a_kuota_habis_dipanggil_b_dengan_satu_slot() {
+    let (u, a, b) = uji_dua_rute(hasil_sesuai());
+    u.kuota.atur(a, habis_kuota(90));
+    let (s, _, v) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(*u.pemanggil.as_ref().unwrap().jumlah.lock().unwrap(), 1);
+    let urutan = u.kuota.urutan_panggilan();
+    assert_eq!(
+        urutan.last(),
+        Some(&(b.to_string(), "token_rute")),
+        "token diambil di B"
+    );
+    assert!(
+        urutan
+            .iter()
+            .all(|(p, j)| *j != "token_rute" || *p == b.to_string()),
+        "A tidak pernah diminta token: {urutan:?}"
+    );
+    let h = u.kuota.hitung.lock().unwrap();
+    assert_eq!((h.tambah, h.lepas), (1, 1), "satu percobaan, satu slot");
+}
+
+/// Keputusan pemilik: semua akun tidak sehat menjawab 503 dengan waktu pulih tercepat, tanpa baris `request` dan tanpa
+/// memakai token limiter penolakan, seperti 503 Redis.
+#[tokio::test]
+async fn sync_dua_rute_semua_tidak_sehat_503_retry_after_tercepat_tanpa_baris() {
+    let (u, a, b) = uji_dua_rute(hasil_sesuai());
+    u.kuota.atur(
+        a,
+        SkripAkun {
+            token: vec![HasilToken::AkunIstirahat(status_token(30_000_000))],
+            ..SkripAkun::default()
+        },
+    );
+    u.kuota.atur(
+        b,
+        SkripAkun {
+            intake: vec![HasilIntake::AkunTerbuka {
+                tunggu_mikro: 10_000_000,
+            }],
+            ..SkripAkun::default()
+        },
+    );
+    let (s, h, v) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["code"], "service_unavailable");
+    assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "10");
+    no_store(&h);
+    assert_eq!(u.jumlah_baris(), 0, "tanpa baris request");
+    assert_eq!(
+        u.kuota.hitung.lock().unwrap().penolakan,
+        0,
+        "tanpa token limiter"
+    );
+    assert_eq!(*u.pemanggil.as_ref().unwrap().jumlah.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn sync_dua_rute_semua_habis_kuota_429_retry_after_terkecil_dengan_baris() {
+    let (u, a, b) = uji_dua_rute(hasil_sesuai());
+    u.kuota.atur(a, habis_kuota(90));
+    u.kuota.atur(b, habis_kuota(30));
+    let (s, h, v) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["code"], "quota_exhausted");
+    assert_eq!(h.get(header::RETRY_AFTER).unwrap(), "30");
+    let semua = u.permintaan.semua();
+    assert_eq!(semua.len(), 1);
+    assert_eq!(semua[0].1.reject_reason, Some("kuota_habis"));
     assert_eq!(*u.pemanggil.as_ref().unwrap().jumlah.lock().unwrap(), 0);
 }
 
@@ -817,7 +1090,7 @@ async fn nik_dan_nilai_input_tidak_masuk_log() {
     b["input"]["TRESHOLD"] = json!(1);
     u.asinkron(&b, None).await;
     u.permintaan
-        .ubah_rantai(|r| r.nonaktif = Some(JenisObjek::Provider));
+        .ubah_rantai(|r| r.nonaktif = Some(ObjectKind::Provider));
     u.asinkron(&body_sah(), None).await;
     *u.kuota.token_penolakan.lock().unwrap() = 0;
     u.asinkron(&b, None).await;
@@ -850,7 +1123,11 @@ impl SumberPanggilan for SumberUji {
         Box::pin(async { Ok(Some(json!({"parameter_literal": {"TRESHOLD": "80"}}))) })
     }
 
-    fn secret(&self, nama: Vec<String>) -> DFut<'_, Hasil<BTreeMap<String, String>>> {
+    fn secret(
+        &self,
+        _upstream_pool_id: Uuid,
+        nama: Vec<String>,
+    ) -> DFut<'_, Hasil<BTreeMap<String, String>>> {
         let peta = self.secret.clone();
         *self.pembacaan_secret.lock().unwrap() += 1;
         Box::pin(async move {
@@ -949,12 +1226,9 @@ async fn sync_http_done_merender_template_dan_membaca_status_skor() {
     let (s, h, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     no_store(&h);
-    assert_eq!(
-        v["hasil"]["NAMA_LGKP"],
-        json!({"status": "sesuai", "skor": 90})
-    );
-    // P-1: TMPT_LHR tidak dikirim client, jadi tidak ada di output.
-    assert!(v["hasil"].get("TMPT_LHR").is_none(), "{v}");
+    assert_eq!(h.get("x-poolrouter-source").unwrap(), "provider");
+    assert_eq!(v["content"][0]["NAMA_LGKP"], "Sesuai (90)");
+    assert!(!v.to_string().contains(SECRET));
 
     let diterima = server.received_requests().await.unwrap();
     assert_eq!(diterima.len(), 1);
@@ -978,32 +1252,21 @@ async fn sync_http_done_merender_template_dan_membaca_status_skor() {
 
 #[tokio::test]
 async fn sync_http_gagal_dipetakan_502_504_tanpa_retry_after() {
-    // AC-28: kode provider → failure_reason → HTTP, dengan request_id.
-    let kasus = [
+    // Passthrough: 503/401 diteruskan as-is (`source: provider`), 200 non-JSON
+    // diteruskan as-is, dan timeout menjadi 504 `sync_timeout` (`source: gateway`).
+    let kasus_provider = [
         (
             ResponseTemplate::new(503),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
             "retry_habis",
         ),
         (
             ResponseTemplate::new(401),
-            StatusCode::BAD_GATEWAY,
+            StatusCode::UNAUTHORIZED,
             "provider_error_permanen",
-        ),
-        (
-            ResponseTemplate::new(200).set_body_string("bukan json"),
-            StatusCode::BAD_GATEWAY,
-            "provider_error_permanen",
-        ),
-        (
-            ResponseTemplate::new(200)
-                .set_body_json(respons_dukcapil())
-                .set_delay(Duration::from_secs(3)),
-            StatusCode::GATEWAY_TIMEOUT,
-            "timeout_sync",
         ),
     ];
-    for (respons, http, kode) in kasus {
+    for (respons, http, kode) in kasus_provider {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(respons)
@@ -1014,14 +1277,38 @@ async fn sync_http_gagal_dipetakan_502_504_tanpa_retry_after() {
         });
         let (s, h, v) = u.sinkron(&body_sah(), None).await;
         assert_eq!(s, http, "{kode} {v}");
-        assert_eq!(v["kode"], kode);
+        assert_eq!(h.get("x-poolrouter-source").unwrap(), "provider");
         assert!(h.get(header::RETRY_AFTER).is_none());
         let semua = u.permintaan.semua();
-        assert_eq!(v["request_id"], json!(semua[0].0));
         assert_eq!(semua[0].1.status, StatusInternal::Failed);
         assert_eq!(semua[0].1.failure_reason.as_deref(), Some(kode));
         assert_eq!(u.kuota.hitung.lock().unwrap().lepas, 1);
     }
+
+    // Timeout -> 504 gateway
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(respons_dukcapil())
+                .set_delay(Duration::from_secs(3)),
+        )
+        .mount(&server)
+        .await;
+    let u = uji_http(&server, |r| {
+        r.rute[0].parameter_dispatch = json!({"timeout_total_upstream_detik": 1});
+    });
+    let (s, h, v) = u.sinkron(&body_sah(), None).await;
+    assert_eq!(s, StatusCode::GATEWAY_TIMEOUT, "{v}");
+    assert_eq!(h.get("x-poolrouter-source").unwrap(), "gateway");
+    assert_eq!(v["code"], failure_reason_api("timeout_sync"));
+    assert!(v.get("kode").is_none() && v.get("type").is_none(), "{v}");
+    assert!(h.get(header::RETRY_AFTER).is_none());
+    let semua = u.permintaan.semua();
+    assert_eq!(v["request_id"], json!(semua[0].0));
+    assert_eq!(semua[0].1.status, StatusInternal::Failed);
+    assert_eq!(semua[0].1.failure_reason.as_deref(), Some("timeout_sync"));
+    assert_eq!(u.kuota.hitung.lock().unwrap().lepas, 1);
 }
 
 #[tokio::test]
@@ -1038,7 +1325,7 @@ async fn sync_http_konfigurasi_rusak_503_tanpa_baris_dan_slot_dikembalikan() {
     let u = Uji::rakit(Some(Arc::new(pemanggil_http(&server, false))), |_| {});
     let (s, _, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
-    assert_eq!(v["kode"], "layanan_tidak_tersedia");
+    assert_eq!(v["code"], "service_unavailable");
     assert_eq!(u.jumlah_baris(), 0);
     {
         let hit = u.kuota.hitung.lock().unwrap();
@@ -1060,7 +1347,7 @@ async fn sync_kuota_habis_429_walau_konfigurasi_rusak_tanpa_baca_secret() {
     *u.kuota.kuota.lock().unwrap() = 0;
     let (s, h, v) = u.sinkron(&body_sah(), None).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{v}");
-    assert_eq!(v["kode"], "kuota_habis");
+    assert_eq!(v["code"], "quota_exhausted");
     assert!(h.get(header::RETRY_AFTER).is_some());
     assert_eq!(*secret_dibaca.lock().unwrap(), 0, "secret tidak dibaca");
     let hit = u.kuota.hitung.lock().unwrap();
@@ -1074,9 +1361,9 @@ async fn sync_porsi_habis_429_walau_konfigurasi_rusak_tanpa_baca_secret() {
     for (ditolak, kode) in [
         (
             HasilToken::PorsiSyncHabis(status_token(5_000_000)),
-            "porsi_sync_habis",
+            "sync_share_exhausted",
         ),
-        (HasilToken::KuotaHabis(status_token(0)), "kuota_habis"),
+        (HasilToken::KuotaHabis(status_token(0)), "quota_exhausted"),
     ] {
         let server = MockServer::start().await;
         let (p, secret_dibaca) = pemanggil_http_hitung(&server, false);
@@ -1084,7 +1371,7 @@ async fn sync_porsi_habis_429_walau_konfigurasi_rusak_tanpa_baca_secret() {
         *u.kuota.token_ditolak.lock().unwrap() = Some(ditolak);
         let (s, _, v) = u.sinkron(&body_sah(), None).await;
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{kode}: {v}");
-        assert_eq!(v["kode"], kode);
+        assert_eq!(v["code"], kode);
         assert_eq!(*secret_dibaca.lock().unwrap(), 0, "{kode}: secret dibaca");
         assert_eq!(u.kuota.hitung.lock().unwrap().tambah, 0);
     }
@@ -1124,6 +1411,7 @@ async fn payload_log_mengikuti_log_mode_dan_menyamarkan_secret() {
         request_id: Uuid::now_v7(),
         kode_transaksi: Uuid::now_v7(),
         provider_id: Uuid::now_v7(),
+        upstream_pool_id: Uuid::now_v7(),
         endpoint_id: Uuid::now_v7(),
         provider_config_version: 1,
         endpoint_config_version: 1,

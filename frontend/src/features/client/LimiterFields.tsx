@@ -19,11 +19,14 @@ export function LimiterFields({
   onChange,
   errors,
   showErrors,
+  nameTaken = false,
 }: {
   values: ClientFormValues;
   onChange: (next: ClientFormValues) => void;
   errors: LimiterErrors;
   showErrors: boolean;
+  /** Server menolak nama karena sudah dipakai client lain (422 `duplikat` pada field `nama`). */
+  nameTaken?: boolean;
 }): ReactNode {
   const { t, i18n } = useTranslation();
   const refillRange = new Intl.NumberFormat(i18n.language, { minimumFractionDigits: 2 });
@@ -32,7 +35,9 @@ export function LimiterFields({
       ? t('clients.error.name_required')
       : errors.nama === 'too_long'
         ? t('clients.error.name_too_long', { maks: NAMA_MAKS })
-        : null;
+        : nameTaken
+          ? t('clients.error.name_taken')
+          : null;
   return (
     <>
       <TextField
@@ -41,7 +46,7 @@ export function LimiterFields({
         value={values.nama}
         onChange={(nama) => onChange({ ...values, nama })}
         autoComplete="off"
-        isInvalid={showErrors && namaError !== null}
+        isInvalid={(showErrors || nameTaken) && namaError !== null}
         errorMessage={namaError}
       />
       <TextField

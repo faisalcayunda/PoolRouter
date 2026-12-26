@@ -1,18 +1,26 @@
 #!/bin/sh
 # Entrypoint image PostgreSQL + pgBackRest. Berjalan sebagai 10001:10001.
-#  1. Baca secret pgBackRest dari /run/secrets lalu ekspor ke proses (pola KD-1: entrypoint tidak mendukung *_FILE).
+#  1. Secret pgBackRest: PGBACKREST_REPO1_CIPHER_PASS dari environment bila terisi (ADR-0013), jika tidak dibaca
+#     dari /run/secrets lalu diekspor ke proses (cadangan; entrypoint tidak mendukung *_FILE).
 #  2. Siapkan sertifikat TLS server (ssl = on): dari secret pada staging dan prod, self-signed hanya untuk dev.
 #  3. Jalankan penjadwal backup di latar belakang untuk postgres, lalu serahkan ke entrypoint resmi.
 set -eu
 
-SECRETS_DIR=/run/secrets
+SECRETS_DIR=${SECRETS_DIR:-/run/secrets}
 TLS_DIR=/var/lib/postgresql/tls
 
 die() { echo "pr-pg-entrypoint: $*" >&2; exit 1; }
 
 # read_secret <nama berkas> <nama variabel> <wajib: 1|0>
+# Variabel environment yang sudah terisi dipakai apa adanya (ADR-0013); berkas di /run/secrets hanya cadangan.
 read_secret() {
+	eval "cur=\${$2:-}"
 	f="$SECRETS_DIR/$1"
+	if [ -n "$cur" ]; then
+		# Dua sumber sekaligus: tolak, supaya nilai lama di salah satunya tidak diam-diam menang.
+		[ ! -s "$f" ] || die "$2 terisi dan berkas secret $1 juga ada di $SECRETS_DIR: pilih satu"
+		return 0
+	fi
 	if [ ! -e "$f" ]; then
 		[ "$3" = 1 ] && die "secret $1 tidak ada di $SECRETS_DIR"
 		return 0

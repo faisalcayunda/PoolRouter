@@ -44,12 +44,15 @@ impl JenisEntitas {
 pub struct HasilK20 {
     pub jumlah_cancelled: i32,
     pub jumlah_failed: i32,
+    /// Requests an upstream pool deactivation moved to another account instead of closing them (ADR-0014 D14).
+    pub jumlah_dipindah: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PratinjauK20 {
     pub akan_cancelled: i32,
     pub akan_failed: i32,
+    pub akan_dipindah: i32,
     pub dihitung_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -93,7 +96,7 @@ impl K20Service {
 
     pub async fn pratinjau(&self, jenis: JenisEntitas, id: Uuid) -> Result<PratinjauK20, GalatK20> {
         sqlx::query_as::<_, PratinjauK20Row>(
-            "SELECT akan_cancelled, akan_failed, dihitung_at FROM fn_pratinjau_nonaktif($1, $2)",
+            "SELECT akan_cancelled, akan_failed, akan_dipindah, dihitung_at FROM fn_pratinjau_nonaktif($1, $2)",
         )
         .bind(jenis.as_str())
         .bind(id)
@@ -112,7 +115,7 @@ impl K20Service {
     ) -> Result<HasilK20, GalatK20> {
         let alasan = alasan_tervalidasi(alasan)?;
         sqlx::query_as::<_, HasilK20Row>(
-            "SELECT jumlah_cancelled, jumlah_failed FROM fn_nonaktifkan_entitas($1, $2, $3, $4)",
+            "SELECT jumlah_cancelled, jumlah_failed, jumlah_dipindah FROM fn_nonaktifkan_entitas($1, $2, $3, $4)",
         )
         .bind(jenis.as_str())
         .bind(id)
@@ -157,12 +160,14 @@ fn alasan_tervalidasi(alasan: &str) -> Result<String, GalatK20> {
 struct HasilK20Row {
     jumlah_cancelled: i32,
     jumlah_failed: i32,
+    jumlah_dipindah: i32,
 }
 impl From<HasilK20Row> for HasilK20 {
     fn from(r: HasilK20Row) -> Self {
         Self {
             jumlah_cancelled: r.jumlah_cancelled,
             jumlah_failed: r.jumlah_failed,
+            jumlah_dipindah: r.jumlah_dipindah,
         }
     }
 }
@@ -171,6 +176,7 @@ impl From<HasilK20Row> for HasilK20 {
 struct PratinjauK20Row {
     akan_cancelled: i32,
     akan_failed: i32,
+    akan_dipindah: i32,
     dihitung_at: chrono::DateTime<chrono::Utc>,
 }
 impl From<PratinjauK20Row> for PratinjauK20 {
@@ -178,6 +184,7 @@ impl From<PratinjauK20Row> for PratinjauK20 {
         Self {
             akan_cancelled: r.akan_cancelled,
             akan_failed: r.akan_failed,
+            akan_dipindah: r.akan_dipindah,
             dihitung_at: r.dihitung_at,
         }
     }

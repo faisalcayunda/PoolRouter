@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
-import type { ApiClient, SesiStatus } from '../src/api/client';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { ApiError, SESI_BERAKHIR_EVENT, type ApiClient, type SesiStatus } from '../src/api/client';
 import { useSesi } from '../src/features/auth/useSesi';
 
 const MENIT = 60_000;
@@ -123,5 +123,40 @@ describe('useSesi (jadwal sesuai ADR-0003 3.6f)', () => {
     expect(getSesi).toHaveBeenCalledTimes(3);
     expect(result.current.fase).toBe('berakhir');
     expect(onBerakhir).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useSesi: 401 sebelum pernah masuk', () => {
+  it('memanggil onTanpaSesi, bukan onBerakhir, saat /auth/me pertama menjawab 401', async () => {
+    const client = {
+      me: vi.fn().mockRejectedValue(new ApiError(401, { status: 401 })),
+      getSesi: vi.fn().mockRejectedValue(new ApiError(401, { status: 401 })),
+    } as unknown as ApiClient;
+    const onBerakhir = vi.fn();
+    const onTanpaSesi = vi.fn();
+    renderHook(() => useSesi({ client, onBerakhir, onKeluar: vi.fn(), onTanpaSesi }));
+    await waitFor(() => expect(onTanpaSesi).toHaveBeenCalledTimes(1));
+    expect(onBerakhir).not.toHaveBeenCalled();
+  });
+
+  it('memanggil onBerakhir bila 401 datang setelah sesi pernah termuat', async () => {
+    vi.useFakeTimers({ now: T0 });
+    try {
+      const { client } = siapkan(T0 + 30 * MENIT);
+      const onBerakhir = vi.fn();
+      const onTanpaSesi = vi.fn();
+      const { result } = renderHook(() =>
+        useSesi({ client, onBerakhir, onKeluar: vi.fn(), onTanpaSesi }),
+      );
+      await maju(0);
+      expect(result.current.me).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(new Event(SESI_BERAKHIR_EVENT));
+      });
+      expect(onBerakhir).toHaveBeenCalledTimes(1);
+      expect(onTanpaSesi).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

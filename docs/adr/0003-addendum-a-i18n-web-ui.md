@@ -7,7 +7,7 @@
 - **Status:** final rev 3. Difinalkan Shu sebagai lead Engineering (arahan owner 2026-11-03, SHAA-180). Pemberi tugas: Fitcher. Rev 2 menggantikan §2 (I-1 sampai I-5), §3, sebagian §4, §8, dan §9 rev 1. Bagian lain sama dengan rev 1. Rev 3 hanya editorial (§10.3 tool desain Penpot, rujukan ADR induk rev 6).
 - **Issue:** SHAA-214, SHAA-378 (rev 3); induk SHAA-162
 - **Melengkapi:** ADR-0003 rev 6 (SHAA-378; isi yang dirujuk sama dengan rev 5 di SHAA-196) §2, §3.4, §3.6f, §3.7, §5, §7.1, §7.6; ADR-0001 rev 11 §5a.7 (format error). Teks ADR induk tidak diubah. Bila ada pertentangan, addendum ini yang berlaku, lalu ADR terkait diselaraskan di revisi berikutnya.
-- **Lokasi akhir:** `docs/adr/0003-addendum-a-i18n-web-ui.md` di repo `faisalcayunda/PoolRouter`, sudah di-commit bersama kerangka frontend (SHAA-197); salinan repo adalah salinan resmi. Rev 3 berlaku setelah di-commit; sampai saat itu, lampiran rev 3 di SHAA-378.
+- **Lokasi akhir:** `docs/adr/0003-addendum-a-i18n-web-ui.md` di repo `digital/data-products/internal-projects/poolrouter-api-middleware-service`, sudah di-commit bersama kerangka frontend (SHAA-197); salinan repo adalah salinan resmi. Rev 3 berlaku setelah di-commit; sampai saat itu, lampiran rev 3 di SHAA-378.
 
 ## 1. Konteks
 

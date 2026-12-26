@@ -1,0 +1,7 @@
+# Kontrol negatif uji-aturan.sh: `promtool check rules` HARUS menolak berkas ini. Bila lolos,
+# pemeriksaan itu tidak memeriksa apa pun.
+groups:
+  - name: rusak
+    rules:
+      - alert: ExprTidakValid
+        expr: max(poolrouter_dlq_pesan > >

@@ -1,5 +1,5 @@
 //! The global provider secret store: `listSecrets`, `putSecret`, `deleteSecret`
-//! (US-02; AC-8..AC-11).
+//! (US-02; AC-8..AC-11). The per-account overrides of these names live in `upstream_secret`.
 //!
 //! The value is write-only end to end: `putSecret` seals it with
 //! `core::secret::Brankas` and the plaintext never leaves the request handling;
@@ -45,8 +45,7 @@ pub(super) async fn list_secrets(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> Result<Response, Galat> {
-    let peminta = masuk(&s, &method, &headers, peer, &PERAN_PA, "listSecrets").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    masuk(&s, &method, &headers, peer, &PERAN_PA, "listSecrets").await?;
 
     let baris: Vec<(String,)> =
         sqlx::query_as("SELECT ps.nama_secret FROM provider_secret ps ORDER BY ps.nama_secret")
@@ -79,16 +78,10 @@ pub(super) async fn put_secret(
     body: Result<Json<SecretNilai>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN_PA, "putSecret").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     // A body that is not `{"nilai": "..."}` is a validation failure, not a
     // parse error: the contract lists 422 for this operation, not 400.
-    let axum::Json(req) = body.map_err(|_| {
-        galat_validasi(vec![FieldError {
-            field: "nilai",
-            kode: "format",
-            batas: None,
-        }])
-    })?;
+    let axum::Json(req) = body.map_err(|e| Galat::dari_json(&e))?;
     periksa_nama(&nama)?;
 
     let amplop = s
@@ -100,51 +93,29 @@ pub(super) async fn put_secret(
         })?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
-    let lama: Option<i32> = sqlx::query_scalar(
-        "SELECT secret_versi FROM provider_secret WHERE nama_secret = $1 FOR UPDATE",
+    // One statement decides insert or replace: two first writes of a name cannot both insert, the second one waits for the
+    // first and replaces it (version 2).
+    let versi: i32 = sqlx::query_scalar(
+        "INSERT INTO provider_secret (nama_secret, secret_versi, secret_ciphertext, \
+         secret_dek_terbungkus, secret_nonce, kek_id, diubah_oleh) \
+         VALUES ($1, 1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (nama_secret) DO UPDATE SET \
+         secret_versi = provider_secret.secret_versi + 1, secret_ciphertext = EXCLUDED.secret_ciphertext, \
+         secret_dek_terbungkus = EXCLUDED.secret_dek_terbungkus, secret_nonce = EXCLUDED.secret_nonce, \
+         kek_id = EXCLUDED.kek_id, diubah_at = now(), diubah_oleh = EXCLUDED.diubah_oleh \
+         RETURNING secret_versi",
     )
     .bind(&nama)
-    .fetch_optional(&mut *tx)
+    .bind(&amplop.ciphertext)
+    .bind(&amplop.dek_terbungkus)
+    .bind(amplop.nonce.as_slice())
+    .bind(&amplop.kek_id)
+    .bind(peminta.pengguna_id)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| galat_db(&e))?;
-
-    let versi = match lama {
-        Some(versi) => {
-            sqlx::query(
-                "UPDATE provider_secret SET secret_versi = $2, secret_ciphertext = $3, \
-                 secret_dek_terbungkus = $4, secret_nonce = $5, kek_id = $6, \
-                 diubah_at = now(), diubah_oleh = $7 WHERE nama_secret = $1",
-            )
-            .bind(&nama)
-            .bind(versi + 1)
-            .bind(&amplop.ciphertext)
-            .bind(&amplop.dek_terbungkus)
-            .bind(amplop.nonce.as_slice())
-            .bind(&amplop.kek_id)
-            .bind(peminta.pengguna_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| galat_db(&e))?;
-            versi + 1
-        }
-        None => {
-            sqlx::query(
-                "INSERT INTO provider_secret (nama_secret, secret_versi, secret_ciphertext, \
-                 secret_dek_terbungkus, secret_nonce, kek_id, diubah_oleh) \
-                 VALUES ($1, 1, $2, $3, $4, $5, $6)",
-            )
-            .bind(&nama)
-            .bind(&amplop.ciphertext)
-            .bind(&amplop.dek_terbungkus)
-            .bind(amplop.nonce.as_slice())
-            .bind(&amplop.kek_id)
-            .bind(peminta.pengguna_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| galat_db(&e))?;
-            1
-        }
-    };
+    // An insert returns 1; a replace returns the old version plus one, which is at least 2.
+    let lama = (versi > 1).then_some(versi - 1);
 
     catat(
         &mut tx,
@@ -173,14 +144,14 @@ pub(super) async fn delete_secret(
     Path(nama): Path<String>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(&s, &method, &headers, peer, &PERAN_PA, "deleteSecret").await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
     periksa_nama(&nama)?;
 
     let pemakai = provider_pemakai(&s.pool, &nama).await?;
     if !pemakai.is_empty() {
         // 409 with the names of the active providers, never the value (AC-10).
         let detail = format!(
-            "secret {nama} masih dipakai provider aktif: {}",
+            "Secret {nama} is still used by active providers: {}",
             pemakai.into_iter().collect::<Vec<_>>().join(", ")
         );
         return Err(Galat::konflik(ProblemKodeAdmin::SecretDipakai, detail));
@@ -197,6 +168,28 @@ pub(super) async fn delete_secret(
     let Some(versi) = lama else {
         return Err(Galat::tidak_ditemukan());
     };
+    // An account that overrides the name keeps pointing at it (ADR-0014 D2); the FK would refuse the delete too, but a 409
+    // that names the accounts says what to remove first. Read after the row lock above: a concurrent first override
+    // holds a key-share lock on this row until it commits, so the delete waits for it and then sees it.
+    let akun: Vec<(String,)> = sqlx::query_as(
+        "SELECT u.nama FROM upstream_pool_secret s \
+         JOIN upstream_pool u ON u.upstream_pool_id = s.upstream_pool_id \
+         WHERE s.nama_secret = $1 ORDER BY u.nama",
+    )
+    .bind(&nama)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| galat_db(&e))?;
+    if !akun.is_empty() {
+        let detail = format!(
+            "Secret {nama} is overridden by upstream pools: {}",
+            akun.into_iter()
+                .map(|(n,)| n)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        return Err(Galat::konflik(ProblemKodeAdmin::SecretDipakai, detail));
+    }
     sqlx::query("DELETE FROM provider_secret WHERE nama_secret = $1")
         .bind(&nama)
         .execute(&mut *tx)
@@ -263,7 +256,7 @@ async fn provider_pemakai(pool: &sqlx::PgPool, nama: &str) -> Result<BTreeSet<St
 }
 
 /// 422 with the offending field when the name cannot be a secret key (AC-9).
-fn periksa_nama(nama: &str) -> Result<(), Galat> {
+pub(super) fn periksa_nama(nama: &str) -> Result<(), Galat> {
     let panjang = nama.chars().count();
     if panjang > NAMA_PANJANG_MAKS {
         return Err(galat_validasi(vec![FieldError {

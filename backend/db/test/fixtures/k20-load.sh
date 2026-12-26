@@ -4,7 +4,7 @@
 #
 #   ARC_ISSUE=ARC-123 sh backend/db/test/fixtures/k20-load.sh
 #
-# Steps: start container -> bootstrap roles -> migrations -> 05_fixtures.sql -> k20.sql -> verify.
+# Steps: start container -> create the one account -> migrations -> 05_fixtures.sql -> k20.sql -> verify.
 # The container is labelled arctiva.issue=<ARC_ISSUE> and removed on exit. Nothing is installed on the host.
 set -eu
 
@@ -39,29 +39,22 @@ until $ENGINE exec "$NAME" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; 
 
 psql_su() { $ENGINE exec -i "$NAME" psql -U postgres -h 127.0.0.1 --no-psqlrc -q -v ON_ERROR_STOP=1 "$@"; }
 
-$ENGINE exec "$NAME" sh -c '
-  umask 077; mkdir -p /tmp/sec
-  for r in poolrouter_owner pr_api pr_admin_api pr_controller pr_worker pr_webhook; do
-    od -An -N18 -tx1 /dev/urandom | tr -d " \n" > /tmp/sec/$r
-  done'
-$ENGINE exec "$NAME" mkdir -p /tmp/db
-$ENGINE cp "$db_dir/bootstrap.sql" "$NAME:/tmp/db/bootstrap.sql"
-$ENGINE cp "$db_dir/bootstrap.sh" "$NAME:/tmp/db/bootstrap.sh"
-psql_su -d postgres -c 'CREATE DATABASE poolrouter_test'
-$ENGINE exec -e POOLROUTER_SECRETS_DIR=/tmp/sec -e PGUSER=postgres -e PGHOST=127.0.0.1 -e PGPASSWORD="$SU_PW" \
-  "$NAME" sh /tmp/db/bootstrap.sh poolrouter_test
-echo "bootstrap: ok"
+# One non-superuser account owns the database and loads everything, as in deployment (ADR-0001 section 7.2, amendment
+# of 2026-11-19); the superuser only creates it.
+APP_PW=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
+psql_su -d postgres -c "CREATE ROLE poolrouter LOGIN PASSWORD '$APP_PW'" -c 'CREATE DATABASE poolrouter_test OWNER poolrouter'
+psql_app() { $ENGINE exec -i -e PGPASSWORD="$APP_PW" "$NAME" psql -U poolrouter -h 127.0.0.1 --no-psqlrc -q -v ON_ERROR_STOP=1 "$@"; }
 
-# Migrasi diterapkan berurutan sebagai poolrouter_owner. Berkas berbaris pertama `-- no-transaction`
+# Migrasi diterapkan berurutan sebagai akun itu. Berkas berbaris pertama `-- no-transaction`
 # (CREATE INDEX CONCURRENTLY, ARC-199) diterapkan sendiri di luar `psql -1`; berkas lain dikumpulkan
 # menjadi satu transaksi per rangkaian.
-terapkan_tx() { db=$1; shift; { echo "SET ROLE poolrouter_owner;"; for m; do echo "-- $(basename "$m")"; cat "$m"; echo; done; } | psql_su -d "$db" -1; }
+terapkan_tx() { db=$1; shift; { for m; do echo "-- $(basename "$m")"; cat "$m"; echo; done; } | psql_app -d "$db" -1; }
 terapkan_migrasi() {
   set --
   for f in "$mig_dir"/*.sql; do
     if head -n 1 "$f" | grep -qx -- '-- no-transaction'; then
       [ $# -eq 0 ] || { terapkan_tx poolrouter_test "$@"; set --; }
-      { echo "SET ROLE poolrouter_owner;"; cat "$f"; } | psql_su -d poolrouter_test
+      psql_app -d poolrouter_test < "$f"
     else
       set -- "$@" "$f"
     fi
@@ -71,13 +64,13 @@ terapkan_migrasi() {
 terapkan_migrasi
 echo "migrations: ok"
 
-psql_su -d poolrouter_test -f - < "$test_dir/05_fixtures.sql"
+psql_app -d poolrouter_test -f - < "$test_dir/05_fixtures.sql"
 echo "fixtures 05: ok"
-psql_su -d poolrouter_test -f - < "$here/k20.sql"
+psql_app -d poolrouter_test -f - < "$here/k20.sql"
 echo "fixtures k20: ok"
 
 echo "==> verify"
-psql_su -d poolrouter_test -t -A -f - <<'SQL'
+psql_app -d poolrouter_test -t -A -f - <<'SQL'
 DO $$
 DECLARE n integer;
 BEGIN

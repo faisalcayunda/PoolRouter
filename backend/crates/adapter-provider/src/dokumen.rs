@@ -20,7 +20,7 @@ use std::fmt;
 
 use crate::client::TlsTrust;
 use crate::template::{KUNCI_SISTEM_F0, Nilai, RenderError, render_teks};
-use poolrouter_core::respons::{KonfigurasiStatusSkor, LiteralStatus, StatusKesesuaian};
+use poolrouter_core::status_api::{body_bytes_to_json, scrub_secret_bytes};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -35,23 +35,6 @@ impl fmt::Display for GalatKonfigurasi {
     }
 }
 
-/// Satu parameter output (ADR-0002 D3, rev 3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParameterOutput {
-    pub nama: String,
-    /// Parameter input sumber elemen ini; bawaan sama dengan `nama`.
-    pub parameter_input_sumber: String,
-    /// P-1: elemen dibuang dari output bila inputnya tidak dikirim client.
-    pub abaikan_jika_input_kosong: bool,
-}
-
-/// Skema respons provider: parser `status_skor` plus parameter output.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KonfigurasiRespons {
-    pub status_skor: KonfigurasiStatusSkor,
-    pub output: Vec<ParameterOutput>,
-}
-
 /// Bagian dokumen `provider_config_versi.dokumen` yang dibaca worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DokumenProvider {
@@ -63,7 +46,16 @@ pub struct DokumenProvider {
     pub tls_ca_pem: Option<String>,
     /// Bahan `pin_spki` (ARC-239): SHA-256 SPKI dalam base64 standar.
     pub tls_pin_spki: Option<Vec<String>>,
-    pub respons: KonfigurasiRespons,
+    /// Nama parameter yang dideklarasikan provider. `{{input.NAMA}}` untuk nama
+    /// di sini yang tidak dikirim client dirender `""` (ADR-0002 D6, amandemen
+    /// 2026-11-20); nama di luar daftar ini tetap gagal tertutup.
+    pub parameter: Vec<String>,
+    /// Nilai bawaan per parameter dari `parameters[].nilai` (keputusan pemilik
+    /// 2026-11-23). `{{input.NAMA}}` yang tidak dikirim client dirender dengan
+    /// nilai ini, bukan `""`; nama tanpa nilai tetap dirender `""` (fail-closed
+    /// D6 tak berubah). Parameter yang tidak ada di sini tidak punya nilai
+    /// bawaan. Nilai ini teks literal, tidak dirender ulang (ADR-0002 rev 3).
+    pub parameter_nilai: BTreeMap<String, String>,
 }
 
 /// Batas bahan CA kustom (ARC-239): ukuran PEM dan jumlah sertifikat.
@@ -75,13 +67,25 @@ pub const PIN_MAKS: usize = 10;
 impl DokumenProvider {
     /// Trust TLS yang dirakit dari mode dan bahannya. Mode wajib cocok dengan
     /// bahan: `system` tanpa bahan, `ca_kustom` dengan PEM tanpa pin, `pin_spki`
-    /// dengan pin tanpa PEM. Selain itu galat (fail-closed). Pesan hanya
-    /// menyebut kunci, tidak pernah nilai.
+    /// dengan pin tanpa PEM, `tanpa_verifikasi` tanpa bahan apa pun. `base_url`
+    /// `http://` hanya cocok dengan `system` (TLS tidak dipakai, jadi mode lain
+    /// tidak bermakna). Selain itu galat (fail-closed). Pesan hanya menyebut
+    /// kunci, tidak pernah nilai.
     pub fn trust(&self) -> Result<TlsTrust, GalatKonfigurasi> {
         let mode = TlsTrust::dari_str(&self.tls_trust)
             .ok_or_else(|| galat(format!("tls_trust {} tidak dikenal", self.tls_trust)))?;
+        let http = self
+            .base_url
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"));
+        if http && !matches!(mode, TlsTrust::System) {
+            return Err(galat(
+                "dokumen provider: base_url `http://` hanya cocok dengan tls_trust `system`",
+            ));
+        }
         match (mode, &self.tls_ca_pem, &self.tls_pin_spki) {
             (TlsTrust::System, None, None) => Ok(TlsTrust::System),
+            (TlsTrust::TanpaVerifikasi, None, None) => Ok(TlsTrust::TanpaVerifikasi),
             (TlsTrust::CaKustom { .. }, Some(pem), None) => Ok(TlsTrust::CaKustom {
                 ca_pem: pem.clone().into_bytes(),
             }),
@@ -167,9 +171,8 @@ pub fn baca_dokumen_provider(dok: &Value) -> Result<DokumenProvider, GalatKonfig
                 ))
             })
     };
-    let skema = dok
-        .get("respons_skema")
-        .ok_or_else(|| galat("dokumen provider: `respons_skema` tidak ada"))?;
+    // `respons_skema` (legacy status_skor) is ignored in passthrough mode so
+    // existing provider_config_versi rows continue to load cleanly.
     // Bahan TLS (ARC-239): kunci tidak ada atau `null` = tidak diisi.
     let tls_ca_pem = match dok.get("tls_ca_pem") {
         None | Some(Value::Null) => None,
@@ -186,6 +189,30 @@ pub fn baca_dokumen_provider(dok: &Value) -> Result<DokumenProvider, GalatKonfig
         ),
         Some(_) => return Err(galat("dokumen provider: `tls_pin_spki` bukan array")),
     };
+    // Kunci tidak ada atau `null` = dokumen lama tanpa parameter terdeklarasi.
+    // `parameter` menyimpan nama saja (dipakai `rakit` untuk fail-closed nama di
+    // luar daftar); `parameter_nilai` menyimpan nilai bawaan `nilai` bila ada
+    // (keputusan pemilik 2026-11-23).
+    let (parameter, parameter_nilai) = match dok.get("parameters") {
+        None | Some(Value::Null) => (Vec::new(), BTreeMap::new()),
+        Some(Value::Array(a)) => {
+            let nama = a
+                .iter()
+                .map(|p| p.get("nama").and_then(Value::as_str).map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| galat("dokumen provider: `parameters[].nama` harus teks"))?;
+            let nilai = a
+                .iter()
+                .filter_map(|p| {
+                    let n = p.get("nama").and_then(Value::as_str)?;
+                    let v = p.get("nilai").and_then(Value::as_str)?;
+                    Some((n.to_owned(), v.to_owned()))
+                })
+                .collect::<BTreeMap<_, _>>();
+            (nama, nilai)
+        }
+        Some(_) => return Err(galat("dokumen provider: `parameters` bukan array")),
+    };
     Ok(DokumenProvider {
         metode: teks("metode")?,
         base_url: teks("base_url")?,
@@ -193,81 +220,14 @@ pub fn baca_dokumen_provider(dok: &Value) -> Result<DokumenProvider, GalatKonfig
         tls_trust: teks("tls_trust")?,
         tls_ca_pem,
         tls_pin_spki,
-        respons: baca_respons_skema(skema)?,
+        parameter,
+        parameter_nilai,
     })
 }
 
-/// Baca `respons_skema`. Bentuk yang diterima (satu-satunya di F0):
-///
-/// ```json
-/// {"parser": "status_skor",
-///  "literal": [{"teks": "Sesuai", "status": "sesuai"},
-///              {"teks": "Tidak Sesuai", "status": "tidak_sesuai"}],
-///  "parameter_output": [{"nama": "NAMA_LGKP",
-///                        "parameter_input_sumber": "NAMA_LGKP",
-///                        "abaikan_jika_input_kosong": true}]}
-/// ```
-///
-/// Kontrak repo belum menetapkan bentuk `respons_skema` (admin API
-/// menyimpannya sebagai objek bebas); bentuk ini dicatat sebagai deviasi
-/// ARC-71. Bentuk lain ditolak (fail-closed).
-pub fn baca_respons_skema(skema: &Value) -> Result<KonfigurasiRespons, GalatKonfigurasi> {
-    if skema.get("parser").and_then(Value::as_str) != Some("status_skor") {
-        return Err(galat("respons_skema: `parser` harus `status_skor`"));
-    }
-    let literal = skema
-        .get("literal")
-        .and_then(Value::as_array)
-        .ok_or_else(|| galat("respons_skema: `literal` harus array"))?
-        .iter()
-        .map(|l| {
-            let teks = l
-                .get("teks")
-                .and_then(Value::as_str)
-                .ok_or_else(|| galat("respons_skema: `literal[].teks` harus teks"))?;
-            let status = match l.get("status").and_then(Value::as_str) {
-                Some("sesuai") => StatusKesesuaian::Sesuai,
-                Some("tidak_sesuai") => StatusKesesuaian::TidakSesuai,
-                _ => return Err(galat("respons_skema: `literal[].status` tidak dikenal")),
-            };
-            Ok(LiteralStatus::baru(teks, status))
-        })
-        .collect::<Result<Vec<_>, GalatKonfigurasi>>()?;
-    let output = skema
-        .get("parameter_output")
-        .and_then(Value::as_array)
-        .ok_or_else(|| galat("respons_skema: `parameter_output` harus array"))?
-        .iter()
-        .map(|p| {
-            let nama = p
-                .get("nama")
-                .and_then(Value::as_str)
-                .ok_or_else(|| galat("respons_skema: `parameter_output[].nama` harus teks"))?;
-            let sumber = p
-                .get("parameter_input_sumber")
-                .and_then(Value::as_str)
-                .unwrap_or(nama);
-            let abaikan = p
-                .get("abaikan_jika_input_kosong")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            Ok(ParameterOutput {
-                nama: nama.to_owned(),
-                parameter_input_sumber: sumber.to_owned(),
-                abaikan_jika_input_kosong: abaikan,
-            })
-        })
-        .collect::<Result<Vec<_>, GalatKonfigurasi>>()?;
-    Ok(KonfigurasiRespons {
-        status_skor: KonfigurasiStatusSkor {
-            literal,
-            parameter_output: output.iter().map(|o| o.nama.clone()).collect(),
-        },
-        output,
-    })
-}
-
-fn sebagai_teks(v: &Value) -> String {
+/// Teks yang dirender untuk satu nilai input; sama dengan yang diperiksa rule
+/// parameter di intake.
+pub fn sebagai_teks(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
@@ -352,14 +312,30 @@ pub fn rakit(
 ) -> Result<Rakitan, RenderError> {
     let mut sistem = BTreeMap::new();
     sistem.insert(KUNCI_SISTEM_F0.to_owned(), kode_transaksi.to_string());
+    // Elemen opsional yang tidak dikirim dirender "" (ADR-0002 D6, amandemen
+    // 2026-11-20), kecuali parameter yang punya nilai bawaan `nilai`: nilai
+    // konfigurasi provider itu dipakai sebagai gantinya (keputusan pemilik
+    // 2026-11-23). Nilai yang dikirim client selalu menang; nilai kosong (termasuk
+    // hanya spasi) dianggap tidak dikirim. Hanya salinan ini yang diubah; `input`
+    // pemanggil tetap apa adanya karena juga dipakai P-1 dan tidak boleh memuat
+    // kunci baru atau nilai berbeda. Nilai bawaan tidak dirender ulang, jadi
+    // `{{...}}` di dalamnya terkirim apa adanya (ADR-0002 rev 3).
+    let mut input_render = input.clone();
+    for nama in &dok.parameter {
+        let kosong = input_render.get(nama).is_none_or(|v| v.trim().is_empty());
+        if kosong {
+            let bawaan = dok.parameter_nilai.get(nama).cloned().unwrap_or_default();
+            input_render.insert(nama.clone(), bawaan);
+        }
+    }
     let kabel = Nilai {
-        input: input.clone(),
+        input: input_render.clone(),
         secret: secret.clone(),
         sistem: sistem.clone(),
         endpoint: literal.clone(),
     };
     let log = Nilai {
-        input: input.clone(),
+        input: input_render,
         secret: secret
             .keys()
             .map(|n| (n.clone(), penanda_secret(n)))
@@ -401,13 +377,8 @@ pub fn payload_permintaan(metode: &str, rakitan: &Rakitan) -> Value {
 /// `transaction_log.response_payload` untuk `full_payload`: nilai secret yang
 /// digemakan provider diganti penanda sebelum ditulis (ADR-0001 bagian 7).
 pub fn payload_respons(body: &[u8], secret: &BTreeMap<String, String>) -> Value {
-    let mut teks = String::from_utf8_lossy(body).into_owned();
-    for (nama, nilai) in secret {
-        if !nilai.is_empty() {
-            teks = teks.replace(nilai.as_str(), &penanda_secret(nama));
-        }
-    }
-    json_atau_teks(teks)
+    let scrubbed = scrub_secret_bytes(body, secret);
+    body_bytes_to_json(&scrubbed)
 }
 
 #[cfg(test)]
@@ -415,20 +386,6 @@ mod tests {
     use super::*;
 
     const NIK: &str = "0012345678901234";
-
-    fn skema() -> Value {
-        json!({
-            "parser": "status_skor",
-            "literal": [
-                {"teks": "Sesuai", "status": "sesuai"},
-                {"teks": "Tidak Sesuai", "status": "tidak_sesuai"}
-            ],
-            "parameter_output": [
-                {"nama": "NAMA_LGKP"},
-                {"nama": "TMPT_LHR", "abaikan_jika_input_kosong": false}
-            ]
-        })
-    }
 
     fn dokumen() -> DokumenProvider {
         baca_dokumen_provider(&json!({
@@ -438,7 +395,6 @@ mod tests {
                               \"transactionId\":\"{{system.kode_transaksi}}\",\
                               \"TRESHOLD\":\"{{endpoint.TRESHOLD}}\"}",
             "tls_trust": "system",
-            "respons_skema": skema(),
             "parameters": [],
             "log_mode": "full_payload"
         }))
@@ -446,21 +402,15 @@ mod tests {
     }
 
     #[test]
-    fn skema_respons_dibaca_dengan_bawaan_p1() {
-        let k = baca_respons_skema(&skema()).unwrap();
-        assert_eq!(k.status_skor.parameter_output, ["NAMA_LGKP", "TMPT_LHR"]);
-        assert_eq!(k.output[0].parameter_input_sumber, "NAMA_LGKP");
-        assert!(k.output[0].abaikan_jika_input_kosong);
-        assert!(!k.output[1].abaikan_jika_input_kosong);
-    }
-
-    #[test]
-    fn skema_respons_lain_ditolak() {
-        assert!(baca_respons_skema(&json!({"status_skema": "status_skor"})).is_err());
-        assert!(baca_respons_skema(&json!({"parser": "json", "literal": []})).is_err());
-        let mut s = skema();
-        s["literal"][0]["status"] = json!("cocok");
-        assert!(baca_respons_skema(&s).is_err());
+    fn dokumen_lama_dengan_respons_skema_tetap_terbaca() {
+        let dok = baca_dokumen_provider(&json!({
+            "metode": "POST",
+            "base_url": "https://dukcapil.contoh.test/api",
+            "body_template": "{}",
+            "tls_trust": "system",
+            "respons_skema": {"parser": "status_skor"}
+        }));
+        assert!(dok.is_ok());
     }
 
     #[test]
@@ -497,6 +447,222 @@ mod tests {
         let p = payload_permintaan("POST", &r);
         assert_eq!(p["body"]["USER_ID"], "{{secret.USER_ID}}");
         assert_eq!(p["body"]["NIK"], NIK);
+    }
+
+    /// Dokumen dengan tiga elemen input yang dideklarasikan sebagai parameter.
+    fn dokumen_tiga_elemen(parameters: Value) -> DokumenProvider {
+        baca_dokumen_provider(&json!({
+            "metode": "POST",
+            "base_url": "https://dukcapil.contoh.test/api",
+            "body_template": "{\"NIK\":\"{{input.NIK}}\",\"NAMA_LGKP\":\"{{input.NAMA_LGKP}}\",\
+                              \"TMPT_LHR\":\"{{input.TMPT_LHR}}\"}",
+            "tls_trust": "system",
+            "parameters": parameters,
+            "log_mode": "full_payload"
+        }))
+        .expect("dokumen sah")
+    }
+
+    #[test]
+    fn elemen_terdeklarasi_yang_tidak_dikirim_dirender_kosong() {
+        let dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"}, {"nama": "NAMA_LGKP"}, {"nama": "TMPT_LHR", "wajib": false}
+        ]));
+        let input = nilai_input(Some(&json!({"NIK": NIK, "NAMA_LGKP": "Budi"})));
+        let r = rakit(
+            &dok,
+            &input,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap();
+        let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+        let log: Value = serde_json::from_str(r.log_body.as_deref().unwrap()).unwrap();
+        for body in [kabel, log] {
+            assert_eq!(body["NIK"], NIK);
+            assert_eq!(body["NAMA_LGKP"], "Budi");
+            assert_eq!(body["TMPT_LHR"], "");
+        }
+        // Peta masukan pemanggil tidak ikut berubah: ia juga dipakai P-1 dan sidik.
+        assert!(!input.contains_key("TMPT_LHR"));
+    }
+
+    #[test]
+    fn elemen_tak_terdeklarasi_tetap_gagal_tertutup() {
+        let dok = dokumen_tiga_elemen(json!([{"nama": "NIK"}, {"nama": "NAMA_LGKP"}]));
+        let input = nilai_input(Some(&json!({"NIK": NIK, "NAMA_LGKP": "Budi"})));
+        let galat = rakit(
+            &dok,
+            &input,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            galat,
+            RenderError::PlaceholderTakDikenal("input.TMPT_LHR".to_owned())
+        );
+    }
+
+    #[test]
+    fn parameter_terdeklarasi_tidak_mengisi_namespace_lain() {
+        // `TMPT_LHR` terdeklarasi, tetapi `{{endpoint.TMPT_LHR}}` dan
+        // `{{secret.TMPT_LHR}}` tetap harus diisi dari sumbernya masing-masing.
+        let mut dok = dokumen_tiga_elemen(json!([{"nama": "NIK"}, {"nama": "TMPT_LHR"}]));
+        dok.body_template = "{{endpoint.TMPT_LHR}}".to_owned();
+        let galat = rakit(
+            &dok,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            galat,
+            RenderError::PlaceholderTakDikenal("endpoint.TMPT_LHR".to_owned())
+        );
+    }
+
+    /// (a) Klien mengirim `{{input.X}}` -> nilai klien menang atas nilai bawaan.
+    #[test]
+    fn nilai_bawaan_parameter_diganti_nilai_klien() {
+        let dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"},
+            {"nama": "NAMA_LGKP"},
+            {"nama": "TMPT_LHR", "nilai": "80"}
+        ]));
+        let input = nilai_input(Some(&json!({"NIK": NIK, "TMPT_LHR": "Bandung"})));
+        let r = rakit(
+            &dok,
+            &input,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap();
+        let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+        let log: Value = serde_json::from_str(r.log_body.as_deref().unwrap()).unwrap();
+        for body in [kabel, log] {
+            assert_eq!(body["TMPT_LHR"], "Bandung");
+        }
+    }
+
+    /// (b) Klien tidak mengirim X, parameter punya nilai -> render nilai bawaan.
+    #[test]
+    fn nilai_bawaan_parameter_dipakai_bila_klien_tidak_mengirim() {
+        let dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"},
+            {"nama": "NAMA_LGKP"},
+            {"nama": "TMPT_LHR", "nilai": "80"}
+        ]));
+        let input = nilai_input(Some(&json!({"NIK": NIK})));
+        let r = rakit(
+            &dok,
+            &input,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap();
+        let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+        let log: Value = serde_json::from_str(r.log_body.as_deref().unwrap()).unwrap();
+        for body in [kabel, log] {
+            assert_eq!(body["TMPT_LHR"], "80");
+        }
+        // Peta masukan pemanggil tetap tidak berubah (dipakai P-1 dan sidik).
+        assert!(!input.contains_key("TMPT_LHR"));
+    }
+
+    /// Nilai kosong atau hanya spasi dari klien dianggap tidak dikirim.
+    #[test]
+    fn nilai_kosong_klien_diganti_nilai_bawaan() {
+        let dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"},
+            {"nama": "NAMA_LGKP"},
+            {"nama": "TMPT_LHR", "nilai": "80"}
+        ]));
+        for kosong in [json!(""), json!("   ")] {
+            let input = nilai_input(Some(&json!({"NIK": NIK, "TMPT_LHR": kosong})));
+            let r = rakit(
+                &dok,
+                &input,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Uuid::now_v7(),
+            )
+            .unwrap();
+            let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+            assert_eq!(kabel["TMPT_LHR"], "80", "kosong={kosong:?}");
+        }
+    }
+
+    /// (c) Klien tidak mengirim X dan parameter tidak punya nilai -> tetap `""`.
+    #[test]
+    fn parameter_tanpa_nilai_tetap_dirender_kosong() {
+        let dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"},
+            {"nama": "NAMA_LGKP"},
+            {"nama": "TMPT_LHR"}
+        ]));
+        let input = nilai_input(Some(&json!({"NIK": NIK})));
+        let r = rakit(
+            &dok,
+            &input,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap();
+        let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+        let log: Value = serde_json::from_str(r.log_body.as_deref().unwrap()).unwrap();
+        for body in [kabel, log] {
+            assert_eq!(body["TMPT_LHR"], "");
+        }
+    }
+
+    /// Nilai bawaan tidak dirender ulang: `{{...}}` di dalamnya literal (rev 3).
+    #[test]
+    fn nilai_bawaan_berisi_placeholder_dikirim_apa_adanya() {
+        let mut dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"},
+            {"nama": "TMPT_LHR", "nilai": "{{input.NIK}}"}
+        ]));
+        dok.body_template = "{\"X\":\"{{input.TMPT_LHR}}\"}".to_owned();
+        let input = nilai_input(Some(&json!({"NIK": NIK})));
+        let r = rakit(
+            &dok,
+            &input,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap();
+        let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+        assert_eq!(kabel["X"], "{{input.NIK}}");
+    }
+
+    /// (d) `{{endpoint.X}}` tetap dari literal endpoint, bukan nilai parameter.
+    #[test]
+    fn nilai_bawaan_parameter_tidak_mengisi_endpoint() {
+        let mut dok = dokumen_tiga_elemen(json!([
+            {"nama": "NIK"},
+            {"nama": "TRESHOLD", "nilai": "80"}
+        ]));
+        dok.body_template = "{\"TRESHOLD\":\"{{endpoint.TRESHOLD}}\"}".to_owned();
+        let literal = parameter_literal(Some(&json!({"parameter_literal": {"TRESHOLD": "90"}})));
+        let r = rakit(
+            &dok,
+            &BTreeMap::new(),
+            &literal,
+            &BTreeMap::new(),
+            Uuid::now_v7(),
+        )
+        .unwrap();
+        let kabel: Value = serde_json::from_str(r.kabel_body.as_deref().unwrap()).unwrap();
+        assert_eq!(kabel["TRESHOLD"], "90");
     }
 
     #[test]
@@ -536,7 +702,6 @@ mod tests {
             "metode": "POST",
             "base_url": "https://dukcapil.contoh.test/api",
             "body_template": "{}",
-            "respons_skema": skema(),
         });
         for (k, v) in tls.as_object().unwrap() {
             d[k] = v.clone();
@@ -644,11 +809,26 @@ mod tests {
             json!({"tls_trust": "ca_kustom", "tls_ca_pem": pem, "tls_pin_spki": [pin_b64()]}),
             json!({"tls_trust": "pin_spki", "tls_ca_pem": pem, "tls_pin_spki": [pin_b64()]}),
             json!({"tls_trust": "matikan"}),
+            json!({"tls_trust": "tanpa_verifikasi", "tls_ca_pem": pem}),
+            json!({"tls_trust": "tanpa_verifikasi", "tls_pin_spki": [pin_b64()]}),
         ] {
             let d = dok_tls(tls.clone()).unwrap();
             assert!(d.trust().is_err(), "{tls}");
         }
         // Bentuk kunci yang salah ditolak saat baca.
+        let tv = dok_tls(json!({"tls_trust": "tanpa_verifikasi"})).unwrap();
+        assert_eq!(tv.trust(), Ok(TlsTrust::TanpaVerifikasi));
+        // `http://` hanya untuk `system`; mode lain (termasuk tanpa_verifikasi) ditolak.
+        let http_system =
+            dok_tls(json!({"tls_trust": "system", "base_url": "http://10.16.1.145:8000/api"}));
+        assert_eq!(http_system.unwrap().trust(), Ok(TlsTrust::System));
+        for tls in [
+            json!({"tls_trust": "tanpa_verifikasi", "base_url": "http://10.16.1.145:8000/api"}),
+            json!({"tls_trust": "pin_spki", "tls_pin_spki": [pin_b64()], "base_url": "http://x/api"}),
+            json!({"tls_trust": "ca_kustom", "tls_ca_pem": pem, "base_url": "HTTP://x/api"}),
+        ] {
+            assert!(dok_tls(tls.clone()).unwrap().trust().is_err(), "{tls}");
+        }
         assert!(dok_tls(json!({"tls_trust": "ca_kustom", "tls_ca_pem": 1})).is_err());
         assert!(dok_tls(json!({"tls_trust": "pin_spki", "tls_pin_spki": "x"})).is_err());
         assert!(dok_tls(json!({"tls_trust": "pin_spki", "tls_pin_spki": [1]})).is_err());

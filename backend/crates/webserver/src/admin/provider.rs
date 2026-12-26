@@ -37,7 +37,8 @@ use uuid::Uuid;
 use super::gerbang::{Peminta, masuk};
 use super::sesi::{AdminState, Galat};
 use crate::api::admin::{Provider, ProviderConfig};
-use crate::api::problem::{Posisi, ProblemKodeAdmin, ValidasiErrorAdmin};
+use crate::api::problem::{ProblemKodeAdmin, ValidasiErrorAdmin};
+use crate::downstream::aturan::{FormatTanggal, PolaRegex};
 
 /// Every provider operation is platform-admin only (DESIGN.md §3).
 const PERAN_PA: [Peran; 1] = [Peran::PlatformAdmin];
@@ -126,7 +127,7 @@ pub(super) async fn create_provider(
     State(s): State<AdminState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<ProviderConfig>,
+    body: super::gerbang::JsonGerbang<ProviderConfig>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(
         &s,
@@ -137,7 +138,8 @@ pub(super) async fn create_provider(
         "createProvider",
     )
     .await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
+    let body = body.ambil()?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
 
@@ -202,7 +204,7 @@ pub(super) async fn update_provider(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(body): Json<ProviderConfig>,
+    body: super::gerbang::JsonGerbang<ProviderConfig>,
 ) -> Result<Response, Galat> {
     let peminta = masuk(
         &s,
@@ -213,7 +215,8 @@ pub(super) async fn update_provider(
         "updateProvider",
     )
     .await?;
-    super::gerbang::periksa_guard_mfa(&peminta)?;
+    super::gerbang::periksa_mfa_segar(&s, &peminta)?;
+    let body = body.ambil()?;
 
     let mut tx = s.pool.begin().await.map_err(|e| galat_db(&e))?;
 
@@ -343,7 +346,8 @@ struct DokumenProvider {
     base_url: String,
     body_template: String,
     parameters: Vec<crate::api::admin::ParameterRule>,
-    respons_skema: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    respons_skema: Option<serde_json::Value>,
     tls_trust: crate::api::enums::TlsTrust,
     /// TLS material (ARC-239). Absent in documents written before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -409,6 +413,7 @@ fn periksa_body(
     galat.extend(validasi_rule(&body.parameters));
     galat.extend(validasi_base_url(&body.base_url));
     galat.extend(validasi_tls(
+        &body.base_url,
         body.tls_trust,
         body.tls_ca_pem.as_deref(),
         body.tls_pin_spki.as_deref(),
@@ -465,10 +470,15 @@ fn validasi_data_balikan(blok: &serde_json::Value) -> Result<(), TemplateError> 
     }
 }
 
-/// `base_url` must be https: Dukcapil carries NIK and credentials, so a plain
-/// http base URL is refused the same way a non-https webhook is.
+/// `base_url` must be `https://` or `http://` with something after the scheme
+/// (amendment to ADR-0002 D5, 2026-11-20: a provider on the private network may
+/// be plain http). The http-only-with-`system` rule lives in [`validasi_tls`].
+/// Webhooks stay https-only; that is a different check.
 fn validasi_base_url(base_url: &str) -> Vec<TemplateError> {
-    if base_url.starts_with("https://") && base_url.len() > "https://".len() {
+    let sisa = base_url
+        .strip_prefix("https://")
+        .or_else(|| base_url.strip_prefix("http://"));
+    if sisa.is_some_and(|s| !s.is_empty()) {
         Vec::new()
     } else {
         vec![TemplateError {
@@ -481,12 +491,15 @@ fn validasi_base_url(base_url: &str) -> Vec<TemplateError> {
 }
 
 /// TLS material must match `tls_trust` (ARC-239): `ca_kustom` needs a PEM and
-/// no pins, `pin_spki` needs pins and no PEM, `system` takes neither. Material
+/// no pins, `pin_spki` needs pins and no PEM, `system` and `tanpa_verifikasi`
+/// take neither. An `http://` base URL has no TLS, so it takes `system` only
+/// (422 `/tls_trust` `tidak_untuk_http` otherwise). Material
 /// for the wrong mode is a 422 rather than ignored, so a PUT (a full
 /// replacement) that forgets or misplaces it never creates a version the sync
 /// path and the worker would reject. Once the fields are sound, the client is
 /// assembled as a dry run, so what passes here can be built at runtime.
 fn validasi_tls(
+    base_url: &str,
     mode: crate::api::enums::TlsTrust,
     pem: Option<&str>,
     pins: Option<&[String]>,
@@ -505,6 +518,9 @@ fn validasi_tls(
     let pem_field = || "/tls_ca_pem".to_owned();
     let pin_field = || "/tls_pin_spki".to_owned();
 
+    if base_url.starts_with("http://") && mode != Mode::System {
+        galat.push(te("/tls_trust".to_owned(), "tidak_untuk_http"));
+    }
     if mode != Mode::CaKustom && pem.is_some() {
         galat.push(te(pem_field(), "tidak_untuk_mode"));
     }
@@ -513,7 +529,7 @@ fn validasi_tls(
     }
     let mut trust = None;
     match mode {
-        Mode::System => {}
+        Mode::System | Mode::TanpaVerifikasi => {}
         Mode::CaKustom => match pem {
             None => galat.push(te(pem_field(), "wajib")),
             Some(p) => match validasi_ca_pem(p) {
@@ -584,11 +600,21 @@ fn validasi_rule(parameters: &[crate::api::admin::ParameterRule]) -> Vec<Templat
         }
         let Some(rule) = &p.rule else { continue };
         let dasar = format!("/parameters/{i}/rule");
+        if let Some(pesan) = rule.pesan.as_deref() {
+            // Returned to the downstream client as typed: one visible line.
+            let panjang = pesan.chars().count();
+            if pesan.trim().is_empty() || panjang > 200 {
+                push(format!("{dasar}/message"), "rentang");
+            } else if pesan.chars().any(char::is_control) {
+                push(format!("{dasar}/message"), "format");
+            }
+        }
         match rule.jenis {
+            // The same compile the request path does (whole-value match), so a
+            // saved pattern is never refused at runtime.
             RuleJenis::Regex => match rule.pola.as_deref() {
                 Some(pola) => {
-                    if let Err(e) = regex::Regex::new(pola) {
-                        tracing::debug!(error = %e, "admin: pola regex tidak bisa dikompilasi");
+                    if PolaRegex::baru(pola).is_none() {
                         push(format!("{dasar}/pola"), "format");
                     }
                 }
@@ -608,24 +634,37 @@ fn validasi_rule(parameters: &[crate::api::admin::ParameterRule]) -> Vec<Templat
                 {
                     push(format!("{dasar}/panjang_maks"), "rentang");
                 }
+                if rule.panjang_min.is_some_and(|n| n < 0) {
+                    push(format!("{dasar}/panjang_min"), "rentang");
+                }
+                if rule.panjang_maks.is_some_and(|n| n < 0) {
+                    push(format!("{dasar}/panjang_maks"), "rentang");
+                }
             }
-            RuleJenis::FormatTanggal => {}
+            RuleJenis::FormatTanggal => match rule.format_tanggal.as_deref() {
+                Some(format) => {
+                    if FormatTanggal::baru(format).is_none() {
+                        push(format!("{dasar}/format_tanggal"), "format");
+                    }
+                }
+                None => push(format!("{dasar}/format_tanggal"), "wajib"),
+            },
         }
     }
     galat
 }
 
 fn ke_validasi_admin(e: TemplateError) -> ValidasiErrorAdmin {
-    ValidasiErrorAdmin {
-        field: e.field,
-        kode: e.kode.to_owned(),
-        batas: None,
-        posisi: e.posisi.map(|p| Posisi {
-            baris: p.baris,
-            kolom: p.kolom,
-        }),
-        nama: e.nama,
+    let mut galat = ValidasiErrorAdmin::dari_kode(&e.field, e.kode, None);
+    if let Some(p) = e.posisi {
+        galat = galat
+            .dengan_ctx("line", serde_json::json!(p.baris))
+            .dengan_ctx("column", serde_json::json!(p.kolom));
     }
+    if let Some(nama) = e.nama {
+        galat = galat.dengan_ctx("name", serde_json::json!(nama));
+    }
+    galat
 }
 
 /// Insert one version row and return its number.
@@ -690,23 +729,17 @@ const ALASAN_MAX: usize = 500;
 
 fn alasan_wajib(body: &ProviderConfig) -> Result<String, Galat> {
     let Some(a) = body.alasan.as_deref() else {
-        return Err(Galat::validasi(vec![ValidasiErrorAdmin {
-            field: "/alasan".to_owned(),
-            kode: "wajib".to_owned(),
-            batas: None,
-            posisi: None,
-            nama: None,
-        }]));
+        return Err(Galat::validasi(vec![ValidasiErrorAdmin::dari_kode(
+            "/alasan", "wajib", None,
+        )]));
     };
     let panjang = a.trim().len();
     if !(ALASAN_MIN..=ALASAN_MAX).contains(&panjang) {
-        return Err(Galat::validasi(vec![ValidasiErrorAdmin {
-            field: "/alasan".to_owned(),
-            kode: "rentang".to_owned(),
-            batas: Some(ALASAN_MAX as f64),
-            posisi: None,
-            nama: None,
-        }]));
+        return Err(Galat::validasi(vec![ValidasiErrorAdmin::dari_kode(
+            "/alasan",
+            "rentang",
+            Some(ALASAN_MAX as f64),
+        )]));
     }
     Ok(a.to_owned())
 }
@@ -751,13 +784,11 @@ fn galat_unik_atau_db(e: &sqlx::Error, nama: &str) -> Galat {
         && db.is_unique_violation()
     {
         tracing::debug!(nama, "admin: nama provider sudah dipakai");
-        return Galat::validasi(vec![ValidasiErrorAdmin {
-            field: "/nama".to_owned(),
-            kode: "sudah_dipakai".to_owned(),
-            batas: None,
-            posisi: None,
-            nama: None,
-        }]);
+        return Galat::validasi(vec![ValidasiErrorAdmin::dari_kode(
+            "/nama",
+            "sudah_dipakai",
+            None,
+        )]);
     }
     galat_db(e)
 }
@@ -790,7 +821,7 @@ mod tests {
         pem: Option<&str>,
         pins: Option<&[String]>,
     ) -> Vec<(String, &'static str)> {
-        validasi_tls(mode, pem, pins)
+        validasi_tls("https://dukcapil.example.go.id/api", mode, pem, pins)
             .into_iter()
             .map(|e| (e.field, e.kode))
             .collect()
@@ -804,6 +835,52 @@ mod tests {
         assert!(galat(Mode::PinSpki, None, Some(&[pin(1)])).is_empty());
         let sepuluh: Vec<String> = (1..=10).map(pin).collect();
         assert!(galat(Mode::PinSpki, None, Some(&sepuluh)).is_empty());
+    }
+
+    #[test]
+    fn tanpa_verifikasi_tanpa_bahan_lolos_dan_dengan_bahan_422() {
+        assert!(galat(Mode::TanpaVerifikasi, None, None).is_empty());
+        let pem = pem_ca();
+        let pins = [pin(1)];
+        assert_eq!(
+            galat(Mode::TanpaVerifikasi, Some(&pem), Some(&pins)),
+            vec![
+                ("/tls_ca_pem".to_owned(), "tidak_untuk_mode"),
+                ("/tls_pin_spki".to_owned(), "tidak_untuk_mode")
+            ]
+        );
+    }
+
+    #[test]
+    fn http_hanya_untuk_system() {
+        let kode = |url: &str, mode: Mode| -> Vec<(String, &'static str)> {
+            validasi_tls(url, mode, None, None)
+                .into_iter()
+                .map(|e| (e.field, e.kode))
+                .collect()
+        };
+        assert!(kode("http://10.16.1.145:8000/api", Mode::System).is_empty());
+        assert_eq!(
+            kode("http://10.16.1.145:8000/api", Mode::TanpaVerifikasi),
+            vec![("/tls_trust".to_owned(), "tidak_untuk_http")]
+        );
+        assert!(
+            kode("http://10.16.1.145:8000/api", Mode::PinSpki)
+                .contains(&("/tls_trust".to_owned(), "tidak_untuk_http"))
+        );
+        assert!(
+            kode("http://10.16.1.145:8000/api", Mode::CaKustom)
+                .contains(&("/tls_trust".to_owned(), "tidak_untuk_http"))
+        );
+    }
+
+    #[test]
+    fn base_url_http_dan_https_sah_selain_itu_format() {
+        assert!(validasi_base_url("https://a.example/api").is_empty());
+        assert!(validasi_base_url("http://10.16.1.145:8000/api").is_empty());
+        for buruk in ["http://", "https://", "ftp://a/b", "a.example/api", ""] {
+            assert_eq!(validasi_base_url(buruk).len(), 1, "{buruk}");
+        }
     }
 
     #[test]
@@ -889,6 +966,46 @@ mod tests {
         assert_eq!(
             galat(Mode::PinSpki, None, Some(&banyak)),
             vec![("/tls_pin_spki".to_owned(), "jumlah")]
+        );
+    }
+
+    fn param_dengan_pesan(pesan: Option<&str>) -> Vec<crate::api::admin::ParameterRule> {
+        use crate::api::admin::{ParameterRule, RuleValidasi};
+        use crate::api::enums::RuleJenis;
+        vec![ParameterRule {
+            nama: "NIK".to_owned(),
+            nilai: None,
+            wajib: true,
+            rule: Some(RuleValidasi {
+                jenis: RuleJenis::Regex,
+                pola: Some(r"\d{16}".to_owned()),
+                nilai_diizinkan: None,
+                panjang_min: None,
+                panjang_maks: None,
+                format_tanggal: None,
+                pesan: pesan.map(str::to_owned),
+            }),
+        }]
+    }
+
+    #[test]
+    fn pesan_rule_satu_baris_sampai_200_karakter() {
+        let kode = |p: Option<&str>| {
+            validasi_rule(&param_dengan_pesan(p))
+                .into_iter()
+                .map(|e| (e.field, e.kode))
+                .collect::<Vec<_>>()
+        };
+        assert!(kode(None).is_empty());
+        assert!(kode(Some("NIK harus 16 digit")).is_empty());
+        assert!(kode(Some(&"a".repeat(200))).is_empty());
+        let rentang = vec![("/parameters/0/rule/message".to_owned(), "rentang")];
+        assert_eq!(kode(Some(&"a".repeat(201))), rentang);
+        assert_eq!(kode(Some("")), rentang);
+        assert_eq!(kode(Some("   ")), rentang);
+        assert_eq!(
+            kode(Some("baris satu\nbaris dua")),
+            vec![("/parameters/0/rule/message".to_owned(), "format")]
         );
     }
 }

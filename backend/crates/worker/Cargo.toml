@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-repository.workspace = true
 
 [lints]
 workspace = true
@@ -41,6 +40,8 @@ secrecy = { workspace = true }
 wiremock = { workspace = true }
 # AC-16: uji tangkap `tracing` (secret dan NIK tidak muncul di log aplikasi).
 tracing-subscriber = { workspace = true }
+# Uji tangkap log: rekaman `log` (reqwest) dijembatani ke tracing seperti pada `.init()` produksi.
+tracing-log = "0.2"
 # ARC-240: server HTTPS uji dengan sertifikat sintetis (galat sertifikat menjadi `tls`).
 rcgen = "0.13"
 tokio = { workspace = true, features = ["io-util"] }

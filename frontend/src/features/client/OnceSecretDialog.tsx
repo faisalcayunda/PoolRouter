@@ -16,6 +16,8 @@ export function OnceSecretDialog({
   fieldLabel,
   value,
   clientId,
+  body,
+  copiedLabel,
   onDone,
 }: {
   title: string;
@@ -23,6 +25,10 @@ export function OnceSecretDialog({
   value: string;
   /** Client ID kredensial baru; hanya diisi layar kredensial, kosong untuk secret webhook. */
   clientId?: string;
+  /** Teks pengantar; bawaan untuk secret. Kata sandi sementara memakai kalimatnya sendiri. */
+  body?: string;
+  /** Teks status setelah salin; bawaan untuk secret. */
+  copiedLabel?: string;
   onDone: () => void;
 }): ReactNode {
   const { t } = useTranslation();
@@ -54,10 +60,11 @@ export function OnceSecretDialog({
         </span>
       }
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
       footer={<Button onPress={onDone}>{t('secret_once.dialog.done')}</Button>}
     >
       <div className="flex flex-col gap-4 pt-2">
-        <p>{t('secret_once.dialog.body')}</p>
+        <p>{body ?? t('secret_once.dialog.body')}</p>
         {clientId !== undefined ? (
           <TextField
             label={t('client.col.id')}
@@ -92,7 +99,7 @@ export function OnceSecretDialog({
           </p>
         </div>
         <p role="status" className="typescale-body-medium text-on-surface-variant">
-          {copied ? t('secret_once.dialog.copied') : ''}
+          {copied ? (copiedLabel ?? t('secret_once.dialog.copied')) : ''}
         </p>
       </div>
     </Dialog>

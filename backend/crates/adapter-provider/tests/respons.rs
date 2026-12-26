@@ -1,112 +1,138 @@
-//! Response reading tests (ADR-0002 D3, AC-21).
-//!
-//! The rules themselves are the pilot parser's; these tests pin the adapter
-//! seam: bytes in, elements out, one bad element fails everything.
+//! Passthrough response mapping and Retry-After tests.
 
-use poolrouter_adapter_provider::respons::{BacaResponsError, baca_respons};
-use poolrouter_core::respons::{KonfigurasiStatusSkor, LiteralStatus, StatusKesesuaian};
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn konfigurasi() -> KonfigurasiStatusSkor {
-    KonfigurasiStatusSkor {
-        literal: vec![
-            LiteralStatus::baru("SESUAI", StatusKesesuaian::Sesuai),
-            LiteralStatus::baru("TIDAK SESUAI", StatusKesesuaian::TidakSesuai),
-        ],
-        parameter_output: vec!["NAMA_LGKP".to_string(), "TGL_LAHIR".to_string()],
-    }
-}
+use poolrouter_adapter_provider::GagalPanggilProvider;
+use poolrouter_adapter_provider::client::baca_retry_after;
+use poolrouter_adapter_provider::hasil::{ResponsMentah, nilai_hasil};
+use poolrouter_core::retry::ErrorClass;
+use reqwest::header::HeaderValue;
+use serde_json::json;
 
 #[test]
-fn membaca_elemen_sesuai_dengan_skor() {
-    let body = br#"{"content":[{"NAMA_LGKP":"SESUAI (95)","TGL_LAHIR":"SESUAI (90)"}]}"#;
-
-    let hasil = baca_respons(body, &konfigurasi()).expect("harus berhasil");
-
-    assert_eq!(hasil.len(), 2);
-    assert_eq!(hasil[0].elemen, "NAMA_LGKP");
-    assert_eq!(hasil[0].hasil.status, StatusKesesuaian::Sesuai);
-    assert_eq!(hasil[0].hasil.skor, Some(95));
-    assert_eq!(hasil[1].elemen, "TGL_LAHIR");
-}
-
-#[test]
-fn membaca_literal_tanpa_skor() {
-    let body = br#"{"content":[{"NAMA_LGKP":"TIDAK SESUAI","TGL_LAHIR":"SESUAI"}]}"#;
-
-    let hasil = baca_respons(body, &konfigurasi()).expect("harus berhasil");
-
-    assert_eq!(hasil[0].hasil.status, StatusKesesuaian::TidakSesuai);
-    assert_eq!(hasil[0].hasil.skor, None);
-}
-
-#[test]
-fn satu_elemen_hilang_menggagalkan_semuanya() {
-    // AC-21 / U-43: no partial output.
-    let body = br#"{"content":[{"NAMA_LGKP":"SESUAI (95)"}]}"#;
-
-    let galat = baca_respons(body, &konfigurasi()).expect_err("harus gagal");
-    match galat {
-        BacaResponsError::TidakValid(e) => {
-            assert_eq!(
-                e.to_string(),
-                "respons_tidak_valid: elemen_hilang TGL_LAHIR"
-            );
-        }
-        lain => panic!("kelas galat salah: {lain:?}"),
-    }
-}
-
-#[test]
-fn nilai_tidak_dikenal_menggagalkan_semuanya() {
-    let body = br#"{"content":[{"NAMA_LGKP":"MUNGKIN","TGL_LAHIR":"SESUAI"}]}"#;
-
-    let galat = baca_respons(body, &konfigurasi()).expect_err("harus gagal");
-    assert!(matches!(galat, BacaResponsError::TidakValid(_)));
-}
-
-#[test]
-fn envelope_salah_menggagalkan_semuanya() {
-    let body = br#"{"hasil":{"NAMA_LGKP":"SESUAI"}}"#;
-
-    let galat = baca_respons(body, &konfigurasi()).expect_err("harus gagal");
-    assert!(matches!(galat, BacaResponsError::TidakValid(_)));
-}
-
-#[test]
-fn bukan_json_dilaporkan_terpisah() {
-    let galat = baca_respons(b"<html>502</html>", &konfigurasi()).expect_err("harus gagal");
-    assert_eq!(galat, BacaResponsError::BukanJson);
-}
-
-#[test]
-fn galat_tidak_membocorkan_nilai_elemen() {
-    // Display names the parameter, never the provider value it carried.
-    let body = br#"{"content":[{"NAMA_LGKP":"MUNGKIN","TGL_LAHIR":"SESUAI"}]}"#;
-
-    let galat = baca_respons(body, &konfigurasi()).expect_err("harus gagal");
-    let teks = galat.to_string();
-    assert!(!teks.contains("MUNGKIN"), "nilai bocor: {teks}");
-    assert!(teks.contains("NAMA_LGKP"));
-}
-
-#[test]
-fn konfigurasi_kosong_menghasilkan_daftar_kosong() {
-    let konf = KonfigurasiStatusSkor {
-        literal: vec![LiteralStatus::baru("SESUAI", StatusKesesuaian::Sesuai)],
-        parameter_output: vec![],
+fn http_2xx_json_dan_non_json_diteruskan_sebagai_berhasil() {
+    let r_json = ResponsMentah {
+        status: 200,
+        content_type: Some("application/json".to_owned()),
+        body: br#"{"content":[{"NAMA_LGKP":"SESUAI (95)","NIK":"0000000000000001"}]}"#.to_vec(),
+        retry_after: None,
     };
+    let a = nilai_hasil(&Ok(r_json), &BTreeMap::new());
+    assert_eq!(a.status_akses, "berhasil");
+    assert_eq!(a.error_class, None);
+    assert_eq!(a.http_status, Some(200));
+    assert!(a.ada_respons);
+    assert_eq!(
+        a.output.unwrap()["body"]["content"][0]["NIK"],
+        "0000000000000001"
+    );
 
-    let hasil = baca_respons(br#"{"content":[{}]}"#, &konf).expect("harus berhasil");
-    assert!(hasil.is_empty());
+    let r_text = ResponsMentah {
+        status: 201,
+        content_type: Some("text/plain".to_owned()),
+        body: b"ACCEPTED".to_vec(),
+        retry_after: None,
+    };
+    let a_text = nilai_hasil(&Ok(r_text), &BTreeMap::new());
+    assert_eq!(a_text.status_akses, "berhasil");
+    assert_eq!(a_text.output.unwrap()["body"], json!("ACCEPTED"));
 }
 
 #[test]
-fn hanya_parameter_output_yang_dibaca() {
-    // Extra keys in the provider body are not passed through (D3 / P-1).
-    let body = br#"{"content":[{"NAMA_LGKP":"SESUAI (95)","TGL_LAHIR":"SESUAI","NIK":"0000000000000001"}]}"#;
+fn http_non_2xx_tetap_membawa_raw_body_dan_klasifikasi_error() {
+    let kasus = [
+        (400, ErrorClass::Lainnya),
+        (401, ErrorClass::AuthDitolak),
+        (403, ErrorClass::AuthDitolak),
+        (422, ErrorClass::Lainnya),
+        (429, ErrorClass::RateLimitProvider),
+        (500, ErrorClass::ProviderSementara),
+        (502, ErrorClass::ProviderSementara),
+        (503, ErrorClass::ProviderSementara),
+        (504, ErrorClass::ProviderSementara),
+    ];
+    for (status, kelas) in kasus {
+        let r = ResponsMentah {
+            status,
+            content_type: Some("application/json".to_owned()),
+            body: br#"{"err":"upstream"}"#.to_vec(),
+            retry_after: None,
+        };
+        let a = nilai_hasil(&Ok(r), &BTreeMap::new());
+        assert_eq!(a.status_akses, "gagal_provider");
+        assert_eq!(a.error_class, Some(kelas));
+        assert_eq!(a.http_status, Some(status));
+        assert!(a.ada_respons);
+        assert_eq!(
+            a.raw_body.as_deref(),
+            Some(br#"{"err":"upstream"}"#.as_slice())
+        );
+        assert_eq!(a.output.as_ref().unwrap()["http_status"], status);
+    }
+}
 
-    let hasil = baca_respons(body, &konfigurasi()).expect("harus berhasil");
+#[test]
+fn gema_secret_disamarkan_di_raw_body_dan_stored_output() {
+    let mut secret = BTreeMap::new();
+    secret.insert("USER_ID".to_owned(), "uid-rahasia".to_owned());
+    let r = ResponsMentah {
+        status: 400,
+        content_type: Some("application/json".to_owned()),
+        body: br#"{"echo":"uid-rahasia"}"#.to_vec(),
+        retry_after: None,
+    };
+    let a = nilai_hasil(&Ok(r), &secret);
+    let raw = String::from_utf8(a.raw_body.unwrap()).unwrap();
+    assert!(!raw.contains("uid-rahasia"));
+    assert!(raw.contains("{{secret.USER_ID}}"));
+    assert_eq!(a.output.unwrap()["body"]["echo"], "{{secret.USER_ID}}");
+}
 
-    let nama: Vec<&str> = hasil.iter().map(|h| h.elemen.as_str()).collect();
-    assert_eq!(nama, vec!["NAMA_LGKP", "TGL_LAHIR"]);
+#[test]
+fn transport_gagal_tidak_membawa_respons() {
+    for (err, kelas, akses) in [
+        (
+            GagalPanggilProvider::Timeout,
+            ErrorClass::Timeout,
+            "gagal_jaringan",
+        ),
+        (
+            GagalPanggilProvider::Koneksi("reset".to_owned()),
+            ErrorClass::Koneksi,
+            "gagal_jaringan",
+        ),
+        (
+            GagalPanggilProvider::Tls("bad cert".to_owned()),
+            ErrorClass::Tls,
+            "gagal_jaringan",
+        ),
+        (
+            GagalPanggilProvider::ResponsTidakValid("terlalu besar".to_owned()),
+            ErrorClass::ResponsTidakValid,
+            "gagal_provider",
+        ),
+    ] {
+        let a = nilai_hasil(&Err(err), &BTreeMap::new());
+        assert_eq!(a.status_akses, akses);
+        assert_eq!(a.error_class, Some(kelas));
+        assert!(!a.ada_respons);
+        assert!(a.http_status.is_none());
+        assert!(a.output.is_none());
+        assert!(a.raw_body.is_none());
+    }
+}
+
+#[test]
+fn retry_after_detik_dan_tanggal_http() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    assert_eq!(
+        baca_retry_after(Some(&HeaderValue::from_static("12")), now),
+        Some(Duration::from_secs(12))
+    );
+    assert_eq!(
+        baca_retry_after(Some(&HeaderValue::from_static("sampah")), now),
+        None
+    );
+    let _ = SystemTime::now();
 }

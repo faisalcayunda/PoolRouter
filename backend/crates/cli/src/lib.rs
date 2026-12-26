@@ -1,7 +1,7 @@
 //! `backend-cli`: pengelolaan pengguna dan peran admin F0 lewat baris perintah (ADR-0003 rev 6
 //! §3.6c, spec f0-admin-api AC-39–AC-42, ARC-55).
 //!
-//! Crate ini hanya mengurai argumen, membaca password, dan mencetak hasil. Aturan A-02, audit, dan
+//! Crate ini hanya mengurai argumen, membaca password, dan mencetak hasil. Aturan peran, audit, dan
 //! pencabutan sesi ada di `poolrouter_core::admin::kelola_pengguna`, layanan yang sama yang akan
 //! dipakai handler admin API pengguna/peran di F1.
 //!
@@ -14,7 +14,9 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::{Command, Stdio};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
-use poolrouter_core::admin::kelola_pengguna::{self as kelola, GalatKelola, PemberianPeran};
+use poolrouter_core::admin::kelola_pengguna::{
+    self as kelola, GalatKelola, Jejak, Pemanggil, PemberianPeran, Rujukan,
+};
 use poolrouter_core::admin::seed_dukcapil::seed_dukcapil;
 use poolrouter_core::audit::{Alasan, AlasanTidakValid, Peran};
 use poolrouter_core::config::Environment;
@@ -31,13 +33,24 @@ perintah:
   bootstrap --username <u> --alasan <teks>
       platform admin pertama; hanya saat tabel pengguna kosong
   pengguna buat --username <u> --oleh <admin> --alasan <teks> [--client <uuid>]
+  pengguna reset-password --username <u> --oleh <admin> --alasan <teks>
+      ganti kata sandi akun dengan yang dibaca dari TTY/stdin; akun wajib menggantinya lagi saat masuk
+      berikutnya dan semua sesinya dihapus
   pengguna nonaktifkan --username <u> --oleh <admin> --alasan <teks>
   pengguna aktifkan --username <u> --oleh <admin> --alasan <teks>
   peran beri --username <u> --peran <peran> --oleh <admin> --alasan <teks>
-             [--disetujui-oleh <admin lain>] [--berlaku-sampai <YYYY-MM-DD|RFC 3339>]
+             [--berlaku-sampai <YYYY-MM-DD|RFC 3339>]
   peran cabut --username <u> --peran <peran> --oleh <admin> --alasan <teks>
+  pengguna tautkan-sso --username <u> --subjek <sub> --oleh <admin> --alasan <teks>
+      tautkan akun ke satu identitas SSO (`sub` di issuer POOLROUTER_OIDC_ISSUER); satu identitas
+      hanya untuk satu akun. `--subjek -` membaca subjek dari satu baris stdin (tidak muncul di daftar proses)
+  pengguna lepas-sso --username <u> --oleh <admin> --alasan <teks>
+      lepas tautan SSO dan cabut semua sesi akun itu
+  mfa reset --username <target> --oleh <admin lain> --alasan <teks>
+      hapus MFA, kode pemulihan, dan semua sesi target; target masuk dengan kata sandi lalu bisa
+      mendaftar ulang dari pengaturan akun (tidak ada kode yang diterbitkan)
   daftar
-  seed pengguna        hanya POOLROUTER_ENV dev/ci, password dari POOLROUTER_SEED_PASSWORD_FILE
+  seed pengguna        hanya POOLROUTER_ENV dev/ci, password dari POOLROUTER_SEED_PASSWORD (atau _FILE)
   seed dukcapil        provider, pool, dan endpoint sintetis; hanya dev/ci, sesudah seed pengguna
 
 peran: platform_admin, client_owner, operator, auditor
@@ -57,6 +70,11 @@ pub enum Perintah {
         oleh: String,
         alasan: Alasan,
     },
+    PenggunaResetPassword {
+        username: String,
+        oleh: String,
+        alasan: Alasan,
+    },
     PenggunaUbahAktif {
         username: String,
         aktif: bool,
@@ -68,12 +86,27 @@ pub enum Perintah {
         peran: Peran,
         oleh: String,
         alasan: Alasan,
-        disetujui_oleh: Option<String>,
         berlaku_sampai: Option<DateTime<Utc>>,
     },
     PeranCabut {
         username: String,
         peran: Peran,
+        oleh: String,
+        alasan: Alasan,
+    },
+    PenggunaTautkanSso {
+        username: String,
+        subjek: String,
+        oleh: String,
+        alasan: Alasan,
+    },
+    PenggunaLepasSso {
+        username: String,
+        oleh: String,
+        alasan: Alasan,
+    },
+    MfaReset {
+        username: String,
         oleh: String,
         alasan: Alasan,
     },
@@ -222,6 +255,31 @@ pub fn urai(args: &[String]) -> Result<Perintah, GalatArg> {
                 alasan: o.alasan()?,
             })
         }
+        ["pengguna", "reset-password", ..] => {
+            let o = Opsi::urai(&args[2..], &["username", "oleh", "alasan"])?;
+            Ok(Perintah::PenggunaResetPassword {
+                username: o.wajib("username")?,
+                oleh: o.wajib("oleh")?,
+                alasan: o.alasan()?,
+            })
+        }
+        ["pengguna", "tautkan-sso", ..] => {
+            let o = Opsi::urai(&args[2..], &["username", "subjek", "oleh", "alasan"])?;
+            Ok(Perintah::PenggunaTautkanSso {
+                username: o.wajib("username")?,
+                subjek: o.wajib("subjek")?,
+                oleh: o.wajib("oleh")?,
+                alasan: o.alasan()?,
+            })
+        }
+        ["pengguna", "lepas-sso", ..] => {
+            let o = Opsi::urai(&args[2..], &["username", "oleh", "alasan"])?;
+            Ok(Perintah::PenggunaLepasSso {
+                username: o.wajib("username")?,
+                oleh: o.wajib("oleh")?,
+                alasan: o.alasan()?,
+            })
+        }
         ["pengguna", aksi @ ("nonaktifkan" | "aktifkan"), ..] => {
             let o = Opsi::urai(&args[2..], &["username", "oleh", "alasan"])?;
             Ok(Perintah::PenggunaUbahAktif {
@@ -234,14 +292,7 @@ pub fn urai(args: &[String]) -> Result<Perintah, GalatArg> {
         ["peran", "beri", ..] => {
             let o = Opsi::urai(
                 &args[2..],
-                &[
-                    "username",
-                    "peran",
-                    "oleh",
-                    "alasan",
-                    "disetujui-oleh",
-                    "berlaku-sampai",
-                ],
+                &["username", "peran", "oleh", "alasan", "berlaku-sampai"],
             )?;
             let berlaku_sampai = match o.ambil("berlaku-sampai") {
                 Some(t) => Some(urai_berlaku_sampai(&t)?),
@@ -252,7 +303,6 @@ pub fn urai(args: &[String]) -> Result<Perintah, GalatArg> {
                 peran: o.peran()?,
                 oleh: o.wajib("oleh")?,
                 alasan: o.alasan()?,
-                disetujui_oleh: o.ambil("disetujui-oleh"),
                 berlaku_sampai,
             })
         }
@@ -261,6 +311,14 @@ pub fn urai(args: &[String]) -> Result<Perintah, GalatArg> {
             Ok(Perintah::PeranCabut {
                 username: o.wajib("username")?,
                 peran: o.peran()?,
+                oleh: o.wajib("oleh")?,
+                alasan: o.alasan()?,
+            })
+        }
+        ["mfa", "reset", ..] => {
+            let o = Opsi::urai(&args[2..], &["username", "oleh", "alasan"])?;
+            Ok(Perintah::MfaReset {
+                username: o.wajib("username")?,
                 oleh: o.wajib("oleh")?,
                 alasan: o.alasan()?,
             })
@@ -285,6 +343,9 @@ pub fn urai(args: &[String]) -> Result<Perintah, GalatArg> {
 /// sintetis (seam T8).
 pub trait PembacaPassword {
     fn baca_password_baru(&mut self) -> io::Result<Zeroizing<String>>;
+
+    /// Satu baris dari stdin, tanpa akhiran baris: nilai `--subjek -`.
+    fn baca_baris_subjek(&mut self) -> io::Result<String>;
 }
 
 /// Baca dari TTY tanpa echo (dengan konfirmasi) atau, bila stdin bukan TTY, satu baris dari stdin.
@@ -297,7 +358,7 @@ struct GemaMati;
 
 impl GemaMati {
     fn pasang() -> io::Result<Self> {
-        let status = Command::new("stty")
+        let status = stty()
             .arg("-echo")
             .stdin(Stdio::inherit())
             .status()
@@ -327,10 +388,23 @@ pub fn pulihkan_echo() {
     if !io::stdin().is_terminal() {
         return;
     }
-    let _ = Command::new("stty")
-        .arg("echo")
-        .stdin(Stdio::inherit())
-        .status();
+    let _ = stty().arg("echo").stdin(Stdio::inherit()).status();
+}
+
+fn stty() -> Command {
+    tanpa_lingkungan("stty")
+}
+
+/// A child process without the parent's environment: secrets now arrive as plain environment
+/// variables (ADR-0013), and a child that only toggles the terminal has no use for them. `PATH` goes
+/// back in so the program lookup does not depend on a platform default.
+fn tanpa_lingkungan(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
+    }
+    cmd
 }
 
 fn baca_baris(stdin: &io::Stdin) -> io::Result<Zeroizing<String>> {
@@ -365,14 +439,37 @@ impl PembacaPassword for PasswordTerminal {
         }
         Ok(pertama)
     }
+
+    fn baca_baris_subjek(&mut self) -> io::Result<String> {
+        // The subject is an identifier, not a secret: read as typed or piped, echo stays on.
+        Ok(baca_baris(&io::stdin())?.to_string())
+    }
 }
 
-/// Lingkungan eksekusi entrypoint. `seed_password` berasal dari `POOLROUTER_SEED_PASSWORD_FILE`
-/// lewat `core::config` (secret hanya boleh lewat berkas).
+/// `--subjek <sub>` as given, or one line from stdin when it is `-`.
+fn subjek_dari_argumen(
+    subjek: String,
+    pembaca: &mut dyn PembacaPassword,
+) -> Result<String, GalatCli> {
+    if subjek != "-" {
+        return Ok(subjek);
+    }
+    let baris = pembaca.baca_baris_subjek()?;
+    let bersih = baris.trim_end_matches(['\n', '\r']);
+    if bersih.is_empty() {
+        return Err(GalatCli::SubjekKosong);
+    }
+    Ok(bersih.to_owned())
+}
+
+/// Lingkungan eksekusi entrypoint. `seed_password` berasal dari `POOLROUTER_SEED_PASSWORD` (atau `_FILE`)
+/// lewat `core::config`.
 pub struct Konteks {
     pub pool: PgPool,
     pub env: Environment,
     pub seed_password: Option<SecretString>,
+    /// `POOLROUTER_OIDC_ISSUER`, `None` when SSO is off. Only `pengguna tautkan-sso` needs it.
+    pub oidc_issuer: Option<String>,
     pub sekarang: DateTime<Utc>,
 }
 
@@ -383,8 +480,14 @@ pub enum GalatCli {
     Arg(#[from] GalatArg),
     #[error("{0}")]
     Kelola(#[from] GalatKelola),
-    #[error("POOLROUTER_SEED_PASSWORD_FILE wajib untuk seed pengguna")]
+    #[error(
+        "POOLROUTER_SEED_PASSWORD (atau POOLROUTER_SEED_PASSWORD_FILE) wajib untuk seed pengguna"
+    )]
     SeedPasswordHilang,
+    #[error("POOLROUTER_OIDC_ISSUER wajib untuk tautkan-sso (nama issuer yang ditulis di tautan)")]
+    IssuerHilang,
+    #[error("--subjek - membaca satu baris dari stdin, tetapi barisnya kosong")]
+    SubjekKosong,
     #[error("membaca password atau menulis keluaran: {0}")]
     Io(#[from] io::Error),
 }
@@ -399,6 +502,15 @@ impl GalatCli {
     }
 }
 
+/// Pelaku `--oleh` dengan jejak CLI (penanda tetap di `audit_akses`) dan jam konteks.
+fn pemanggil<'a>(oleh: &'a str, jejak: &'a Jejak, k: &Konteks) -> Pemanggil<'a> {
+    Pemanggil {
+        oleh: Rujukan::Username(oleh),
+        jejak,
+        sekarang: k.sekarang,
+    }
+}
+
 /// Jalankan satu perintah. Semua efek samping lewat parameter: koneksi, pembaca password, keluaran.
 pub async fn jalankan(
     perintah: Perintah,
@@ -406,6 +518,7 @@ pub async fn jalankan(
     pembaca: &mut dyn PembacaPassword,
     out: &mut dyn Write,
 ) -> Result<(), GalatCli> {
+    let jejak = Jejak::cli();
     match perintah {
         Perintah::Bantuan => writeln!(out, "{BANTUAN}")?,
         Perintah::Bootstrap { username, alasan } => {
@@ -420,11 +533,39 @@ pub async fn jalankan(
             alasan,
         } => {
             let password = pembaca.baca_password_baru()?;
+            // The admin typed this password and knows it (as before); no forced change.
             let id = kelola::buat_pengguna(
-                &k.pool, &username, client, &password, &oleh, &alasan, k.sekarang,
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                &username,
+                client,
+                &password,
+                false,
+                &[],
+                &alasan,
+                k.env,
             )
             .await?;
             writeln!(out, "pengguna dibuat: {username} ({id})")?;
+        }
+        Perintah::PenggunaResetPassword {
+            username,
+            oleh,
+            alasan,
+        } => {
+            let password = pembaca.baca_password_baru()?;
+            kelola::reset_password(
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                Rujukan::Username(&username),
+                &password,
+                &alasan,
+            )
+            .await?;
+            writeln!(
+                out,
+                "kata sandi {username} diganti; ia wajib menggantinya saat masuk dan semua sesinya dicabut"
+            )?;
         }
         Perintah::PenggunaUbahAktif {
             username,
@@ -432,7 +573,14 @@ pub async fn jalankan(
             oleh,
             alasan,
         } => {
-            kelola::ubah_aktif(&k.pool, &username, aktif, &oleh, &alasan, k.sekarang).await?;
+            kelola::ubah_aktif(
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                Rujukan::Username(&username),
+                aktif,
+                &alasan,
+            )
+            .await?;
             let status = if aktif { "diaktifkan" } else { "dinonaktifkan" };
             writeln!(out, "pengguna {username} {status}; semua sesinya dicabut")?;
         }
@@ -441,17 +589,14 @@ pub async fn jalankan(
             peran,
             oleh,
             alasan,
-            disetujui_oleh,
             berlaku_sampai,
         } => {
             let p = PemberianPeran {
-                target: &username,
+                target: Rujukan::Username(&username),
                 peran,
-                oleh: &oleh,
-                disetujui_oleh: disetujui_oleh.as_deref(),
                 berlaku_sampai,
             };
-            kelola::beri_peran(&k.pool, &p, &alasan, k.env, k.sekarang).await?;
+            kelola::beri_peran(&k.pool, &pemanggil(&oleh, &jejak, k), &p, &alasan, k.env).await?;
             writeln!(
                 out,
                 "peran {peran} diberikan ke {username}; semua sesinya dicabut"
@@ -463,16 +608,73 @@ pub async fn jalankan(
             oleh,
             alasan,
         } => {
-            kelola::cabut_peran(&k.pool, &username, peran, &oleh, &alasan, k.sekarang).await?;
+            kelola::cabut_peran(
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                Rujukan::Username(&username),
+                peran,
+                &alasan,
+            )
+            .await?;
             writeln!(
                 out,
                 "peran {peran} dicabut dari {username}; semua sesinya dicabut"
             )?;
         }
+        Perintah::PenggunaTautkanSso {
+            username,
+            subjek,
+            oleh,
+            alasan,
+        } => {
+            let issuer = k.oidc_issuer.as_deref().ok_or(GalatCli::IssuerHilang)?;
+            let subjek = subjek_dari_argumen(subjek, pembaca)?;
+            kelola::tautkan_sso(
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                Rujukan::Username(&username),
+                issuer,
+                &subjek,
+                &alasan,
+            )
+            .await?;
+            writeln!(out, "SSO ditautkan: {username}")?;
+        }
+        Perintah::PenggunaLepasSso {
+            username,
+            oleh,
+            alasan,
+        } => {
+            kelola::lepas_sso(
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                Rujukan::Username(&username),
+                &alasan,
+            )
+            .await?;
+            writeln!(out, "tautan SSO {username} dilepas; semua sesinya dicabut")?;
+        }
+        Perintah::MfaReset {
+            username,
+            oleh,
+            alasan,
+        } => {
+            kelola::reset_mfa(
+                &k.pool,
+                &pemanggil(&oleh, &jejak, k),
+                Rujukan::Username(&username),
+                &alasan,
+            )
+            .await?;
+            writeln!(
+                out,
+                "MFA {username} direset; kode pemulihan dan semua sesinya dihapus"
+            )?;
+        }
         Perintah::Daftar => {
             writeln!(out, "username\taktif\tperan\tclient_id")?;
             for p in kelola::daftar(&k.pool, k.sekarang).await? {
-                let peran: Vec<&str> = p.peran.iter().map(|r| r.as_str()).collect();
+                let peran: Vec<&str> = p.peran.iter().map(|r| r.peran.as_str()).collect();
                 let client = p.client_id.map(|c| c.to_string()).unwrap_or_default();
                 writeln!(
                     out,
@@ -546,6 +748,254 @@ mod tests {
     }
 
     #[test]
+    fn mfa_reset_diurai_dan_butuh_oleh_dan_alasan() {
+        let p = urai(&a(&[
+            "mfa",
+            "reset",
+            "--username",
+            "budi",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap();
+        assert!(
+            matches!(p, Perintah::MfaReset { ref username, ref oleh, .. } if username == "budi" && oleh == "admin")
+        );
+        let e = urai(&a(&[
+            "mfa",
+            "reset",
+            "--username",
+            "budi",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::OpsiWajib("oleh"));
+        let e = urai(&a(&[
+            "mfa",
+            "reset",
+            "--username",
+            "budi",
+            "--oleh",
+            "admin",
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::OpsiWajib("alasan"));
+        assert!(BANTUAN.contains("mfa reset"));
+        // The enrolment-code command is gone (ADR-0011).
+        assert!(!BANTUAN.contains("kode-daftar"));
+        let e = urai(&a(&[
+            "mfa",
+            "kode-daftar",
+            "--username",
+            "budi",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::PerintahTidakDikenal);
+    }
+
+    struct PembacaUji {
+        baris: io::Result<String>,
+        dibaca: usize,
+    }
+
+    impl PembacaUji {
+        fn dengan(baris: &str) -> Self {
+            Self {
+                baris: Ok(baris.to_owned()),
+                dibaca: 0,
+            }
+        }
+    }
+
+    impl PembacaPassword for PembacaUji {
+        fn baca_password_baru(&mut self) -> io::Result<Zeroizing<String>> {
+            Err(io::Error::other("tidak dipakai di sini"))
+        }
+        fn baca_baris_subjek(&mut self) -> io::Result<String> {
+            self.dibaca += 1;
+            match &self.baris {
+                Ok(s) => Ok(s.clone()),
+                Err(e) => Err(io::Error::new(e.kind(), "gagal baca")),
+            }
+        }
+    }
+
+    /// `--subjek <sub>` keeps working without touching stdin; `--subjek -` reads one line from it, so the subject need not
+    /// sit in the process arguments (visible in `ps`) or the shell history.
+    #[test]
+    fn subjek_dari_argumen_tetap_dan_dari_stdin_bila_tanda_hubung() {
+        let mut p = PembacaUji::dengan("tidak-dibaca");
+        assert_eq!(
+            subjek_dari_argumen("sub-123".to_owned(), &mut p).unwrap(),
+            "sub-123"
+        );
+        assert_eq!(p.dibaca, 0, "stdin tidak disentuh");
+
+        let mut p = PembacaUji::dengan("sub-dari-stdin-456\r\n");
+        assert_eq!(
+            subjek_dari_argumen("-".to_owned(), &mut p).unwrap(),
+            "sub-dari-stdin-456"
+        );
+        assert_eq!(p.dibaca, 1);
+
+        // an empty line, or only a line ending, is not a subject
+        for kosong in ["", "\n", "\r\n"] {
+            let mut p = PembacaUji::dengan(kosong);
+            assert!(matches!(
+                subjek_dari_argumen("-".to_owned(), &mut p),
+                Err(GalatCli::SubjekKosong)
+            ));
+        }
+        // a read error is an error, not an empty subject
+        let mut p = PembacaUji {
+            baris: Err(io::Error::other("putus")),
+            dibaca: 0,
+        };
+        assert!(matches!(
+            subjek_dari_argumen("-".to_owned(), &mut p),
+            Err(GalatCli::Io(_))
+        ));
+    }
+
+    #[test]
+    fn tautkan_sso_menerima_tanda_hubung_sebagai_subjek_dan_bantuan_menyebutnya() {
+        let p = urai(&a(&[
+            "pengguna",
+            "tautkan-sso",
+            "--username",
+            "budi",
+            "--subjek",
+            "-",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap();
+        assert!(matches!(p, Perintah::PenggunaTautkanSso { ref subjek, .. } if subjek == "-"));
+        assert!(BANTUAN.contains("--subjek -"));
+    }
+
+    #[test]
+    fn tautkan_dan_lepas_sso_diurai_dan_butuh_semua_opsi() {
+        let p = urai(&a(&[
+            "pengguna",
+            "tautkan-sso",
+            "--username",
+            "budi",
+            "--subjek",
+            "sub-123",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap();
+        assert!(
+            matches!(p, Perintah::PenggunaTautkanSso { ref username, ref subjek, ref oleh, .. }
+                if username == "budi" && subjek == "sub-123" && oleh == "admin")
+        );
+        let p = urai(&a(&[
+            "pengguna",
+            "lepas-sso",
+            "--username",
+            "budi",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap();
+        assert!(matches!(p, Perintah::PenggunaLepasSso { ref username, .. } if username == "budi"));
+        for hilang in ["username", "subjek", "oleh", "alasan"] {
+            let mut argumen: Vec<String> = vec!["pengguna".into(), "tautkan-sso".into()];
+            for (nama, nilai) in [
+                ("username", "budi"),
+                ("subjek", "sub-123"),
+                ("oleh", "admin"),
+                ("alasan", ALASAN),
+            ] {
+                if nama != hilang {
+                    argumen.extend([format!("--{nama}"), nilai.to_owned()]);
+                }
+            }
+            let e = urai(&argumen).unwrap_err();
+            assert!(
+                matches!(e, GalatArg::OpsiWajib(nama) if nama == hilang),
+                "{hilang}: {e:?}"
+            );
+        }
+        // `lepas-sso` takes no subject: the account has one link.
+        let e = urai(&a(&[
+            "pengguna",
+            "lepas-sso",
+            "--username",
+            "budi",
+            "--subjek",
+            "x",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::OpsiTidakDikenal("--subjek".into()));
+        assert!(BANTUAN.contains("tautkan-sso") && BANTUAN.contains("lepas-sso"));
+    }
+
+    #[test]
+    fn reset_password_diurai_butuh_oleh_dan_alasan_dan_tanpa_opsi_password() {
+        let p = urai(&a(&[
+            "pengguna",
+            "reset-password",
+            "--username",
+            "budi",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap();
+        assert!(
+            matches!(p, Perintah::PenggunaResetPassword { ref username, ref oleh, .. }
+                if username == "budi" && oleh == "admin")
+        );
+        let e = urai(&a(&[
+            "pengguna",
+            "reset-password",
+            "--username",
+            "budi",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::OpsiWajib("oleh"));
+        // The password never travels as an argument.
+        let e = urai(&a(&[
+            "pengguna",
+            "reset-password",
+            "--username",
+            "budi",
+            "--oleh",
+            "admin",
+            "--alasan",
+            ALASAN,
+            "--password",
+            "qz",
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::OpsiTidakDikenal("--password".into()));
+        assert!(BANTUAN.contains("reset-password"));
+    }
+
+    #[test]
     fn nilai_opsi_tak_dikenal_tidak_dicetak_balik() {
         let e = urai(&a(&["bootstrap", "--password=qz"])).unwrap_err();
         assert_eq!(e, GalatArg::OpsiTidakDikenal("--password".into()));
@@ -601,8 +1051,6 @@ mod tests {
             "auditor",
             "--oleh",
             "admin",
-            "--disetujui-oleh",
-            "admin2",
             "--alasan",
             ALASAN,
             "--berlaku-sampai",
@@ -611,7 +1059,6 @@ mod tests {
         .unwrap();
         let Perintah::PeranBeri {
             peran,
-            disetujui_oleh,
             berlaku_sampai,
             ..
         } = p
@@ -619,12 +1066,33 @@ mod tests {
             panic!("hasil urai bukan PeranBeri");
         };
         assert_eq!(peran, Peran::Auditor);
-        assert_eq!(disetujui_oleh.as_deref(), Some("admin2"));
         // Akhir 31 Desember WIB = 31 Desember 17.00 UTC.
         assert_eq!(
             berlaku_sampai,
             Some(Utc.with_ymd_and_hms(2026, 12, 31, 17, 0, 0).unwrap())
         );
+    }
+
+    #[test]
+    fn approver_option_is_rejected_as_unknown() {
+        // ADR-0012: there is no approver, so the old option is rejected as an unknown option.
+        let e = urai(&a(&[
+            "peran",
+            "beri",
+            "--username",
+            "siti",
+            "--peran",
+            "auditor",
+            "--oleh",
+            "admin",
+            "--disetujui-oleh",
+            "admin2",
+            "--alasan",
+            ALASAN,
+        ]))
+        .unwrap_err();
+        assert_eq!(e, GalatArg::OpsiTidakDikenal("--disetujui-oleh".into()));
+        assert!(!BANTUAN.contains("--disetujui-oleh"));
     }
 
     #[test]
@@ -753,5 +1221,23 @@ mod tests {
     #[test]
     fn bantuan_tidak_menawarkan_opsi_password() {
         assert!(!BANTUAN.contains("--password"));
+    }
+
+    #[test]
+    fn proses_anak_stty_tidak_mewarisi_lingkungan_selain_path() {
+        // `cargo test` mengisi CARGO_PKG_NAME di proses uji ini; anak tidak boleh melihatnya.
+        assert!(
+            std::env::var_os("CARGO_PKG_NAME").is_some(),
+            "prasyarat uji"
+        );
+        let out = tanpa_lingkungan("env")
+            .output()
+            .expect("env bisa dijalankan");
+        let teks = String::from_utf8(out.stdout).expect("keluaran env berupa UTF-8");
+        assert!(teks.lines().any(|l| l.starts_with("PATH=")), "{teks}");
+        assert!(
+            !teks.contains("CARGO_PKG_NAME"),
+            "lingkungan induk bocor ke anak"
+        );
     }
 }

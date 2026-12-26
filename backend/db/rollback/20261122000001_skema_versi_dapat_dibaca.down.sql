@@ -1,0 +1,4 @@
+-- Rollback of 20261122000001_skema_versi_dapat_dibaca.sql. Run as poolrouter_owner.
+-- Images that carry the startup guard cannot read the schema version afterwards and will refuse to start
+-- (found: "not readable by this role"). Roll the images back first, or re-apply the migration.
+-- Nothing to undo: the migration grants nothing any more (one database account).

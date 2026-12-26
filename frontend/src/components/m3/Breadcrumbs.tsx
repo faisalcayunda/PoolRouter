@@ -36,7 +36,7 @@ export function Breadcrumbs({
               {item.href && !last ? (
                 <Link
                   href={item.href}
-                  className="m3-focus rounded-extra-small text-on-surface-variant underline-offset-2 hover:text-on-surface hover:underline"
+                  className="m3-focus rounded-extra-small text-on-surface-variant underline-offset-2 hover:text-brand-navy hover:underline m3-link-target"
                 >
                   {item.label}
                 </Link>

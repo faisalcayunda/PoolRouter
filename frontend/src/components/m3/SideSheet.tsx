@@ -43,12 +43,8 @@ export function SideSheet({
   }
 
   return (
-    <Modal
-      {...props}
-      isDismissable
-      className="fixed inset-0 z-50 flex justify-end bg-on-surface/32"
-    >
-      <RacDialog className="m3-focus typescale-body-medium flex h-full w-80 flex-col overflow-auto rounded-l-extra-large bg-surface-container-low text-on-surface shadow-level3 outline-none">
+    <Modal {...props} isDismissable className="fixed inset-0 z-50 flex justify-end bg-scrim/40">
+      <RacDialog className="m3-focus typescale-body-medium flex h-full w-80 flex-col overflow-auto rounded-l-large bg-surface-container-low text-on-surface shadow-level3 outline-none">
         {({ close }) => (
           <>
             <div className="flex items-start justify-between gap-2">

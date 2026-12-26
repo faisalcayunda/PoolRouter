@@ -133,3 +133,16 @@ Kolom `status` menunjukkan apakah branch sudah menjadi ancestor `main` pada saat
 
 - `agent/flik/0525d1f3f578` tercatat `unmerged` karena tip-nya bukan ancestor `main`, tetapi isinya sudah masuk `main` lewat `3a2e0fa`. Tag arsipnya tetap menunjuk tip asli `bded931`, jadi tidak ada yang hilang dari sisi mana pun.
 - Tiga branch sumber penyelamatan tetap ada di remote karena masih dipakai untuk PR SHAA-198, SHAA-199, dan SHAA-202. Tag arsipnya dibuat lebih awal sebagai jaring pengaman bila branch tersebut dihapus setelah PR-nya merge.
+
+## Tag arsip dan pekerjaan arsip log (BE-4, 2026-11-18)
+
+Empat tag yang belum ter-merge dan disebut untuk pekerjaan arsip log diperiksa langsung dari remote (`git ls-remote` lalu `git fetch` ke repo kosong di luar checkout): `archive/shaal/agent/shiro/987f3b06ae9c`, `archive/shaal/agent/shiro/shaa-361`, `archive/shaal/agent/tetsu/e9bbd3deaf45`, `archive/shaal/agent/tetsu/9678a34101da`. Tidak ada satu pun yang memuat kode Rust: semuanya konfigurasi dan dokumen.
+
+| Tag | Isi | Dipakai di BE-4? |
+|---|---|---|
+| `shiro/987f3b06ae9c` | aturan alert Prometheus F1, uji promtool, runbook alert (`alert-f1.md`), dipindah ke direktori monitoring compose | Tidak. BE-2 membangun aturan alert sendiri di `deploy/compose/monitoring/` |
+| `shiro/shaa-361` | aturan alert KEK arsip dan uji promtool, jendela job arsip 96 jam, tautan runbook ke `arsip-kek.md` bagian 4a dan 4b | Tidak. Metrik arsip belum dipancarkan (lihat `arsip-log.md`), jadi aturannya belum punya data; `arsip-kek.md` tidak ada di `main` |
+| `tetsu/e9bbd3deaf45` | dua service compose terpisah (`backend-worker-arsip` dengan KEK publik, `backend-worker-restore` dengan KEK privat, mode `POOLROUTER_WORKER_MODE`), jangkar hardening, secret `pr_job_arsip`, `pr_restore`, runbook `arsip-kek.md` (rotasi KEK) | Tidak. Rancangannya pasangan kunci asimetris dari ADR-0006 rev 4 §8.1 yang tidak ada di repo ini, dan kode pembungkus DEK di `main` simetris. BE-4 menjalankan kedua jalur di worker yang ada dengan pool database sendiri. Pemisahan proses dan KEK asimetris dicatat sebagai belum dikerjakan |
+| `tetsu/9678a34101da` | profil compose `objstore` dengan RustFS dan init aws-cli (digest dipin), `iam-init.py` untuk kredensial worker tanpa `DeleteObject`, Prometheus dan Alertmanager dev | Sebagian. Pola servis RustFS dan init bucket dipakai (digest `rustfs:1.0.4` dan `aws-cli` diperiksa ulang dari registry); IAM tanpa DeleteObject dan Alertmanager tidak dibawa |
+
+Rujukan commit: `f665a8d`, `2a23135`, `ddc1f03`, `76de017` (tip tiap tag).

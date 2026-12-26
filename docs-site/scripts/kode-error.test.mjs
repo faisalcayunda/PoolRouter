@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { buildPage, extractSections, readProblemKodeDown } from './kode-error.mjs';
+import { parse } from 'yaml';
+import { buildPage, extractSections, readProblemCode } from './kode-error.mjs';
 
 const specText = readFileSync(new URL('../../backend/openapi/downstream-api.yaml', import.meta.url), 'utf8');
 
-test('readProblemKodeDown returns the 16 downstream codes in spec order', () => {
-  const codes = readProblemKodeDown(specText);
+test('readProblemCode returns the 16 downstream codes in spec order', () => {
+  const codes = readProblemCode(specText);
   assert.equal(codes.length, 16);
-  assert.equal(codes[0], 'tidak_terautentikasi');
-  assert.equal(codes[15], 'tidak_ditemukan');
+  assert.equal(codes[0], 'unauthenticated');
+  assert.equal(codes[15], 'not_found');
 });
 
 test('buildPage leaves out codes that are not in the code list', () => {
@@ -35,7 +36,7 @@ test('buildPage escapes braces and angle brackets outside inline code', () => {
 });
 
 test('each code is an h2 heading, in spec order, with a slug-safe name', () => {
-  const codes = readProblemKodeDown(specText);
+  const codes = readProblemCode(specText);
   const masalah = readFileSync(new URL('../../docs/masalah.md', import.meta.url), 'utf8');
   const page = buildPage(codes, extractSections(masalah));
   const headings = page.split('\n').filter((l) => l.startsWith('## '));
@@ -58,14 +59,32 @@ test('buildPage keeps <https://...> autolinks unescaped', () => {
   assert.ok(page.includes('\\<y\\>'));
 });
 
-test('readProblemKodeDown throws when the schema or enum is missing', () => {
-  assert.throws(() => readProblemKodeDown('components:\n  schemas: {}\n'), /ProblemKodeDown/);
+test('readProblemCode throws when the schema or enum is missing', () => {
+  assert.throws(() => readProblemCode('components:\n  schemas: {}\n'), /ProblemCode/);
   assert.throws(
-    () => readProblemKodeDown('components:\n  schemas:\n    ProblemKodeDown:\n      type: string\n'),
-    /ProblemKodeDown/,
+    () => readProblemCode('components:\n  schemas:\n    ProblemCode:\n      type: string\n'),
+    /ProblemCode/,
   );
 });
 
 test('extractSections throws on a duplicate heading, naming it', () => {
   assert.throws(() => extractSections('# a_satu\n\nx\n\n# a_satu\n\ny\n'), /a_satu/);
+});
+
+test('the page names the downstream identifier field `code`, not `kode`', () => {
+  const page = buildPage(['a_satu'], extractSections('# a_satu\n\nisi\n'));
+  assert.ok(page.includes('field `code` berisi'));
+  assert.ok(!page.includes('field `kode`'));
+});
+
+test('the downstream spec carries `code`, `detail` and items of `loc`, `type`, `msg`; no `kode`', () => {
+  const schemas = parse(specText).components.schemas;
+  const problem = Object.keys(schemas.Problem.properties);
+  for (const k of ['code', 'detail']) assert.ok(problem.includes(k), `Problem has no ${k}`);
+  assert.ok(!problem.includes('kode'));
+  const item = Object.keys(schemas.ValidationErrorItem.properties);
+  for (const k of ['loc', 'type', 'msg', 'ctx']) assert.ok(item.includes(k), `item has no ${k}`);
+  for (const k of ['field', 'kode', 'batas', 'message']) assert.ok(!item.includes(k), `item still has ${k}`);
+  assert.ok(!Object.keys(schemas.Problem.properties).includes('type'));
+  assert.ok(!/^\s+type: about:blank$/m.test(specText), 'an example still carries type');
 });

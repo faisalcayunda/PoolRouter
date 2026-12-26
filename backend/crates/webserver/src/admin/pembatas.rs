@@ -1,14 +1,24 @@
-//! Login limiter in Redis: 5 failures per username in 15 minutes lock that
-//! username until the window ends (ADR-0003 rev 5 §3.6, Shu SHAA-196
-//! 2026-11-04).
+//! Login limiter in Redis: 5 checks per username in 15 minutes, then that
+//! username is locked until the window ends (ADR-0003 rev 5 §3.6, Shu SHAA-196
+//! 2026-11-04; ADR-0011).
 //!
+//! - **One bucket per username, shared by every secret check:** the password at
+//!   login, the code at the second step, and the password or code of the
+//!   self-service MFA calls. All of them [`PembatasLogin::cadangkan`] a slot
+//!   *before* the secret is verified.
+//! - **Reserve, then verify.** The slot is taken by one Lua script (`INCR`, and
+//!   `PEXPIRE` 15 min on the first of the window) that answers "locked" when the
+//!   count is already past the limit. Counting after the check would let a burst
+//!   of parallel requests all pass the check before any of them is counted.
+//! - **Cleared only by a full success** ([`PembatasLogin::berhasil`]): a login
+//!   that ends in a session, an accepted code, a completed self-service call. A
+//!   right password that still owes a code does not clear it.
+//! - A call that turned out not to be a guess (the MFA state did not fit) gives
+//!   its slot back with [`PembatasLogin::lepas`].
 //! - **Key:** `pr:login:gagal:<hex HMAC-SHA256(key, "login-limit" 0x00 username)>`.
 //!   The HMAC key is one the webserver already holds; the label separates this
 //!   use from the others. The typed username never reaches Redis, the same
-//!   principle as `audit_login`.
-//! - **Atomic:** one Lua script counts (`INCR`, and `PEXPIRE` 15 min on the
-//!   first failure of the window); another checks. `Retry-After` comes from
-//!   `PTTL`.
+//!   principle as `audit_login`. `Retry-After` comes from `PTTL`.
 //! - **Fail-closed:** if Redis cannot be reached the caller gets an error and
 //!   login answers 503 before any password work or session. Failing open would
 //!   allow unlimited guessing during an outage.
@@ -27,25 +37,25 @@ const LABEL: &[u8] = b"login-limit\0";
 /// Redis budget for one limiter call, connection included.
 const BATAS_WAKTU: Duration = Duration::from_millis(500);
 
-/// Locked when the count has reached the limit: remaining ms of the window,
-/// else -1. A counter that somehow has no TTL is deleted instead of locking
-/// forever.
-const SKRIP_PERIKSA: &str = r#"
-local n = tonumber(redis.call('GET', KEYS[1]) or '0')
-if n >= tonumber(ARGV[1]) then
+/// Take one slot. Returns -1 when the caller may go on (count 1..=limit) or the remaining ms of the
+/// window when the count is past the limit. A counter that somehow has no TTL gets one.
+const SKRIP_CADANGKAN: &str = r#"
+local n = redis.call('INCR', KEYS[1])
+if n == 1 or redis.call('PTTL', KEYS[1]) < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+if n > tonumber(ARGV[1]) then
   local t = redis.call('PTTL', KEYS[1])
-  if t < 0 then redis.call('DEL', KEYS[1]) return -1 end
+  if t < 0 then return tonumber(ARGV[2]) end
   return t
 end
 return -1
 "#;
 
-/// Count one failure; the first of a window starts the 15-minute expiry.
-const SKRIP_GAGAL: &str = r#"
-local n = redis.call('INCR', KEYS[1])
-if n == 1 or redis.call('PTTL', KEYS[1]) < 0 then
-  redis.call('PEXPIRE', KEYS[1], ARGV[1])
-end
+/// Give a slot back (never below zero).
+const SKRIP_LEPAS: &str = r#"
+local n = tonumber(redis.call('GET', KEYS[1]) or '0')
+if n > 0 then redis.call('DECR', KEYS[1]) end
 return n
 "#;
 
@@ -66,8 +76,8 @@ pub struct RedisTidakTersedia;
 pub struct PembatasLogin {
     klien: redis::Client,
     kunci: hmac::Key,
-    periksa: Script,
-    gagal: Script,
+    cadangkan: Script,
+    lepas: Script,
 }
 
 impl PembatasLogin {
@@ -75,8 +85,8 @@ impl PembatasLogin {
         Self {
             klien,
             kunci: hmac::Key::new(hmac::HMAC_SHA256, kunci_hmac),
-            periksa: Script::new(SKRIP_PERIKSA),
-            gagal: Script::new(SKRIP_GAGAL),
+            cadangkan: Script::new(SKRIP_CADANGKAN),
+            lepas: Script::new(SKRIP_LEPAS),
         }
     }
 
@@ -116,13 +126,16 @@ impl PembatasLogin {
         }
     }
 
-    pub async fn periksa(&self, username: &str) -> Result<HasilPeriksa, RedisTidakTersedia> {
+    /// Reserve one slot for a secret check that is about to run. `Terkunci` means the bucket is
+    /// past its limit: do no password or code work at all.
+    pub async fn cadangkan(&self, username: &str) -> Result<HasilPeriksa, RedisTidakTersedia> {
         let kunci = self.kunci_redis(username);
         let sisa_ms: i64 = self
             .jalankan(|mut c| async move {
-                self.periksa
+                self.cadangkan
                     .key(&kunci)
                     .arg(MAKS_GAGAL)
+                    .arg(JENDELA_MS)
                     .invoke_async(&mut c)
                     .await
             })
@@ -136,21 +149,16 @@ impl PembatasLogin {
         })
     }
 
-    pub async fn catat_gagal(&self, username: &str) -> Result<(), RedisTidakTersedia> {
+    /// Give back a slot taken by [`Self::cadangkan`] for a call that was not a guess.
+    pub async fn lepas(&self, username: &str) -> Result<(), RedisTidakTersedia> {
         let kunci = self.kunci_redis(username);
         let _n: i64 = self
-            .jalankan(|mut c| async move {
-                self.gagal
-                    .key(&kunci)
-                    .arg(JENDELA_MS)
-                    .invoke_async(&mut c)
-                    .await
-            })
+            .jalankan(|mut c| async move { self.lepas.key(&kunci).invoke_async(&mut c).await })
             .await?;
         Ok(())
     }
 
-    /// A successful login clears the count.
+    /// A full success (a session issued, a code accepted, a self-service call completed) clears the count.
     pub async fn berhasil(&self, username: &str) -> Result<(), RedisTidakTersedia> {
         let kunci = self.kunci_redis(username);
         let _n: i64 = self

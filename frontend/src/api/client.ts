@@ -17,13 +17,26 @@ export type UpstreamPool = Schemas['UpstreamPool'];
 export type UpstreamPoolConfig = Schemas['UpstreamPoolConfig'];
 export type DownstreamPool = Schemas['DownstreamPool'];
 export type DownstreamPoolConfig = Schemas['DownstreamPoolConfig'];
+export type Rute = Schemas['Rute'];
+export type RuteConfig = Schemas['RuteConfig'];
+export type StrategiRute = Schemas['StrategiRute'];
+export type KeadaanAkunUpstream = Schemas['KeadaanAkunUpstream'];
+export type KesehatanUpstreamPool = Schemas['KesehatanUpstreamPool'];
+export type UpstreamPoolSecret = Schemas['UpstreamPoolSecret'];
+export type UpstreamPoolSecretDaftar = Schemas['UpstreamPoolSecretDaftar'];
 export type PratinjauK20 = Schemas['PratinjauK20'];
 export type HasilK20 = Schemas['HasilK20'];
 export type ValidasiErrorAdmin = Schemas['ValidasiErrorAdmin'];
 export type LoginRequest = Schemas['LoginRequest'];
 export type Me = Schemas['Me'];
+export type PreferensiUpdate = Schemas['PreferensiUpdate'];
 export type KodeMfaRequest = Schemas['KodeMfaRequest'];
-export type DaftarMfaRequest = Schemas['DaftarMfaRequest'];
+export type MfaMulaiRequest = Schemas['MfaMulaiRequest'];
+export type MfaNonaktifRequest = Schemas['MfaNonaktifRequest'];
+export type MfaKodePemulihanRequest = Schemas['MfaKodePemulihanRequest'];
+export type MetodeAuth = Schemas['MetodeAuth'];
+export type SsoMandiriRequest = Schemas['SsoMandiriRequest'];
+export type SsoTautkanUrl = Schemas['SsoTautkanUrl'];
 export type KonfirmasiMfaRequest = Schemas['KonfirmasiMfaRequest'];
 export type MfaDaftar = Schemas['MfaDaftar'];
 export type MfaKonfirmasi = Schemas['MfaKonfirmasi'];
@@ -35,6 +48,7 @@ export type Endpoint = Schemas['Endpoint'];
 export type EndpointConfig = Schemas['EndpointConfig'];
 export type Client = Schemas['Client'];
 export type ClientConfig = Schemas['ClientConfig'];
+export type ClientEndpoints = Schemas['ClientEndpoints'];
 export type Credential = Schemas['Credential'];
 export type CredentialCreate = Schemas['CredentialCreate'];
 export type CredentialSecret = Schemas['CredentialSecret'];
@@ -42,15 +56,48 @@ export type WebhookConfig = Schemas['WebhookConfig'];
 export type WebhookConfigPut = Schemas['WebhookConfigPut'];
 export type WebhookLog = Schemas['WebhookLog'];
 export type WebhookSecret = Schemas['WebhookSecret'];
+export type AllowlistEntry = Schemas['AllowlistEntry'];
+export type AllowlistPut = Schemas['AllowlistPut'];
+export type Dashboard = Schemas['Dashboard'];
+export type DashboardUpstreamPool = Schemas['DashboardUpstreamPool'];
+export type DashboardTitikWaktu = Schemas['DashboardTitikWaktu'];
+export type DashboardRincianMasalah = Schemas['DashboardRincianMasalah'];
+export type DashboardMasalahItem = Schemas['DashboardMasalahItem'];
+export type RentangDashboard = Schemas['RentangDashboard'];
+export interface DashboardQueryParams {
+  rentang?: RentangDashboard;
+  client_id?: string;
+  upstream_pool_id?: string;
+  endpoint_id?: string;
+}
+export type AmbangAlert = Schemas['AmbangAlert'];
+export type AmbangAlertNama = Schemas['AmbangAlertNama'];
+export type AmbangAlertPut = Schemas['AmbangAlertPut'];
+export type PenggunaAdmin = Schemas['PenggunaAdmin'];
+export type PenggunaBuatRequest = Schemas['PenggunaBuatRequest'];
+export type PenggunaBuatHasil = Schemas['PenggunaBuatHasil'];
+export type PenggunaBeriPeranRequest = Schemas['PenggunaBeriPeranRequest'];
+export type PasswordSementara = Schemas['PasswordSementara'];
+export type GantiPasswordRequest = Schemas['GantiPasswordRequest'];
+export type Peran = Schemas['Peran'];
+export type ArsipRestoreRequest = Schemas['ArsipRestoreRequest'];
+export type ArsipRestoreDiterima = Schemas['ArsipRestoreDiterima'];
+export type ArsipRestoreItem = Schemas['ArsipRestoreItem'];
+export type ArsipRestorePage = Schemas['ArsipRestorePage'];
+export type StatusRestore = Schemas['StatusRestore'];
+export type ProviderAuditor = Schemas['ProviderAuditor'];
+export type ProviderAuditorPage = Schemas['ProviderAuditorPage'];
 
 const ADMIN_PREFIX = '/admin/v1';
 
-/** Problem detail (RFC 9457) the admin API returns on 4xx; the UI maps `kode` to catalog copy. */
+/**
+ * Problem detail (RFC 9457) the admin API returns on 4xx; the UI maps `code` (and `errors[].type`)
+ * to catalog copy. There is no `type` member: its absence means `about:blank`.
+ */
 export interface Problem {
-  type?: string;
   title?: string;
   status?: number;
-  kode?: string;
+  code?: string;
   detail?: string | null;
   errors?: ValidasiErrorAdmin[];
 }
@@ -69,7 +116,7 @@ export class ApiError extends Error {
   readonly retryAfterDetik: number | null;
 
   constructor(status: number, problem: Problem | null, retryAfterDetik: number | null = null) {
-    super(problem?.kode ?? problem?.title ?? `HTTP ${status}`);
+    super(problem?.code ?? problem?.title ?? `HTTP ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.problem = problem;
@@ -77,8 +124,8 @@ export class ApiError extends Error {
   }
 
   /** Stable code from the problem body, or a synthetic `http_<status>` when the body had none. */
-  get kode(): string {
-    return this.problem?.kode ?? `http_${this.status}`;
+  get code(): string {
+    return this.problem?.code ?? `http_${this.status}`;
   }
 }
 
@@ -101,8 +148,8 @@ export interface RequestOptions {
 }
 
 /**
- * Langkah lanjutan setelah kata sandi benar untuk peran wajib-MFA (AC-9). Server menjawab 200
- * `{langkah}` dengan cookie pra-sesi `__Host-pr_mfa`; peran lain mendapat 204.
+ * Langkah lanjutan setelah kata sandi benar untuk akun ber-TOTP (AC-9, ADR-0011). Server menjawab
+ * 200 `{langkah: "mfa"}` dengan cookie pra-sesi `__Host-pr_mfa`; akun tanpa TOTP mendapat 204.
  */
 export type LangkahLogin = Schemas['Langkah'];
 
@@ -114,22 +161,59 @@ export interface ApiClient {
   login(body: LoginRequest, options?: RequestOptions): Promise<LangkahLogin | null | void>;
   /** POST /auth/mfa — langkah kedua login: kode TOTP atau kode pemulihan; 204 menerbitkan sesi. */
   verifikasiMfa(body: KodeMfaRequest, options?: RequestOptions): Promise<void>;
-  /** POST /auth/mfa/daftar — kode pendaftaran ditukar dengan URI otpauth, ditampilkan sekali. */
-  daftarMfa(body: DaftarMfaRequest, options?: RequestOptions): Promise<MfaDaftar>;
-  /** POST /auth/mfa/daftar/konfirmasi — kode TOTP pertama; menerbitkan sesi dan kode pemulihan. */
-  konfirmasiMfa(body: KonfirmasiMfaRequest, options?: RequestOptions): Promise<MfaKonfirmasi>;
+  /** GET /auth/metode (publik) — metode login yang boleh ditawarkan layar masuk. */
+  getMetodeAuth(options?: RequestOptions): Promise<MetodeAuth>;
+  /** POST /auth/me/mfa/daftar — kata sandi diketik ulang; URI otpauth ditampilkan sekali. */
+  mulaiDaftarMfaMandiri(body: MfaMulaiRequest, options?: RequestOptions): Promise<MfaDaftar>;
+  /** POST /auth/me/mfa/daftar/konfirmasi — kode TOTP pertama; mengembalikan 10 kode pemulihan sekali. */
+  konfirmasiDaftarMfaMandiri(
+    body: KonfirmasiMfaRequest,
+    options?: RequestOptions,
+  ): Promise<MfaKonfirmasi>;
+  /** POST /auth/me/mfa/nonaktifkan — kata sandi plus tepat satu kode (TOTP atau pemulihan). */
+  nonaktifkanMfaMandiri(body: MfaNonaktifRequest, options?: RequestOptions): Promise<void>;
+  /** POST /auth/me/sso/tautkan — kata sandi diketik ulang; mengembalikan URL IdP untuk `location.assign`. */
+  tautkanSso(body: SsoMandiriRequest, options?: RequestOptions): Promise<SsoTautkanUrl>;
+  /** POST /auth/me/sso/lepas — kata sandi diketik ulang; 204. 409 `kata_sandi_dimatikan` bila akun akan terkunci. */
+  lepasSso(body: SsoMandiriRequest, options?: RequestOptions): Promise<void>;
+  /** POST /auth/me/mfa/kode-pemulihan — kata sandi plus kode TOTP; kode lama tidak berlaku. */
+  gantiKodePemulihan(
+    body: MfaKodePemulihanRequest,
+    options?: RequestOptions,
+  ): Promise<MfaKonfirmasi>;
+  /** POST /auth/me/mfa/verifikasi — step-up: sesi dianggap segar 15 menit untuk operasi sensitif. */
+  verifikasiMfaSesi(body: KodeMfaRequest, options?: RequestOptions): Promise<void>;
   /** POST /auth/logout — clears the session cookie. */
   logout(options?: RequestOptions): Promise<void>;
   /** GET /auth/me — current identity (role drives the shell). */
   me(options?: RequestOptions): Promise<Me>;
+  /** PATCH /auth/me/preferensi — simpan bahasa UI pengguna sendiri. */
+  updatePreferensi(body: PreferensiUpdate, options?: RequestOptions): Promise<PreferensiUpdate>;
   /** GET /auth/sesi — idle and absolute deadlines for the shell warnings. */
   getSesi(options?: RequestOptions): Promise<SesiStatus>;
   /** POST /auth/sesi/perpanjang — resets the idle timer only. */
   perpanjangSesi(options?: RequestOptions): Promise<SesiStatus>;
   /** POST /log/cari — POST so filters never reach the access log (section 18.3). */
   cariLog(body: LogCariRequest, options?: RequestOptions): Promise<LogPage>;
+  /** POST /log/ekspor — operational CSV export (operator & auditor), masked NIK. */
+  eksporLogOperasional(
+    body: LogCariRequest,
+    options?: RequestOptions,
+  ): Promise<{ blob: Blob; filename: string }>;
   /** POST /auditor/log/cari-nik — auditor only, exact 16-digit NIK. */
   cariLogNik(body: NikCariRequest, options?: RequestOptions): Promise<LogPage>;
+  /** POST /auditor/arsip/restore: auditor, MFA segar; 202 `{restore_id, status: antre}`. NIK optional, never stored in clear. */
+  createArsipRestore(
+    body: ArsipRestoreRequest,
+    options?: RequestOptions,
+  ): Promise<ArsipRestoreDiterima>;
+  /** GET /auditor/arsip/restore: the caller's own restore requests, newest first (no step-up: it only reads). */
+  listArsipRestore(
+    params?: { status?: StatusRestore; kursor?: string },
+    options?: RequestOptions,
+  ): Promise<ArsipRestorePage>;
+  /** GET /auditor/providers: every provider's id and name, for the archive form (auditor only, no step-up). */
+  listProvidersAuditor(options?: RequestOptions): Promise<ProviderAuditorPage>;
   /** POST /auditor/payload — one `lihat_payload` audit row per opening. */
   bukaPayload(body: PayloadOpenRequest, options?: RequestOptions): Promise<PayloadView>;
   /** POST /auditor/log/ekspor — CSV; above 10,000 rows a 422 arrives instead of a file. */
@@ -152,6 +236,25 @@ export interface ApiClient {
   ): Promise<UpstreamPool>;
   /** POST /upstream-pools/{id}/aktifkan. */
   aktifkanUpstreamPool(id: string, options?: RequestOptions): Promise<UpstreamPool>;
+  /** POST /providers/{id}/aktifkan; tanpa dialog K-20 (ADR-0001 3a.1). */
+  aktifkanProvider(id: string, options?: RequestOptions): Promise<Provider>;
+  /** GET /providers/{id}/pratinjau-nonaktif (K-20). */
+  pratinjauNonaktifProvider(id: string, options?: RequestOptions): Promise<PratinjauK20>;
+  /** POST /providers/{id}/nonaktifkan (K-20). */
+  nonaktifkanProvider(id: string, alasan: string, options?: RequestOptions): Promise<HasilK20>;
+  /** GET /upstream-pools/{id}/kesehatan: keadaan akun di Redis (ADR-0014 D3); 503 bila Redis mati. */
+  getUpstreamPoolKesehatan(id: string, options?: RequestOptions): Promise<KesehatanUpstreamPool>;
+  /** GET /upstream-pools/{id}/secrets: nama dan versi override akun, tanpa nilai. */
+  listUpstreamPoolSecrets(id: string, options?: RequestOptions): Promise<UpstreamPoolSecretDaftar>;
+  /** PUT /upstream-pools/{id}/secrets/{nama}: nilai write-only; step-up MFA. */
+  putUpstreamPoolSecret(
+    id: string,
+    nama: string,
+    nilai: string,
+    options?: RequestOptions,
+  ): Promise<void>;
+  /** DELETE /upstream-pools/{id}/secrets/{nama}: akun kembali ke nilai global; step-up MFA. */
+  deleteUpstreamPoolSecret(id: string, nama: string, options?: RequestOptions): Promise<void>;
   /** GET /upstream-pools/{id}/pratinjau-nonaktif (K-20). */
   pratinjauNonaktifUpstreamPool(id: string, options?: RequestOptions): Promise<PratinjauK20>;
   /** POST /upstream-pools/{id}/nonaktifkan (K-20). */
@@ -217,6 +320,14 @@ export interface ApiClient {
   addClient(body: ClientConfig, options?: RequestOptions): Promise<Client>;
   /** PUT /clients/{id} — `alasan` wajib saat limiter berubah. */
   updateClient(id: string, body: ClientConfig, options?: RequestOptions): Promise<Client>;
+  /** GET /clients/{id}/endpoints — penugasan saat ini (platform admin); id terurut naik. */
+  getClientEndpoints(clientId: string, options?: RequestOptions): Promise<ClientEndpoints>;
+  /** PUT /clients/{id}/endpoints — set lengkap menggantikan penugasan; set kosong mencabut semuanya. */
+  setClientEndpoints(
+    clientId: string,
+    body: ClientEndpoints,
+    options?: RequestOptions,
+  ): Promise<Client>;
   /** POST /clients/{id}/aktifkan — tanpa dialog K-20 (bagian 3a.1). */
   aktifkanClient(id: string, options?: RequestOptions): Promise<Client>;
   /** GET /clients/{id}/pratinjau-nonaktif — pratinjau dampak K-20. */
@@ -237,7 +348,10 @@ export interface ApiClient {
   cabutCredential(id: string, alasan: string, options?: RequestOptions): Promise<Credential>;
   /** GET /clients/{id}/webhook — 404 berarti belum pernah diatur (layar menganggapnya kosong). */
   getWebhookConfig(clientId: string, options?: RequestOptions): Promise<WebhookConfig>;
-  /** PUT /clients/{id}/webhook — wajib https dan host di allowlist, dicek saat simpan dan kirim. */
+  /**
+   * PUT /clients/{id}/webhook — selalu wajib https. Host di allowlist aktif hanya dicek saat simpan
+   * bila `aktif` true (aktif false disimpan tanpa cek itu), dan selalu dicek saat kirim.
+   */
   putWebhookConfig(
     clientId: string,
     body: WebhookConfigPut,
@@ -251,6 +365,69 @@ export interface ApiClient {
   ): Promise<WebhookLog[]>;
   /** POST /clients/{id}/webhook/rotasi-secret — secret baru, tampil sekali. */
   rotateWebhookSecret(clientId: string, options?: RequestOptions): Promise<WebhookSecret>;
+  /** GET /webhook-allowlist — global list, platform admin only. */
+  listWebhookAllowlist(options?: RequestOptions): Promise<AllowlistEntry[]>;
+  /**
+   * PUT /webhook-allowlist/{domain} — upsert. The contract has no reason field: the server writes
+   * its own audit text. `domain` is encoded by the path template, so pass it raw.
+   */
+  putWebhookAllowlistEntry(
+    domain: string,
+    body: AllowlistPut,
+    options?: RequestOptions,
+  ): Promise<AllowlistEntry>;
+  /** DELETE /webhook-allowlist/{domain} — idempotent (204 even when the row is already gone). */
+  deleteWebhookAllowlistEntry(domain: string, options?: RequestOptions): Promise<void>;
+  /**
+   * GET /dashboard — traffic & issue aggregates from PostgreSQL + live Redis account health.
+   */
+  getDashboard(
+    params: RentangDashboard | DashboardQueryParams,
+    options?: RequestOptions,
+  ): Promise<Dashboard>;
+  /** GET /users: platform admin only; urut username. */
+  listUsers(options?: RequestOptions): Promise<PenggunaAdmin[]>;
+  /** GET /users/{id}. */
+  getUser(id: string, options?: RequestOptions): Promise<PenggunaAdmin>;
+  /** POST /users: 201; `password_sementara` hanya ada di jawaban ini. */
+  createUser(body: PenggunaBuatRequest, options?: RequestOptions): Promise<PenggunaBuatHasil>;
+  /** POST /users/{id}/password/reset: kata sandi sementara baru, tampil sekali. */
+  resetUserPassword(
+    id: string,
+    alasan: string,
+    options?: RequestOptions,
+  ): Promise<PasswordSementara>;
+  /** POST /users/{id}/peran: satu admin boleh memberi peran apa pun, dirinya sendiri termasuk. */
+  grantUserRole(
+    id: string,
+    body: PenggunaBeriPeranRequest,
+    options?: RequestOptions,
+  ): Promise<PenggunaAdmin>;
+  /** POST /users/{id}/peran/{peran}/cabut. */
+  revokeUserRole(
+    id: string,
+    peran: Peran,
+    alasan: string,
+    options?: RequestOptions,
+  ): Promise<PenggunaAdmin>;
+  /** POST /users/{id}/nonaktifkan: semua sesi pengguna berakhir. */
+  nonaktifkanUser(id: string, alasan: string, options?: RequestOptions): Promise<PenggunaAdmin>;
+  /** POST /users/{id}/aktifkan. */
+  aktifkanUser(id: string, alasan: string, options?: RequestOptions): Promise<PenggunaAdmin>;
+  /** POST /users/{id}/mfa/reset: 204; MFA, kode pemulihan, dan semua sesi pengguna dihapus. */
+  resetUserMfa(id: string, alasan: string, options?: RequestOptions): Promise<void>;
+  /** POST /users/{id}/sso/lepas: 204. */
+  unlinkUserSso(id: string, alasan: string, options?: RequestOptions): Promise<void>;
+  /** POST /auth/me/password: 204; semua peran, termasuk akun dengan kata sandi sementara. */
+  gantiPasswordMandiri(body: GantiPasswordRequest, options?: RequestOptions): Promise<void>;
+  /** GET /alert/ambang — the five alert thresholds in a fixed order (PA and operator). */
+  listAlertThresholds(options?: RequestOptions): Promise<AmbangAlert[]>;
+  /** PUT /alert/ambang/{nama} — platform admin with the MFA guard; `alasan` is required. */
+  updateAlertThreshold(
+    nama: AmbangAlertNama,
+    body: AmbangAlertPut,
+    options?: RequestOptions,
+  ): Promise<AmbangAlert>;
 }
 
 /** A 401 from any endpoint ends the shell session; screens do not each need their own wiring. */
@@ -258,6 +435,18 @@ function announce401(response: Response): void {
   if (response.status === 401 && typeof window !== 'undefined') {
     window.dispatchEvent(new Event(SESI_BERAKHIR_EVENT));
   }
+}
+
+/**
+ * 403 `ganti_password_diperlukan`: akun masih memegang kata sandi sementara, jadi setiap operasi
+ * ditolak sampai `gantiPasswordMandiri`. Shell mendengarnya dan membuka layar ganti kata sandi.
+ */
+export const GANTI_PASSWORD_EVENT = 'pr:ganti-password-diperlukan';
+
+function announceGantiPassword(response: Response, error: unknown): void {
+  if (response.status !== 403 || typeof window === 'undefined') return;
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  if (code === 'password_change_required') window.dispatchEvent(new Event(GANTI_PASSWORD_EVENT));
 }
 
 /** `Retry-After` is either delta-seconds or an HTTP date; screens only show whole seconds. */
@@ -273,11 +462,11 @@ function problemFrom(status: number, body: unknown): Problem | null {
   if (body && typeof body === 'object') {
     const obj = body as Record<string, unknown>;
     return {
-      type: typeof obj.type === 'string' ? obj.type : undefined,
       title: typeof obj.title === 'string' ? obj.title : undefined,
       status,
-      kode: typeof obj.kode === 'string' ? obj.kode : undefined,
-      // `detail` tidak pernah memuat nilai input atau secret (R-16); 409 `secret_dipakai` memakainya.
+      code: typeof obj.code === 'string' ? obj.code : undefined,
+      // `detail` is an English sentence and never carries an input value or secret (R-16); the 409
+      // `secret_in_use` body names the providers in it. State conflicts put a machine type in `errors`.
       detail: typeof obj.detail === 'string' ? obj.detail : undefined,
       errors: Array.isArray(obj.errors) ? (obj.errors as ValidasiErrorAdmin[]) : undefined,
     };
@@ -327,6 +516,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const ok = <T>(result: { data?: T; error?: unknown; response: Response }): T => {
     if (!result.response.ok) {
       announce401(result.response);
+      announceGantiPassword(result.response, result.error);
       throw new ApiError(
         result.response.status,
         problemFrom(result.response.status, result.error),
@@ -358,23 +548,79 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       );
     },
 
-    daftarMfa: async (body, opts = {}) =>
+    getMetodeAuth: async (opts = {}) =>
       ok(
-        await client.POST(`${ADMIN_PREFIX}/auth/mfa/daftar`, {
+        await client.GET(`${ADMIN_PREFIX}/auth/metode`, {
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    mulaiDaftarMfaMandiri: async (body, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/mfa/daftar`, {
           body,
           headers: headers(opts),
           signal: opts.signal,
         }),
       ),
 
-    konfirmasiMfa: async (body, opts = {}) =>
+    konfirmasiDaftarMfaMandiri: async (body, opts = {}) =>
       ok(
-        await client.POST(`${ADMIN_PREFIX}/auth/mfa/daftar/konfirmasi`, {
+        await client.POST(`${ADMIN_PREFIX}/auth/me/mfa/daftar/konfirmasi`, {
           body,
           headers: headers(opts),
           signal: opts.signal,
         }),
       ),
+
+    async nonaktifkanMfaMandiri(body, opts = {}) {
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/mfa/nonaktifkan`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    tautkanSso: async (body, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/sso/tautkan`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    async lepasSso(body, opts = {}) {
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/sso/lepas`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    gantiKodePemulihan: async (body, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/mfa/kode-pemulihan`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    async verifikasiMfaSesi(body, opts = {}) {
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/mfa/verifikasi`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
 
     async logout(opts = {}) {
       ok(
@@ -388,6 +634,15 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     me: async (opts = {}) =>
       ok(
         await client.GET(`${ADMIN_PREFIX}/auth/me`, {
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    updatePreferensi: async (body, opts = {}) =>
+      ok(
+        await client.PATCH(`${ADMIN_PREFIX}/auth/me/preferensi`, {
+          body,
           headers: headers(opts),
           signal: opts.signal,
         }),
@@ -418,10 +673,57 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         }),
       ),
 
+    eksporLogOperasional: async (body, opts = {}) => {
+      const result = await client.POST(`${ADMIN_PREFIX}/log/ekspor`, {
+        body,
+        headers: headers(opts),
+        signal: opts.signal,
+        parseAs: 'blob',
+      });
+      if (!result.response.ok) {
+        announce401(result.response);
+        announceGantiPassword(result.response, result.error);
+        throw new ApiError(
+          result.response.status,
+          problemFrom(result.response.status, result.error),
+        );
+      }
+      return {
+        blob: result.data as Blob,
+        filename: filenameFrom(result.response.headers.get('Content-Disposition')),
+      };
+    },
+
     cariLogNik: async (body, opts = {}) =>
       ok(
         await client.POST(`${ADMIN_PREFIX}/auditor/log/cari-nik`, {
           body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    createArsipRestore: async (body, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auditor/arsip/restore`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    listArsipRestore: async (params = {}, opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/auditor/arsip/restore`, {
+          params: { query: params },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    listProvidersAuditor: async (opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/auditor/providers`, {
           headers: headers(opts),
           signal: opts.signal,
         }),
@@ -439,7 +741,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       if (!/\bno-store\b/i.test(cacheControl)) {
         throw new ApiError(502, {
           status: 502,
-          kode: 'payload_bukan_no_store',
+          code: 'payload_not_no_store',
           title: 'Payload response is cacheable',
         });
       }
@@ -455,6 +757,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       });
       if (!result.response.ok) {
         announce401(result.response);
+        announceGantiPassword(result.response, result.error);
         throw new ApiError(
           result.response.status,
           problemFrom(result.response.status, result.error),
@@ -521,6 +824,34 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         }),
       ),
 
+    aktifkanProvider: async (id, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/providers/{id}/aktifkan`, {
+          params: { path: { id } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    pratinjauNonaktifProvider: async (id, opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/providers/{id}/pratinjau-nonaktif`, {
+          params: { path: { id } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    nonaktifkanProvider: async (id, alasan, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/providers/{id}/nonaktifkan`, {
+          params: { path: { id } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
     aktifkanUpstreamPool: async (id, opts = {}) =>
       ok(
         await client.POST(`${ADMIN_PREFIX}/upstream-pools/{id}/aktifkan`, {
@@ -529,6 +860,45 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
           signal: opts.signal,
         }),
       ),
+
+    getUpstreamPoolKesehatan: async (id, opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/upstream-pools/{id}/kesehatan`, {
+          params: { path: { id } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    listUpstreamPoolSecrets: async (id, opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/upstream-pools/{id}/secrets`, {
+          params: { path: { id } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    async putUpstreamPoolSecret(id, nama, nilai, opts = {}) {
+      ok(
+        await client.PUT(`${ADMIN_PREFIX}/upstream-pools/{id}/secrets/{nama}`, {
+          params: { path: { id, nama } },
+          body: { nilai },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    async deleteUpstreamPoolSecret(id, nama, opts = {}) {
+      ok(
+        await client.DELETE(`${ADMIN_PREFIX}/upstream-pools/{id}/secrets/{nama}`, {
+          params: { path: { id, nama } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
 
     pratinjauNonaktifUpstreamPool: async (id, opts = {}) =>
       ok(
@@ -777,6 +1147,25 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         }),
       ),
 
+    getClientEndpoints: async (clientId, opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/clients/{id}/endpoints`, {
+          params: { path: { id: clientId } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    setClientEndpoints: async (clientId, body, opts = {}) =>
+      ok(
+        await client.PUT(`${ADMIN_PREFIX}/clients/{id}/endpoints`, {
+          params: { path: { id: clientId } },
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
     aktifkanClient: async (id, opts = {}) =>
       ok(
         await client.POST(`${ADMIN_PREFIX}/clients/{id}/aktifkan`, {
@@ -878,6 +1267,171 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       ok(
         await client.POST(`${ADMIN_PREFIX}/clients/{id}/webhook/rotasi-secret`, {
           params: { path: { id: clientId } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    listWebhookAllowlist: async (opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/webhook-allowlist`, {
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    putWebhookAllowlistEntry: async (domain, body, opts = {}) =>
+      ok(
+        await client.PUT(`${ADMIN_PREFIX}/webhook-allowlist/{domain}`, {
+          params: { path: { domain } },
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    async deleteWebhookAllowlistEntry(domain, opts = {}) {
+      ok(
+        await client.DELETE(`${ADMIN_PREFIX}/webhook-allowlist/{domain}`, {
+          params: { path: { domain } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    listUsers: async (opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/users`, {
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    getUser: async (id, opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/users/{id}`, {
+          params: { path: { id } },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    createUser: async (body, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    resetUserPassword: async (id, alasan, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/password/reset`, {
+          params: { path: { id } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    grantUserRole: async (id, body, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/peran`, {
+          params: { path: { id } },
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    revokeUserRole: async (id, peran, alasan, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/peran/{peran}/cabut`, {
+          params: { path: { id, peran } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    nonaktifkanUser: async (id, alasan, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/nonaktifkan`, {
+          params: { path: { id } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    aktifkanUser: async (id, alasan, opts = {}) =>
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/aktifkan`, {
+          params: { path: { id } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    async resetUserMfa(id, alasan, opts = {}) {
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/mfa/reset`, {
+          params: { path: { id } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    async unlinkUserSso(id, alasan, opts = {}) {
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/users/{id}/sso/lepas`, {
+          params: { path: { id } },
+          body: { alasan },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    async gantiPasswordMandiri(body, opts = {}) {
+      ok(
+        await client.POST(`${ADMIN_PREFIX}/auth/me/password`, {
+          body,
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    getDashboard: async (params, opts = {}) => {
+      const query: DashboardQueryParams = typeof params === 'string' ? { rentang: params } : params;
+      return ok(
+        await client.GET(`${ADMIN_PREFIX}/dashboard`, {
+          params: { query },
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      );
+    },
+
+    listAlertThresholds: async (opts = {}) =>
+      ok(
+        await client.GET(`${ADMIN_PREFIX}/alert/ambang`, {
+          headers: headers(opts),
+          signal: opts.signal,
+        }),
+      ),
+
+    updateAlertThreshold: async (nama, body, opts = {}) =>
+      ok(
+        await client.PUT(`${ADMIN_PREFIX}/alert/ambang/{nama}`, {
+          params: { path: { nama } },
+          body,
           headers: headers(opts),
           signal: opts.signal,
         }),

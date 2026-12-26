@@ -42,13 +42,8 @@ CREATE TABLE provider_secret (
 );
 
 -- pr_api and pr_worker decrypt in process, so they read the envelope; they never write it.
-GRANT SELECT ON provider_secret TO pr_api, pr_worker;
 -- pr_admin_api: write-only envelope. It may read the name/version/stamps for listSecrets (AC-9), and it
 -- needs DELETE because deleteSecret is a real delete, not a status change (AC-10).
-GRANT SELECT (nama_secret, secret_versi, diubah_at, diubah_oleh) ON provider_secret TO pr_admin_api;
-GRANT INSERT, DELETE ON provider_secret TO pr_admin_api;
-GRANT UPDATE (secret_versi, secret_ciphertext, secret_dek_terbungkus, secret_nonce, kek_id, diubah_at, diubah_oleh)
-  ON provider_secret TO pr_admin_api;
 
 -- audit_konfigurasi: every write to the secret store is audited under its own entity kind (AC-5).
 ALTER TABLE audit_konfigurasi DROP CONSTRAINT audit_konfigurasi_entitas_jenis_check;

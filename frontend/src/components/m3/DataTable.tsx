@@ -28,10 +28,7 @@ export function DataTableHeader<T extends object>({
   return (
     <TableHeader
       {...props}
-      className={cx(
-        'typescale-label-medium bg-surface-container-low text-on-surface-variant',
-        className,
-      )}
+      className={cx('typescale-label-large bg-surface-container-low text-brand-navy', className)}
     />
   );
 }
@@ -59,7 +56,7 @@ export function DataTableRow<T extends object>({ className, ...props }: Class<Ro
       {...props}
       className={cx(
         'm3-state border-b border-outline-variant text-on-surface last:border-b-0',
-        'data-[hovered]:bg-surface-container-low data-[focused]:bg-on-surface/8',
+        'hovered:bg-surface-container data-[selected]:bg-accent-container data-[focused]:bg-on-surface/8',
         className,
       )}
     />

@@ -41,7 +41,6 @@ BEGIN
   RETURN n;
 END $$;
 REVOKE ALL ON FUNCTION fn_klaim_webhook(uuid, timestamptz, integer, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION fn_klaim_webhook(uuid, timestamptz, integer, text) TO pr_webhook;
 
 CREATE FUNCTION fn_tutup_klaim_macet(p_sekarang timestamptz, p_detik integer)
 RETURNS bigint
@@ -62,7 +61,6 @@ BEGIN
   RETURN n;
 END $$;
 REVOKE ALL ON FUNCTION fn_tutup_klaim_macet(timestamptz, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION fn_tutup_klaim_macet(timestamptz, integer) TO pr_webhook;
 
 -- Restoring the F0 view drops a column, which CREATE OR REPLACE cannot do: recreate instead.
 DROP VIEW IF EXISTS v_request_webhook;
@@ -71,7 +69,4 @@ CREATE VIEW v_request_webhook WITH (security_barrier = true) AS
          r.webhook_status, r.webhook_attempt_count, r.output_payload, r.payload_purged_at
     FROM request r
    WHERE r.mode = 'async' AND r.status IN ('done', 'failed', 'expired', 'cancelled');
-GRANT SELECT ON v_request_webhook TO pr_webhook;
 
-REVOKE EXECUTE ON FUNCTION fn_konfigurasi_int(text, integer) FROM pr_webhook;
-REVOKE SELECT (kunci, nilai) ON konfigurasi_platform FROM pr_webhook;

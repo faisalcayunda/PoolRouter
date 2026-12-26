@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   api,
@@ -15,6 +15,7 @@ import { InlineAlert } from '../../components/m3/InlineAlert';
 import { StatusLabel } from '../../components/m3/StatusLabel';
 import { TextArea } from '../../components/m3/TextField';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
+import { RequestError } from '../common/RequestError';
 import { errorMessage, LoadingState, PageHeader, QueryError } from '../common/page';
 import { useRole } from '../common/RoleContext';
 import { ScrollArea } from '../common/ScrollArea';
@@ -22,10 +23,10 @@ import { useQuery } from '../common/useQuery';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { Forbidden } from '../provider/Forbidden';
 import { LinkButton } from '../provider/LinkButton';
-import { ALASAN_MAKS, ALASAN_MIN } from './endpointForm';
+import { ALASAN_MAKS, ALASAN_MIN, endpointLabel } from './endpointForm';
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 interface ListData {
   endpoints: Endpoint[];
@@ -56,6 +57,8 @@ function NonaktifDialog({
   const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
+  // Penjaga kirim-ganda: ref, bukan state; dua klik beruntun terjadi sebelum render ulang.
+  const sending = useRef(false);
   const preview = useQuery(
     (signal) => client.pratinjauNonaktifkanEndpoint(endpoint.endpoint_id, { signal }),
     `endpoint-preview:${endpoint.endpoint_id}`,
@@ -64,9 +67,10 @@ function NonaktifDialog({
   const alasanSalah = trimmed.length < ALASAN_MIN || trimmed.length > ALASAN_MAKS;
 
   async function konfirmasi() {
-    if (busy) return;
+    if (sending.current) return;
     setAttempted(true);
     if (alasanSalah) return;
+    sending.current = true;
     setBusy(true);
     setFailure(null);
     try {
@@ -75,6 +79,7 @@ function NonaktifDialog({
     } catch (error) {
       setFailure(error);
       setBusy(false);
+      sending.current = false;
     }
   }
 
@@ -86,6 +91,25 @@ function NonaktifDialog({
       }}
       title={t('endpoint.deactivate.title', { nama })}
       closeLabel={t('common.close')}
+      scrollLabel={t('common.dialog_body')}
+      controls={
+        preview.status === 'success' ? (
+          <TextArea
+            label={t('endpoint.deactivate.reason.label')}
+            description={t('endpoint.form.reason.help', {
+              jumlah: trimmed.length,
+              batas: ALASAN_MAKS,
+            })}
+            value={alasan}
+            onChange={setAlasan}
+            rows={1}
+            textAreaClassName="field-sizing-content max-h-[60px]! min-h-10! resize-none!"
+            autoComplete="off"
+            isInvalid={attempted && alasanSalah}
+            errorMessage={t('endpoint.form.error.alasan_rentang')}
+          />
+        ) : undefined
+      }
       footer={
         <>
           <Button variant="text" onPress={onClose}>
@@ -100,6 +124,13 @@ function NonaktifDialog({
       }
     >
       <div className="flex flex-col gap-3 pt-2">
+        {failure !== null ? (
+          <RequestError>
+            {failure instanceof ApiError && failure.status === 422
+              ? t('endpoint.form.error.alasan_rentang')
+              : errorMessage(t, i18n, failure).message}
+          </RequestError>
+        ) : null}
         {preview.status === 'loading' ? <LoadingState label={t('common.state.loading')} /> : null}
         {preview.status === 'error' ? (
           <QueryError error={preview.error} onRetry={preview.reload} />
@@ -111,27 +142,7 @@ function NonaktifDialog({
               <li>{t('endpoint.deactivate.cancelled', { jumlah: preview.data.akan_cancelled })}</li>
               <li>{t('endpoint.deactivate.failed', { jumlah: preview.data.akan_failed })}</li>
             </ul>
-            <TextArea
-              label={t('endpoint.deactivate.reason.label')}
-              description={t('endpoint.form.reason.help', {
-                jumlah: trimmed.length,
-                batas: ALASAN_MAKS,
-              })}
-              value={alasan}
-              onChange={setAlasan}
-              rows={3}
-              autoComplete="off"
-              isInvalid={attempted && alasanSalah}
-              errorMessage={t('endpoint.form.error.alasan_rentang')}
-            />
           </>
-        ) : null}
-        {failure !== null ? (
-          <InlineAlert tone="error">
-            {failure instanceof ApiError && failure.status === 422
-              ? t('endpoint.form.error.alasan_rentang')
-              : errorMessage(t, i18n, failure).message}
-          </InlineAlert>
         ) : null}
       </div>
     </Dialog>
@@ -185,7 +196,7 @@ export function EndpointListScreen({ client = api }: EndpointListScreenProps): R
     setFailure(null);
     try {
       await client.aktifkanEndpoint(row.endpoint_id);
-      snackbar.notify(t('endpoint.activate.done', { nama: providerName(row.provider_id) }));
+      snackbar.notify(t('endpoint.activate.done', { nama: row.nama }));
       data.reload();
     } catch (error) {
       setFailure(error);
@@ -230,9 +241,9 @@ export function EndpointListScreen({ client = api }: EndpointListScreenProps): R
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('endpoint.page.title')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
-                      {t('endpoint.list.col.provider')}
+                      {t('endpoint.list.col.nama')}
                     </th>
                     <th scope="col" className={TH}>
                       {t('endpoint.list.col.pool')}
@@ -253,14 +264,17 @@ export function EndpointListScreen({ client = api }: EndpointListScreenProps): R
                 </thead>
                 <tbody>
                   {rows.map((row) => {
-                    const nama = providerName(row.provider_id);
+                    const { utama: nama, sekunder } = endpointLabel(row, providerName);
                     return (
                       <tr
                         key={row.endpoint_id}
                         className="border-b border-outline-variant text-on-surface"
                       >
-                        <td data-label={t('endpoint.list.col.provider')} className={TD}>
-                          {nama}
+                        <td data-label={t('endpoint.list.col.nama')} className={TD}>
+                          <span className="block break-words">{nama}</span>
+                          <span className="typescale-body-small block text-on-surface-variant">
+                            {sekunder}
+                          </span>
                         </td>
                         <td data-label={t('endpoint.list.col.pool')} className={TD}>
                           {poolName(row.downstream_pool_id)}
@@ -320,7 +334,7 @@ export function EndpointListScreen({ client = api }: EndpointListScreenProps): R
         <NonaktifDialog
           client={client}
           endpoint={target}
-          nama={providerName(target.provider_id)}
+          nama={target.nama}
           onClose={() => setTarget(null)}
           onDone={(nama) => {
             setTarget(null);

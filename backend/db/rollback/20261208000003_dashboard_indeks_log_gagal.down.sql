@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS transaction_log_gagal_requested_idx;

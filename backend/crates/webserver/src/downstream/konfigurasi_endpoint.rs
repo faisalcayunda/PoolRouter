@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::credential::{CACHE_TTL, StoreError, TtlCache};
-use crate::api::downstream::{EndpointKontrak, FieldMetadata};
+use crate::api::downstream::{EndpointContract, MetadataField};
 
 /// Errors are not distinguishable to the caller; see [`StoreError`].
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
@@ -42,7 +42,7 @@ pub struct StatusEntitas {
 /// does not exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntriKonfig {
-    pub kontrak: Option<EndpointKontrak>,
+    pub kontrak: Option<EndpointContract>,
     pub status: Option<StatusEntitas>,
 }
 
@@ -88,7 +88,8 @@ impl KonfigurasiStore for PgKonfigurasiStore {
                    d.aktif AS downstream_pool_aktif, \
                    EXISTS (SELECT 1 FROM downstream_pool_rute r \
                             JOIN upstream_pool u ON u.upstream_pool_id = r.upstream_pool_id \
-                            WHERE r.downstream_pool_id = e.downstream_pool_id AND u.aktif) \
+                            WHERE r.downstream_pool_id = e.downstream_pool_id \
+                              AND r.aktif AND u.aktif) \
                      AS upstream_pool_aktif \
                  FROM downstream_endpoint e \
                  JOIN provider p ON p.provider_id = e.provider_id \
@@ -174,7 +175,7 @@ struct BarisKontrak {
     versi_field: Option<i32>,
 }
 
-fn susun_kontrak(rows: Vec<BarisKontrak>) -> Result<Option<EndpointKontrak>, StoreError> {
+fn susun_kontrak(rows: Vec<BarisKontrak>) -> Result<Option<EndpointContract>, StoreError> {
     let Some(first) = rows.first() else {
         return Ok(None);
     };
@@ -182,7 +183,7 @@ fn susun_kontrak(rows: Vec<BarisKontrak>) -> Result<Option<EndpointKontrak>, Sto
     let Some(versi) = first.versi else {
         return Ok(None);
     };
-    let mut field_metadata = Vec::new();
+    let mut metadata_fields = Vec::new();
     for r in &rows {
         let (Some(nama_field), Some(tipe), Some(wajib), Some(deskripsi), Some(versi_field)) = (
             r.nama_field.as_ref(),
@@ -199,22 +200,22 @@ fn susun_kontrak(rows: Vec<BarisKontrak>) -> Result<Option<EndpointKontrak>, Sto
                 Some(serde_json::from_value::<Vec<String>>(v.clone()).map_err(|_| StoreError)?)
             }
         };
-        field_metadata.push(FieldMetadata {
-            nama_field: nama_field.clone(),
-            tipe: tipe.clone(),
-            wajib,
-            nilai_diizinkan,
-            deskripsi: deskripsi.clone(),
-            versi: i64::from(versi_field),
+        metadata_fields.push(MetadataField {
+            name: nama_field.clone(),
+            field_type: tipe.clone(),
+            required: wajib,
+            allowed_values: nilai_diizinkan,
+            description: deskripsi.clone(),
+            version: i64::from(versi_field),
         });
     }
-    Ok(Some(EndpointKontrak {
+    Ok(Some(EndpointContract {
         endpoint_id: first.downstream_endpoint_id,
         endpoint_config_version: i64::from(versi),
         // Empty in F0: no column holds the input contract yet; the admin API
         // fills it once it stores the provider parameters (ARC-54).
-        field_input: Vec::new(),
-        field_metadata,
+        input_fields: Vec::new(),
+        metadata_fields,
     }))
 }
 
@@ -272,7 +273,7 @@ pub(crate) mod fake {
         pub fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
         }
-        pub fn taruh(&self, client_id: Uuid, kontrak: EndpointKontrak) {
+        pub fn taruh(&self, client_id: Uuid, kontrak: EndpointContract) {
             self.entri.lock().unwrap().insert(
                 (client_id, kontrak.endpoint_id),
                 EntriKonfig {
@@ -326,18 +327,18 @@ mod tests {
     use super::fake::{FakeKonfigurasi, aktif_semua};
     use super::*;
 
-    fn kontrak(versi: i64) -> EndpointKontrak {
-        EndpointKontrak {
+    fn kontrak(versi: i64) -> EndpointContract {
+        EndpointContract {
             endpoint_id: Uuid::now_v7(),
             endpoint_config_version: versi,
-            field_input: Vec::new(),
-            field_metadata: vec![FieldMetadata {
-                nama_field: "status_penerima_manfaat".to_owned(),
-                tipe: "string".to_owned(),
-                wajib: true,
-                nilai_diizinkan: Some(vec!["sesuai".to_owned(), "tidak_sesuai".to_owned()]),
-                deskripsi: "Sintetis.".to_owned(),
-                versi: 1,
+            input_fields: Vec::new(),
+            metadata_fields: vec![MetadataField {
+                name: "status_penerima_manfaat".to_owned(),
+                field_type: "string".to_owned(),
+                required: true,
+                allowed_values: Some(vec!["sesuai".to_owned(), "tidak_sesuai".to_owned()]),
+                description: "Sintetis.".to_owned(),
+                version: 1,
             }],
         }
     }
@@ -384,7 +385,7 @@ mod tests {
         assert_eq!(fake.calls(), 1, "404s are cached as well");
         fake.taruh(
             klien,
-            EndpointKontrak {
+            EndpointContract {
                 endpoint_id: ep,
                 ..kontrak(1)
             },
@@ -494,7 +495,7 @@ mod tests {
         let k = susun_kontrak(rows).unwrap().unwrap();
         assert_eq!(k.endpoint_id, ep);
         assert_eq!(k.endpoint_config_version, 2);
-        assert!(k.field_input.is_empty() && k.field_metadata.is_empty());
+        assert!(k.input_fields.is_empty() && k.metadata_fields.is_empty());
     }
 
     #[test]
@@ -519,9 +520,9 @@ mod tests {
         ];
         let k = susun_kontrak(rows).unwrap().unwrap();
         assert_eq!(
-            k.field_metadata[0].nilai_diizinkan,
+            k.metadata_fields[0].allowed_values,
             Some(vec!["sesuai".to_owned(), "tidak_sesuai".to_owned()])
         );
-        assert_eq!(k.field_metadata[1].nilai_diizinkan, None);
+        assert_eq!(k.metadata_fields[1].allowed_values, None);
     }
 }

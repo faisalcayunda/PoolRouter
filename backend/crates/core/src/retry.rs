@@ -187,6 +187,40 @@ impl KebijakanBackoff {
         if !kelas.retryable() {
             return KeputusanRetry::TidakDiretry;
         }
+        self.jadwalkan(attempt_count, sekarang, ttl_expires_at, acak)
+    }
+
+    /// [`Self::putuskan`] for a downstream pool with several routes (ADR-0014 D8 butir 4). A refusal that belongs to the
+    /// account, `auth_ditolak` and `kuota_provider_habis`, is final only when no other route could take the request; with
+    /// another active route (`ada_rute_lain`, read from configuration, never from health) it is scheduled again like any
+    /// retryable class, and the dispatcher then picks another account. Every other class decides exactly as `putuskan`.
+    pub fn putuskan_rute(
+        &self,
+        kelas: ErrorClass,
+        ada_rute_lain: bool,
+        attempt_count: u32,
+        sekarang: DateTime<Utc>,
+        ttl_expires_at: DateTime<Utc>,
+        acak: &dyn SumberAcakBackoff,
+    ) -> KeputusanRetry {
+        let ditolak_akun = matches!(
+            kelas,
+            ErrorClass::AuthDitolak | ErrorClass::KuotaProviderHabis
+        );
+        if ada_rute_lain && ditolak_akun {
+            return self.jadwalkan(attempt_count, sekarang, ttl_expires_at, acak);
+        }
+        self.putuskan(kelas, attempt_count, sekarang, ttl_expires_at, acak)
+    }
+
+    /// The attempt limit, the backoff draw and the TTL check, shared by the two deciders above.
+    fn jadwalkan(
+        &self,
+        attempt_count: u32,
+        sekarang: DateTime<Utc>,
+        ttl_expires_at: DateTime<Utc>,
+        acak: &dyn SumberAcakBackoff,
+    ) -> KeputusanRetry {
         if attempt_count >= self.batas_percobaan {
             return KeputusanRetry::BatasPercobaanHabis;
         }
@@ -292,6 +326,46 @@ mod tests {
                 p.putuskan(k, 1, t(0), t(3600), &AcakBatasAtas),
                 KeputusanRetry::TidakDiretry
             );
+        }
+    }
+
+    /// ADR-0014 D8 butir 4: with another active route, the two account-level refusals are scheduled again; without one
+    /// they stay final exactly as `putuskan` decides (R-1). Every other class decides the same with or without a route.
+    #[test]
+    fn putuskan_rute_menjadwalkan_penolakan_akun_hanya_bila_ada_rute_lain() {
+        let p = KebijakanBackoff::default();
+        for k in [ErrorClass::AuthDitolak, ErrorClass::KuotaProviderHabis] {
+            assert_eq!(
+                p.putuskan_rute(k, true, 1, t(0), t(3600), &AcakBatasAtas),
+                KeputusanRetry::Jadwalkan(t(5)),
+                "{k:?} dengan rute lain"
+            );
+            assert_eq!(
+                p.putuskan_rute(k, false, 1, t(0), t(3600), &AcakBatasAtas),
+                KeputusanRetry::TidakDiretry,
+                "{k:?} tanpa rute lain"
+            );
+            // the attempt limit and the TTL still apply to the rescheduled class
+            assert_eq!(
+                p.putuskan_rute(k, true, 3, t(0), t(3600), &AcakBatasAtas),
+                KeputusanRetry::BatasPercobaanHabis
+            );
+            assert_eq!(
+                p.putuskan_rute(k, true, 1, t(0), t(5), &AcakBatasAtas),
+                KeputusanRetry::MelewatiTtl
+            );
+        }
+        for k in SEMUA {
+            if matches!(k, ErrorClass::AuthDitolak | ErrorClass::KuotaProviderHabis) {
+                continue;
+            }
+            for ada in [true, false] {
+                assert_eq!(
+                    p.putuskan_rute(k, ada, 2, t(0), t(3600), &AcakBatasAtas),
+                    p.putuskan(k, 2, t(0), t(3600), &AcakBatasAtas),
+                    "{k:?} ada_rute_lain={ada}"
+                );
+            }
         }
     }
 

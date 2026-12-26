@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { i18n as I18n } from 'i18next';
 import {
@@ -27,8 +27,12 @@ import {
   ALASAN_MAKS,
   draftFromPool,
   emptyDraft,
+  errorCount,
   firstInvalid,
   JENIS_ALOKASI,
+  kolomTampil,
+  noErrors,
+  ruteKey,
   serverErrors,
   SIFAT_ALOKASI,
   toDownstreamConfig,
@@ -36,7 +40,10 @@ import {
   type DraftErrors,
   type DraftField,
   type FieldIssue,
+  type RuteField,
 } from './downstreamForm';
+import { emptyRute, prioritasBerikut, RUTE_MAKS, STRATEGI, type RuteDraft } from './ruteDraft';
+import type { StrategiRute } from '../../api/client';
 
 function tDynamic(instance: I18n, key: string, vars: Record<string, unknown> = {}): string {
   return (instance.t as (k: string, o?: Record<string, unknown>) => string)(key, vars);
@@ -51,11 +58,17 @@ function issueMessage(instance: I18n, issue: FieldIssue): string {
   return tDynamic(instance, `downstream.form.error.${kode}`, { ...issue });
 }
 
-function focusField(field: DraftField): void {
-  document
-    .querySelector(`[data-field="${field}"]`)
-    ?.querySelector<HTMLElement>('input, textarea, button')
-    ?.focus();
+/** Fokus ke kontrol di dalam `data-field`; tanpa kontrol (galat daftar), elemen itu sendiri (tabindex -1). */
+function focusField(field: string): void {
+  const host = document.querySelector<HTMLElement>(`[data-field="${field}"]`);
+  (host?.querySelector<HTMLElement>('input, textarea, button') ?? host)?.focus();
+}
+
+/** Isi `fields` tanpa kunci `field`; `undefined` berarti tidak ada galat di sana. */
+function tanpa(fields: DraftErrors['fields'], field: DraftField): DraftErrors['fields'] {
+  const next = { ...fields };
+  delete next[field];
+  return next;
 }
 
 interface DownstreamFormProps {
@@ -80,27 +93,109 @@ function DownstreamForm({
   const [draft, setDraft] = useState<DownstreamDraft>(() =>
     initial ? draftFromPool(initial) : emptyDraft(),
   );
-  const [errors, setErrors] = useState<DraftErrors>({});
+  const [errors, setErrors] = useState<DraftErrors>(noErrors);
   const [lainnya, setLainnya] = useState(0);
   const [failure, setFailure] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  // Fokus yang ditunda sampai baris baru benar-benar dirender (tambah atau hapus akun).
+  const pendingFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingFocus.current === null) return;
+    focusField(pendingFocus.current);
+    pendingFocus.current = null;
+  });
 
   const mode = current ? 'update' : 'create';
   useDocumentTitle(t('title.page.downstream'));
 
-  function set<K extends DraftField>(field: K, value: DownstreamDraft[K]) {
-    setDraft((d) => ({ ...d, [field]: value }));
+  const banyak = draft.rute.length;
+  const satuRute = banyak === 1;
+  const pertama = draft.rute[0];
+  const tampil = kolomTampil(draft);
+
+  function setNama(value: string) {
+    setDraft((d) => ({ ...d, nama: value }));
+    setErrors((e) => ({ ...e, fields: tanpa(e.fields, 'nama') }));
+  }
+
+  function setTtl(value: string) {
+    setDraft((d) => ({ ...d, ttl_jam: value }));
+    setErrors((e) => ({ ...e, fields: tanpa(e.fields, 'ttl_jam') }));
+  }
+
+  function setAlasan(value: string) {
+    setDraft((d) => ({ ...d, alasan: value }));
+    setErrors((e) => ({ ...e, fields: tanpa(e.fields, 'alasan') }));
+  }
+
+  function setRute(index: number, patch: Partial<RuteDraft>, cleared: RuteField[] = []) {
+    setDraft((d) => ({
+      ...d,
+      rute: d.rute.map((r, i) => (i === index ? { ...r, ...patch } : r)),
+    }));
     setErrors((e) => {
-      if (e[field] === undefined) return e;
-      const next = { ...e };
-      delete next[field];
-      return next;
+      const row = e.baris[index];
+      if (!row || !cleared.some((f) => row[f] !== undefined)) return e;
+      const next = { ...row };
+      for (const f of cleared) delete next[f];
+      return { ...e, baris: { ...e.baris, [index]: next } };
     });
+  }
+
+  /** Galat `ganda` ada di baris lain juga: memilih ulang satu akun bisa membereskan baris yang bukan miliknya. */
+  function bersihkanGanda() {
+    setErrors((e) => {
+      const baris: DraftErrors['baris'] = {};
+      for (const [i, row] of Object.entries(e.baris)) {
+        const next = { ...row };
+        if (next.upstream_pool_id?.kode === 'ganda') delete next.upstream_pool_id;
+        if (Object.keys(next).length > 0) baris[Number(i)] = next;
+      }
+      return { ...e, baris };
+    });
+  }
+
+  /** Ganti strategi menyembunyikan kolom lain, jadi galat kolom itu tidak boleh tertinggal. */
+  function setStrategi(strategi: StrategiRute) {
+    setDraft((d) => ({ ...d, strategi }));
+    setErrors((e) => {
+      const baris: DraftErrors['baris'] = {};
+      for (const [i, row] of Object.entries(e.baris)) {
+        const next = { ...row };
+        delete next.prioritas_rute;
+        delete next.bobot;
+        if (Object.keys(next).length > 0) baris[Number(i)] = next;
+      }
+      return { fields: tanpa(e.fields, 'strategi'), baris };
+    });
+  }
+
+  /** Alokasi hanya hidup di rute pertama dan hanya terlihat saat rute tunggal. */
+  function setAlokasi(patch: Partial<RuteDraft>, field: DraftField) {
+    setRute(0, patch);
+    setErrors((e) => ({ ...e, fields: tanpa(e.fields, field) }));
+  }
+
+  function tambahRute() {
+    if (banyak >= RUTE_MAKS) return;
+    pendingFocus.current = ruteKey(banyak, 'upstream_pool_id');
+    setDraft((d) => ({ ...d, rute: [...d.rute, emptyRute(prioritasBerikut(d.rute))] }));
+    // Galat daftar (jumlah, minimal satu aktif) sudah usang begitu daftarnya berubah.
+    setErrors((e) => ({ ...e, fields: tanpa(e.fields, 'rute') }));
+  }
+
+  function hapusRute(index: number) {
+    if (banyak <= 1) return;
+    // Baris sebelumnya, atau baris pertama bila yang pertama dihapus.
+    pendingFocus.current = ruteKey(Math.max(0, index - 1), 'upstream_pool_id');
+    setDraft((d) => ({ ...d, rute: d.rute.filter((_, i) => i !== index) }));
+    // Indeks baris bergeser, jadi galat per baris tidak lagi menunjuk baris yang sama.
+    setErrors((e) => ({ fields: tanpa(e.fields, 'rute'), baris: {} }));
   }
 
   function showErrors(next: DraftErrors) {
     setErrors(next);
-    const first = firstInvalid(next);
+    const first = firstInvalid(next, banyak);
     if (first) queueMicrotask(() => focusField(first));
   }
 
@@ -114,7 +209,7 @@ function DownstreamForm({
       showErrors(built.errors);
       return;
     }
-    setErrors({});
+    setErrors(noErrors());
     setSaving(true);
     try {
       const saved = current
@@ -132,10 +227,12 @@ function DownstreamForm({
       snackbar.notify(t('downstream.form.saved', { nama: saved.nama }));
     } catch (error) {
       const mapped =
-        error instanceof ApiError && error.status === 422 ? serverErrors(error.problem) : null;
-      if (mapped && (Object.keys(mapped.fields).length > 0 || mapped.lainnya > 0)) {
+        error instanceof ApiError && error.status === 422
+          ? serverErrors(error.problem, banyak)
+          : null;
+      if (mapped && (errorCount(mapped.errors) > 0 || mapped.lainnya > 0)) {
         setLainnya(mapped.lainnya);
-        showErrors(mapped.fields);
+        showErrors(mapped.errors);
       } else {
         setFailure(error);
       }
@@ -144,17 +241,26 @@ function DownstreamForm({
     }
   }
 
-  const invalidCount = Object.keys(errors).length;
+  const invalidCount = errorCount(errors);
   const err = (field: DraftField) => {
-    const issue = errors[field];
+    const issue = errors.fields[field];
     return {
       isInvalid: issue !== undefined,
       errorMessage: issue ? issueMessage(i18n, issue) : undefined,
     };
   };
-  const upstreamLabel = (pool: UpstreamPool) =>
-    providerNames.get(pool.provider_id) ?? pool.upstream_pool_id;
-  const beralokasi = draft.jenis !== 'none';
+  const rowErr = (index: number, field: RuteField) => {
+    const issue = errors.baris[index]?.[field];
+    return {
+      isInvalid: issue !== undefined,
+      errorMessage: issue ? issueMessage(i18n, issue) : undefined,
+    };
+  };
+  const upstreamLabel = (pool: UpstreamPool) => {
+    const provider = providerNames.get(pool.provider_id);
+    return provider ? `${pool.nama} (${provider})` : pool.nama;
+  };
+  const beralokasi = pertama !== undefined && pertama.jenis !== 'none';
 
   return (
     <section className="flex flex-col gap-6">
@@ -200,55 +306,17 @@ function DownstreamForm({
               <TextField
                 label={t('downstream.col.name')}
                 value={draft.nama}
-                onChange={(v) => set('nama', v)}
+                onChange={setNama}
                 autoComplete="off"
                 {...err('nama')}
               />
-            </div>
-            <div>
-              {/* Mode belum ada di kontrak API: kolom tampil seperti frame, tanpa nilai. */}
-              <TextField
-                label={t('downstream.col.mode')}
-                value="–"
-                isReadOnly
-                isDisabled
-                autoComplete="off"
-              />
-            </div>
-            <div data-field="upstream_pool_id">
-              <Select
-                className={SELECT_FILL}
-                label={t('downstream.col.upstream')}
-                selectedKey={draft.upstream_pool_id === '' ? null : draft.upstream_pool_id}
-                onSelectionChange={(key) => {
-                  const found = upstreams.find((p) => p.upstream_pool_id === key);
-                  if (found) set('upstream_pool_id', found.upstream_pool_id);
-                }}
-                placeholder={t('downstream.form.upstream_placeholder')}
-                isInvalid={errors.upstream_pool_id !== undefined}
-              >
-                {upstreams.map((p) => (
-                  <SelectItem
-                    key={p.upstream_pool_id}
-                    id={p.upstream_pool_id}
-                    textValue={upstreamLabel(p)}
-                  >
-                    {upstreamLabel(p)}
-                  </SelectItem>
-                ))}
-              </Select>
-              {errors.upstream_pool_id ? (
-                <p className="typescale-body-small text-error">
-                  {err('upstream_pool_id').errorMessage}
-                </p>
-              ) : null}
             </div>
             <div data-field="ttl_jam">
               <TextField
                 label={t('downstream.page.ttl')}
                 description={t('downstream.page.ttl_help')}
                 value={draft.ttl_jam}
-                onChange={(v) => set('ttl_jam', v)}
+                onChange={setTtl}
                 inputMode="decimal"
                 autoComplete="off"
                 {...err('ttl_jam')}
@@ -257,85 +325,304 @@ function DownstreamForm({
           </FieldGrid>
         </SectionCard>
 
-        <SectionCard title={t('downstream.form.group.alokasi')}>
-          <FieldGrid>
-            <div data-field="jenis">
+        <SectionCard
+          title={t('downstream.form.group.rute')}
+          actions={
+            <Button
+              variant="outlined"
+              isDisabled={banyak >= RUTE_MAKS || saving}
+              onPress={tambahRute}
+            >
+              {t('downstream.form.rute.add')}
+            </Button>
+          }
+        >
+          <div data-field="rute" tabIndex={-1} className="flex flex-col gap-1 outline-none">
+            <p className="typescale-body-medium text-on-surface-variant">
+              {satuRute ? t('downstream.form.rute.single_help') : t('downstream.form.rute.help')}
+            </p>
+            {banyak >= RUTE_MAKS ? (
+              <p className="typescale-body-small text-on-surface-variant">
+                {t('downstream.form.rute.max_reached', { maks: RUTE_MAKS })}
+              </p>
+            ) : null}
+            {errors.fields.rute ? (
+              <p role="alert" className="typescale-body-small text-error">
+                {err('rute').errorMessage}
+              </p>
+            ) : null}
+          </div>
+
+          {banyak >= 2 ? (
+            <div data-field="strategi" className="flex max-w-md flex-col gap-1">
               <Select
                 className={SELECT_FILL}
-                label={t('downstream.form.alokasi.jenis')}
-                selectedKey={draft.jenis}
+                label={t('downstream.form.strategi.label')}
+                selectedKey={draft.strategi}
+                isDisabled={saving}
+                isInvalid={errors.fields.strategi !== undefined}
                 onSelectionChange={(key) => {
-                  const found = JENIS_ALOKASI.find((v) => v === key);
-                  if (!found) return;
-                  set('jenis', found);
-                  // Tanpa alokasi, kontrak mewajibkan boleh_pinjam true dan tanpa sifat.
-                  if (found === 'none') {
-                    set('sifat', null);
-                    set('nilai', '');
-                    set('boleh_pinjam', true);
-                  }
+                  const found = STRATEGI.find((v) => v === key);
+                  if (found) setStrategi(found);
                 }}
               >
-                {JENIS_ALOKASI.map((v) => (
+                {STRATEGI.map((v) => (
                   <SelectItem key={v} id={v}>
-                    {tDynamic(i18n, `downstream.form.alokasi.jenis_${v}`)}
+                    {tDynamic(i18n, `downstream.form.strategi.${v}`)}
                   </SelectItem>
                 ))}
               </Select>
+              {errors.fields.strategi ? (
+                <p className="typescale-body-small text-error">{err('strategi').errorMessage}</p>
+              ) : null}
+              <p className="typescale-body-small text-on-surface-variant">
+                {tDynamic(i18n, `downstream.form.strategi.${draft.strategi}_help`)}
+              </p>
             </div>
-            {beralokasi ? (
-              <>
-                <div data-field="nilai">
-                  <TextField
-                    label={
-                      draft.jenis === 'tetap'
-                        ? t('downstream.form.alokasi.nilai_tetap')
-                        : t('downstream.form.alokasi.nilai_persen')
-                    }
-                    value={draft.nilai}
-                    onChange={(v) => set('nilai', v)}
-                    inputMode="decimal"
-                    autoComplete="off"
-                    {...err('nilai')}
-                  />
-                </div>
-                <div data-field="sifat">
+          ) : null}
+
+          <ol className="flex flex-col gap-4" aria-label={t('downstream.form.group.rute')}>
+            {draft.rute.map((rute, index) => {
+              const nomor = index + 1;
+              return (
+                <li
+                  key={rute.cid}
+                  className="flex flex-col gap-4 rounded-medium border border-outline-variant p-4"
+                >
+                  <FieldGrid>
+                    <div data-field={ruteKey(index, 'upstream_pool_id')}>
+                      <Select
+                        className={SELECT_FILL}
+                        label={t('downstream.form.rute.account', { nomor })}
+                        selectedKey={rute.upstream_pool_id === '' ? null : rute.upstream_pool_id}
+                        isDisabled={saving}
+                        aria-describedby={
+                          errors.baris[index]?.upstream_pool_id
+                            ? `${ruteKey(index, 'upstream_pool_id')}-galat`
+                            : undefined
+                        }
+                        onSelectionChange={(key) => {
+                          const found = upstreams.find((p) => p.upstream_pool_id === key);
+                          if (found) {
+                            setRute(index, { upstream_pool_id: found.upstream_pool_id }, [
+                              'upstream_pool_id',
+                            ]);
+                            bersihkanGanda();
+                          }
+                        }}
+                        placeholder={t('downstream.form.upstream_placeholder')}
+                        isInvalid={errors.baris[index]?.upstream_pool_id !== undefined}
+                      >
+                        {upstreams.map((p) => (
+                          <SelectItem
+                            key={p.upstream_pool_id}
+                            id={p.upstream_pool_id}
+                            textValue={upstreamLabel(p)}
+                          >
+                            {upstreamLabel(p)}
+                          </SelectItem>
+                        ))}
+                      </Select>
+                      {errors.baris[index]?.upstream_pool_id ? (
+                        <p
+                          id={`${ruteKey(index, 'upstream_pool_id')}-galat`}
+                          className="typescale-body-small text-error"
+                        >
+                          {rowErr(index, 'upstream_pool_id').errorMessage}
+                        </p>
+                      ) : null}
+                    </div>
+                    {tampil.prioritas ? (
+                      <div data-field={ruteKey(index, 'prioritas_rute')}>
+                        <TextField
+                          label={t('downstream.form.rute.prioritas', { nomor })}
+                          description={t('downstream.form.rute.prioritas_help')}
+                          value={rute.prioritas_rute}
+                          onChange={(v) =>
+                            setRute(index, { prioritas_rute: v }, ['prioritas_rute'])
+                          }
+                          inputMode="numeric"
+                          autoComplete="off"
+                          isDisabled={saving}
+                          {...rowErr(index, 'prioritas_rute')}
+                        />
+                      </div>
+                    ) : null}
+                    {tampil.bobot ? (
+                      <div data-field={ruteKey(index, 'bobot')}>
+                        <TextField
+                          label={t('downstream.form.rute.bobot', { nomor })}
+                          description={t('downstream.form.rute.bobot_help')}
+                          value={rute.bobot}
+                          onChange={(v) => setRute(index, { bobot: v }, ['bobot'])}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          isDisabled={saving}
+                          {...rowErr(index, 'bobot')}
+                        />
+                      </div>
+                    ) : null}
+                  </FieldGrid>
+                  {errors.baris[index]?.alokasi ? (
+                    <p
+                      data-field={ruteKey(index, 'alokasi')}
+                      tabIndex={-1}
+                      role="alert"
+                      className="typescale-body-small text-error"
+                    >
+                      {rowErr(index, 'alokasi').errorMessage}
+                    </p>
+                  ) : null}
+                  {errors.baris[index]?.boleh_pinjam ? (
+                    <p
+                      data-field={ruteKey(index, 'boleh_pinjam')}
+                      tabIndex={-1}
+                      role="alert"
+                      className="typescale-body-small text-error"
+                    >
+                      {rowErr(index, 'boleh_pinjam').errorMessage}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Switch
+                      isSelected={rute.aktif}
+                      isDisabled={saving}
+                      onChange={(v) => {
+                        setRute(index, { aktif: v });
+                        // "Minimal satu akun aktif" berlaku untuk seluruh daftar, bukan satu baris.
+                        setErrors((e) => ({ ...e, fields: tanpa(e.fields, 'rute') }));
+                      }}
+                      aria-label={t('downstream.form.rute.aktif_aria', { nomor })}
+                    >
+                      {t('downstream.form.rute.aktif')}
+                    </Switch>
+                    {banyak > 1 ? (
+                      <Button
+                        variant="text"
+                        destructive
+                        isDisabled={saving}
+                        onPress={() => hapusRute(index)}
+                        aria-label={t('downstream.form.rute.remove_aria', { nomor })}
+                      >
+                        {t('downstream.form.rute.remove')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </SectionCard>
+
+        <SectionCard title={t('downstream.form.group.alokasi')}>
+          {satuRute && pertama ? (
+            <>
+              <FieldGrid>
+                <div data-field="jenis">
                   <Select
                     className={SELECT_FILL}
-                    label={t('downstream.form.alokasi.sifat')}
-                    selectedKey={draft.sifat}
-                    placeholder={t('downstream.form.alokasi.sifat_placeholder')}
+                    label={t('downstream.form.alokasi.jenis')}
+                    selectedKey={pertama.jenis}
+                    isDisabled={saving}
+                    isInvalid={errors.fields.jenis !== undefined}
                     onSelectionChange={(key) => {
-                      const found = SIFAT_ALOKASI.find((v) => v === key);
-                      if (found) set('sifat', found);
+                      const found = JENIS_ALOKASI.find((v) => v === key);
+                      if (!found) return;
+                      // Tanpa alokasi, kontrak mewajibkan boleh_pinjam true dan tanpa sifat.
+                      setAlokasi(
+                        found === 'none'
+                          ? { jenis: found, sifat: null, nilai: '', boleh_pinjam: true }
+                          : { jenis: found },
+                        'jenis',
+                      );
                     }}
-                    isInvalid={errors.sifat !== undefined}
                   >
-                    {SIFAT_ALOKASI.map((v) => (
+                    {JENIS_ALOKASI.map((v) => (
                       <SelectItem key={v} id={v}>
-                        {tDynamic(i18n, `downstream.form.alokasi.sifat_${v}`)}
+                        {tDynamic(i18n, `downstream.form.alokasi.jenis_${v}`)}
                       </SelectItem>
                     ))}
                   </Select>
-                  {errors.sifat ? (
-                    <p className="typescale-body-small text-error">{err('sifat').errorMessage}</p>
+                  {errors.fields.jenis ? (
+                    <p className="typescale-body-small text-error">{err('jenis').errorMessage}</p>
                   ) : null}
                 </div>
-              </>
-            ) : (
-              <p className="typescale-body-medium col-span-full text-on-surface-variant">
-                {t('downstream.form.alokasi.none_help')}
+                {beralokasi ? (
+                  <>
+                    <div data-field="nilai">
+                      <TextField
+                        label={
+                          pertama.jenis === 'tetap'
+                            ? t('downstream.form.alokasi.nilai_tetap')
+                            : t('downstream.form.alokasi.nilai_persen')
+                        }
+                        value={pertama.nilai}
+                        onChange={(v) => setAlokasi({ nilai: v }, 'nilai')}
+                        inputMode="decimal"
+                        autoComplete="off"
+                        {...err('nilai')}
+                      />
+                    </div>
+                    <div data-field="sifat">
+                      <Select
+                        className={SELECT_FILL}
+                        label={t('downstream.form.alokasi.sifat')}
+                        selectedKey={pertama.sifat}
+                        placeholder={t('downstream.form.alokasi.sifat_placeholder')}
+                        onSelectionChange={(key) => {
+                          const found = SIFAT_ALOKASI.find((v) => v === key);
+                          if (found) setAlokasi({ sifat: found }, 'sifat');
+                        }}
+                        isInvalid={errors.fields.sifat !== undefined}
+                      >
+                        {SIFAT_ALOKASI.map((v) => (
+                          <SelectItem key={v} id={v}>
+                            {tDynamic(i18n, `downstream.form.alokasi.sifat_${v}`)}
+                          </SelectItem>
+                        ))}
+                      </Select>
+                      {errors.fields.sifat ? (
+                        <p className="typescale-body-small text-error">
+                          {err('sifat').errorMessage}
+                        </p>
+                      ) : null}
+                    </div>
+                  </>
+                ) : (
+                  <p className="typescale-body-medium col-span-full text-on-surface-variant">
+                    {t('downstream.form.alokasi.none_help')}
+                  </p>
+                )}
+              </FieldGrid>
+              {/* Saklar berlabel di sampingnya, jadi di luar grid field (L4: label di atas field). */}
+              {beralokasi ? (
+                <div data-field="boleh_pinjam">
+                  <Switch
+                    isSelected={pertama.boleh_pinjam}
+                    onChange={(v) => setAlokasi({ boleh_pinjam: v }, 'boleh_pinjam')}
+                  >
+                    {t('downstream.form.alokasi.boleh_pinjam')}
+                  </Switch>
+                  {errors.fields.boleh_pinjam ? (
+                    <p className="typescale-body-small text-error">
+                      {err('boleh_pinjam').errorMessage}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <p className="typescale-body-medium text-on-surface-variant">
+                {t('downstream.form.alokasi.multi_help')}
               </p>
-            )}
-          </FieldGrid>
-          {/* Saklar berlabel di sampingnya, jadi di luar grid field (L4: label di atas field). */}
-          {beralokasi ? (
-            <div data-field="boleh_pinjam">
-              <Switch isSelected={draft.boleh_pinjam} onChange={(v) => set('boleh_pinjam', v)}>
-                {t('downstream.form.alokasi.boleh_pinjam')}
-              </Switch>
+              {beralokasi ? (
+                <InlineAlert tone="warning">
+                  {t('downstream.form.alokasi.multi_removed')}
+                </InlineAlert>
+              ) : null}
             </div>
-          ) : null}
+          )}
         </SectionCard>
 
         {mode === 'update' ? (
@@ -348,7 +635,7 @@ function DownstreamForm({
                   batas: ALASAN_MAKS,
                 })}
                 value={draft.alasan}
-                onChange={(v) => set('alasan', v)}
+                onChange={setAlasan}
                 autoComplete="off"
                 rows={3}
                 {...err('alasan')}
@@ -381,7 +668,7 @@ export interface DownstreamFormScreenProps {
   poolId?: string;
 }
 
-/** S07 form downstream pool: buat baru atau sunting konfigurasi saat ini (ARC-102). */
+/** S07 form downstream pool: buat baru atau sunting konfigurasi saat ini (ARC-102, ADR-0014). */
 export function DownstreamFormScreen({ client = api, poolId }: DownstreamFormScreenProps) {
   const { t } = useTranslation();
   const role = useRole();

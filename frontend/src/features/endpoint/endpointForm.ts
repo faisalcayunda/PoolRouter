@@ -1,4 +1,5 @@
 import type { Endpoint, EndpointConfig, Problem, Schemas } from '../../api/client';
+import { batasDari, fieldDari, kodeDari, namaDari } from '../../api/galat';
 
 /**
  * Model form endpoint dan kontrak metadata (S04b, S07b, ARC-103). `PUT /endpoints/{id}` adalah
@@ -27,6 +28,10 @@ export const ALASAN_MIN = 10;
 export const ALASAN_MAKS = 500;
 export const NAMA_FIELD_MAKS = 64;
 export const NAMA_FIELD_POLA = /^[a-z][a-z0-9_]*$/;
+/** `EndpointConfig.nama`: opsional, 1..80 karakter setelah dipangkas, tanpa karakter kontrol. */
+export const NAMA_ENDPOINT_MAKS = 80;
+// eslint-disable-next-line no-control-regex -- sengaja: nama endpoint tidak boleh memuat karakter kontrol.
+const KARAKTER_KONTROL = /[\u0000-\u001f\u007f]/;
 
 /** Satu baris field metadata di form. `key` stabil supaya hapus/tambah tidak mengacak fokus. */
 export interface MetadataRowDraft {
@@ -44,6 +49,8 @@ export interface MetadataRowDraft {
 }
 
 export interface EndpointDraft {
+  /** Opsional; kosong = tidak dikirim (server memberi `endpoint-<id>` saat buat, menjaga nama lama saat ubah). */
+  nama: string;
   provider_id: string;
   downstream_pool_id: string;
   log_mode: LogMode;
@@ -71,6 +78,7 @@ export interface DraftErrors {
 
 /** Urutan field di layar; fokus pindah ke field salah pertama menurut urutan ini. */
 export const FIELD_ORDER: readonly TopField[] = [
+  'nama',
   'provider_id',
   'downstream_pool_id',
   'log_mode',
@@ -120,6 +128,7 @@ export function emptyRow(): MetadataRowDraft {
 
 export function emptyDraft(): EndpointDraft {
   return {
+    nama: '',
     provider_id: '',
     downstream_pool_id: '',
     log_mode: 'metadata_only',
@@ -146,6 +155,7 @@ function rowFromDef(def: MetadataFieldDef): MetadataRowDraft {
 /** Isi form dari endpoint yang dibaca; `alasan` selalu kosong (alasan tidak dibawa antar versi). */
 export function draftFromEndpoint(endpoint: Endpoint): EndpointDraft {
   return {
+    nama: endpoint.nama,
     provider_id: endpoint.provider_id,
     downstream_pool_id: endpoint.downstream_pool_id,
     log_mode: endpoint.log_mode,
@@ -211,6 +221,13 @@ export function toEndpointConfig(
 ): BuildResult {
   const errors = emptyErrors();
 
+  const namaEndpoint = draft.nama.trim();
+  if (namaEndpoint.length > NAMA_ENDPOINT_MAKS) {
+    errors.fields.nama = { kode: 'rentang', batas: NAMA_ENDPOINT_MAKS };
+  } else if (namaEndpoint !== '' && KARAKTER_KONTROL.test(namaEndpoint)) {
+    errors.fields.nama = { kode: 'format' };
+  }
+
   if (!draft.provider_id) errors.fields.provider_id = { kode: 'wajib' };
   if (!draft.downstream_pool_id) errors.fields.downstream_pool_id = { kode: 'wajib' };
   if (providerLogMode === 'metadata_only' && draft.log_mode === 'full_payload') {
@@ -253,11 +270,13 @@ export function toEndpointConfig(
     metadata_fields: draft.metadata_fields.map(toDef),
     config_schema_version: 1,
   };
+  if (namaEndpoint !== '') body.nama = namaEndpoint;
   if (mode === 'update') body.alasan = alasan;
   return { ok: true, body };
 }
 
 const TOP_FIELDS = new Set<string>([
+  'nama',
   'provider_id',
   'downstream_pool_id',
   'log_mode',
@@ -282,11 +301,13 @@ export function serverErrors(
   const list = problem?.errors ?? [];
   if (list.length === 0) return null;
   for (const e of list) {
-    const segmen = e.field.replace(/^\/+/, '').split('/');
+    const segmen = fieldDari(e).replace(/^\/+/, '').split('/');
     const field = segmen[0] ?? '';
     const kode =
-      field === 'metadata_fields' && e.kode === 'metadata_wajib_hilang' ? 'wajib_hilang' : e.kode;
-    const issue: FieldIssue = { kode, nama: e.nama ?? null, batas: e.batas ?? null };
+      field === 'metadata_fields' && kodeDari(e) === 'metadata_wajib_hilang'
+        ? 'wajib_hilang'
+        : kodeDari(e);
+    const issue: FieldIssue = { kode, nama: namaDari(e) ?? null, batas: batasDari(e) ?? null };
     if (field === 'metadata_fields' && /^\d+$/.test(segmen[1] ?? '')) {
       const row = rows[Number(segmen[1])];
       const sub = segmen[2] ?? '';
@@ -302,6 +323,18 @@ export function serverErrors(
     }
   }
   return { errors, lainnya };
+}
+
+/**
+ * Teks utama dan sekunder untuk satu endpoint di daftar mana pun: `nama` dulu, nama provider
+ * sesudahnya (DESIGN.md, "Endpoint disambiguation"). Dua endpoint dengan jalur sama tidak pernah
+ * ditampilkan hanya dengan satu label yang sama.
+ */
+export function endpointLabel(
+  endpoint: Pick<Endpoint, 'nama' | 'provider_id'>,
+  providerName: (id: string) => string,
+): { utama: string; sekunder: string } {
+  return { utama: endpoint.nama, sekunder: providerName(endpoint.provider_id) };
 }
 
 /** Field atas yang salah pertama menurut urutan layar. */

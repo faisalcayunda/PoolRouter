@@ -169,7 +169,6 @@ async fn siapkan() -> Uji {
         PembatasLogin::baru(redis::Client::open(redis_ujian()).unwrap(), KUNCI_HMAC),
         Brankas::dari_isi_kek(KEK_HEX).unwrap(),
         redis::Client::open(redis_ujian()).unwrap(),
-        false,
     )
     .dengan_jam(Arc::new(t0));
     let app = router(state).layer(MockConnectInfo(SocketAddr::from(([203, 0, 113, 9], 4000))));
@@ -201,7 +200,7 @@ async fn klien_crud_dan_batas_limiter() {
         .kirim(Method::GET, "/admin/v1/clients", None, None, None)
         .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(j["kode"], "tidak_terautentikasi");
+    assert_eq!(j["code"], "unauthenticated");
     no_store(&h);
 
     let nama = unik("Klien");
@@ -215,7 +214,7 @@ async fn klien_crud_dan_batas_limiter() {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["errors"][0]["field"], "limiter_penolakan_burst");
+    assert_eq!(j["errors"][0]["loc"], json!(["limiter_penolakan_burst"]));
     no_store(&h);
 
     let (st, _, j) = u
@@ -229,8 +228,8 @@ async fn klien_crud_dan_batas_limiter() {
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
-        j["errors"][0]["field"],
-        "limiter_penolakan_isi_ulang_per_detik"
+        j["errors"][0]["loc"],
+        json!(["limiter_penolakan_isi_ulang_per_detik"])
     );
 
     let (st, h, dibuat) = u
@@ -324,7 +323,7 @@ async fn klien_crud_dan_batas_limiter() {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["errors"][0]["field"], "alasan");
+    assert_eq!(j["errors"][0]["loc"], json!(["alasan"]));
 
     // With a reason → 200 and one audit row carrying the reason.
     let (st, h, diubah) = u
@@ -420,7 +419,7 @@ async fn kredensial_sekali_dan_batas_aktif() {
         )
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
-    assert_eq!(j["kode"], "batas_kredensial");
+    assert_eq!(j["code"], "credential_limit_reached");
 
     // Expiry beyond 365 days → 422.
     let jauh = (t0() + Duration::days(366)).to_rfc3339();
@@ -435,7 +434,7 @@ async fn kredensial_sekali_dan_batas_aktif() {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["errors"][0]["field"], "kedaluwarsa_at");
+    assert_eq!(j["errors"][0]["loc"], json!(["kedaluwarsa_at"]));
 
     // List has no hash field.
     let (st, h, daftar) = u
@@ -458,22 +457,15 @@ async fn kredensial_sekali_dan_batas_aktif() {
     }
 }
 
-/// Connection pool that runs every statement as `pr_api`, the role the token
-/// endpoint authenticates under. `pr_admin_api` (the admin API's own role)
-/// deliberately cannot read `client_kredensial.kunci_hash`.
+/// Connection pool for the token endpoint path. It is the same database account as every other pool (ADR-0001 §7.2,
+/// amendment of 2026-11-19), kept separate only so each test reads like the production wiring.
 async fn api_pool(su: &PgPool) -> PgPool {
     let opsi = su.connect_options().as_ref().clone();
     PgPoolOptions::new()
         .max_connections(4)
-        .after_connect(|conn, _meta| {
-            Box::pin(async move {
-                sqlx::query("SET ROLE pr_api").execute(conn).await?;
-                Ok(())
-            })
-        })
         .connect_with(opsi)
         .await
-        .expect("database pr_api")
+        .expect("database account")
 }
 
 /// AC-20: the secret `createCredential` hands back once is what the token
@@ -552,18 +544,18 @@ async fn webhook_konfigurasi_rotate_dan_amplop() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     no_store(&h);
 
-    // http → 422 webhook_tidak_https.
+    // Rubbish scheme (no valid http/https) → 422 webhook_not_https (owner decision 2026-11-24: http is now allowed).
     let (st, _, j) = u
         .kirim(
             Method::PUT,
             &jalur,
             Some(&pa),
             Some(ASAL),
-            Some(json!({ "webhook_url": "http://contoh.test/hook", "aktif": true })),
+            Some(json!({ "webhook_url": "ftp://contoh.test/hook", "aktif": true })),
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["kode"], "webhook_tidak_https");
+    assert_eq!(j["code"], "webhook_not_https");
 
     // Host not allowlisted → 422 webhook_domain_tidak_diizinkan.
     let domain = unik("hook").replace('-', "x");
@@ -577,7 +569,7 @@ async fn webhook_konfigurasi_rotate_dan_amplop() {
         )
         .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(j["kode"], "webhook_domain_tidak_diizinkan");
+    assert_eq!(j["code"], "webhook_domain_not_allowed");
 
     u.allowlist(&format!("{domain}.test"), pa_id).await;
 
@@ -615,18 +607,6 @@ async fn webhook_konfigurasi_rotate_dan_amplop() {
         .or_else(|| base64_standard_decode(isi))
         .expect("base64 sah");
     assert_eq!(byte.len(), 32);
-
-    // `pr_admin_api` cannot read the envelope columns (AC-22).
-    let ditolak = sqlx::query_scalar::<_, Vec<u8>>(
-        "SELECT secret_ciphertext FROM client_webhook WHERE client_id = $1",
-    )
-    .bind(cid)
-    .fetch_one(&u.pool)
-    .await;
-    assert!(
-        ditolak.is_err(),
-        "pr_admin_api tidak boleh SELECT ciphertext"
-    );
 
     // The envelope opens with the shared KEK and equals the response.
     let (ciphertext, dek_terbungkus, nonce, kek_id): (Vec<u8>, Vec<u8>, Vec<u8>, String) =
@@ -672,6 +652,80 @@ async fn webhook_konfigurasi_rotate_dan_amplop() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(lihat["secret_versi"], 2);
     assert!(lihat.get("secret").is_none());
+}
+
+/// Owner decision 2026-11-24 (B): rotate-first. rotateWebhookSecret works before any config row exists,
+/// creating it (no address, inactive) and returning versi 1; putWebhookConfig then fills the address, and
+/// GET on a rotate-first-only row is well-formed (webhook_url omitted, aktif false, secret_versi 1).
+#[tokio::test]
+#[ignore]
+async fn webhook_rotasi_duluan_tanpa_baris_konfigurasi() {
+    let u = siapkan().await;
+    let (pa_id, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienRotasiDulu")).await;
+    let jalur = format!("/admin/v1/clients/{cid}/webhook");
+
+    // No row yet → 404 on GET.
+    let (st, _, _) = u
+        .kirim(Method::GET, &jalur, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Rotate-first creates the row and returns versi 1.
+    let (st, h, rot) = u
+        .kirim(
+            Method::POST,
+            &format!("{jalur}/rotasi-secret"),
+            Some(&pa),
+            Some(ASAL),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    no_store(&h);
+    assert_eq!(rot["secret_versi"], 1);
+    assert!(rot["secret"].as_str().unwrap().starts_with("whsec_"));
+
+    // GET is well-formed: the address is not set (omitted), inactive, secret versi 1.
+    let (st, _, lihat) = u
+        .kirim(Method::GET, &jalur, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(lihat.get("webhook_url").is_none(), "{lihat}");
+    assert_eq!(lihat["aktif"], false);
+    assert_eq!(lihat["secret_versi"], 1);
+
+    // putWebhookConfig then fills the address on the same row via ON CONFLICT, keeping the secret versi.
+    let domain = unik("rd").replace('-', "x");
+    u.allowlist(&format!("{domain}.test"), pa_id).await;
+    let (st, _, simpan) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "webhook_url": format!("http://{domain}.test/hook"), "aktif": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{simpan}");
+    assert_eq!(simpan["webhook_url"], format!("http://{domain}.test/hook"));
+    assert_eq!(
+        simpan["secret_versi"], 1,
+        "secret dari rotasi-duluan dipertahankan"
+    );
+
+    // A second rotation now bumps the existing version.
+    let (st, _, rot2) = u
+        .kirim(
+            Method::POST,
+            &format!("{jalur}/rotasi-secret"),
+            Some(&pa),
+            Some(ASAL),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rot2["secret_versi"], 2);
 }
 
 fn base64_standard_decode(text: &str) -> Option<Vec<u8>> {
@@ -816,4 +870,781 @@ async fn allowlist_put_dan_hapus_idempoten() {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+/// Item 9a: `kedaluwarsa_at` in the past is a 422 on the field, not a credential
+/// that is born expired.
+#[tokio::test]
+#[ignore]
+async fn kredensial_kedaluwarsa_di_masa_lalu_ditolak_422() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienLalu")).await;
+    let jalur = format!("/admin/v1/clients/{cid}/credentials");
+    for lalu in [t0() - Duration::days(1), t0()] {
+        let (st, _, j) = u
+            .kirim(
+                Method::POST,
+                &jalur,
+                Some(&pa),
+                Some(ASAL),
+                Some(json!({ "jenis": "api_key", "kedaluwarsa_at": lalu.to_rfc3339() })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+        assert_eq!(j["code"], "validation_error");
+        assert_eq!(j["errors"][0]["loc"], json!(["kedaluwarsa_at"]));
+        assert_eq!(j["errors"][0]["type"], "out_of_range");
+    }
+    let jumlah: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM client_kredensial WHERE client_id = $1")
+            .bind(cid)
+            .fetch_one(&u.su)
+            .await
+            .unwrap();
+    assert_eq!(jumlah, 0, "tidak ada kredensial yang tersimpan");
+    // A future expiry still works.
+    let (st, _, _) = u
+        .kirim(
+            Method::POST,
+            &jalur,
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "jenis": "api_key", "kedaluwarsa_at": (t0() + Duration::days(30)).to_rfc3339() })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+}
+
+/// Item 5: revoking an already revoked credential is 409 `kredensial_dicabut`
+/// (the SQL raises `kredensial_dicabut_terminal` as a check_violation), not 503.
+#[tokio::test]
+#[ignore]
+async fn cabut_kredensial_yang_sudah_dicabut_409() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienCabut")).await;
+    let (st, _, k) = u
+        .kirim(
+            Method::POST,
+            &format!("/admin/v1/clients/{cid}/credentials"),
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "jenis": "api_key" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let kid = k["credential_id"].as_str().unwrap().to_owned();
+    let cabut = format!("/admin/v1/credentials/{kid}/cabut");
+    let alasan = json!({ "alasan": "Dicabut untuk uji kredensial terminal" });
+
+    let (st, _, j) = u
+        .kirim(
+            Method::POST,
+            &cabut,
+            Some(&pa),
+            Some(ASAL),
+            Some(alasan.clone()),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["status"], "dicabut");
+
+    let (st, h, j) = u
+        .kirim(Method::POST, &cabut, Some(&pa), Some(ASAL), Some(alasan))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{j}");
+    assert_eq!(j["code"], "credential_revoked");
+    assert!(j.get("type").is_none(), "{j}");
+    no_store(&h);
+}
+
+/// Turning a webhook off never needs the allowlist: a domain removed by the
+/// platform admin after the client saved it must not lock the owner in. The
+/// owner saves `aktif: false` for that now non-allowlisted domain and the row
+/// is stored inactive; the sender skips inactive configs before its own check.
+#[tokio::test]
+#[ignore]
+async fn webhook_nonaktif_boleh_disimpan_untuk_domain_di_luar_allowlist() {
+    let u = siapkan().await;
+    let (pa_id, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienMatiin")).await;
+    let (_, co) = u.pengguna(&["client_owner"], Some(cid)).await;
+    let jalur = format!("/admin/v1/clients/{cid}/webhook");
+    let domain = format!("{}.test", unik("mati").replace('-', "x"));
+    let url = format!("https://{domain}/hook");
+    u.allowlist(&domain, pa_id).await;
+
+    // Saved while the domain is allowlisted.
+    let (st, _, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&co),
+            Some(ASAL),
+            Some(json!({ "webhook_url": url, "aktif": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+
+    // The platform admin removes the domain; the client still uses it.
+    let (st, _, _) = u
+        .kirim(
+            Method::DELETE,
+            &format!("/admin/v1/webhook-allowlist/{domain}"),
+            Some(&pa),
+            Some(ASAL),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Still active: staying on (or turning on) a non-allowlisted domain is refused.
+    let (st, _, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&co),
+            Some(ASAL),
+            Some(json!({ "webhook_url": url, "aktif": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+    assert_eq!(j["code"], "webhook_domain_not_allowed");
+
+    // Turning it off works and is stored.
+    let (st, h, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&co),
+            Some(ASAL),
+            Some(json!({ "webhook_url": url, "aktif": false })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    no_store(&h);
+    assert_eq!(j["webhook_url"], url);
+    assert_eq!(j["aktif"], false);
+    let (simpan_url, aktif): (String, bool) =
+        sqlx::query_as("SELECT webhook_url, aktif FROM client_webhook WHERE client_id = $1")
+            .bind(cid)
+            .fetch_one(&u.pool)
+            .await
+            .unwrap();
+    assert_eq!(simpan_url, url);
+    assert!(!aktif, "tersimpan nonaktif");
+}
+
+/// A host that was never allowlisted: `aktif: false` is saved, `aktif: true` is
+/// still 422 `webhook_domain_tidak_diizinkan`.
+#[tokio::test]
+#[ignore]
+async fn webhook_nonaktif_domain_tak_pernah_diizinkan_lolos_tapi_aktif_tetap_422() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienBelum")).await;
+    let jalur = format!("/admin/v1/clients/{cid}/webhook");
+    let url = format!("https://{}.test/hook", unik("belum").replace('-', "x"));
+
+    let (st, _, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "webhook_url": url, "aktif": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+    assert_eq!(j["code"], "webhook_domain_not_allowed");
+    let (st, _, _) = u
+        .kirim(Method::GET, &jalur, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "penolakan tidak menyimpan apa pun"
+    );
+
+    let (st, _, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "webhook_url": url, "aktif": false })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["aktif"], false);
+    let aktif: bool = sqlx::query_scalar("SELECT aktif FROM client_webhook WHERE client_id = $1")
+        .bind(cid)
+        .fetch_one(&u.pool)
+        .await
+        .unwrap();
+    assert!(!aktif);
+}
+
+/// `aktif: false` only skips the allowlist: scheme, userinfo and host checks
+/// still apply, and a rejected save stores nothing.
+#[tokio::test]
+#[ignore]
+async fn webhook_nonaktif_tetap_menjalankan_validasi_url() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienNonUrl")).await;
+    let jalur = format!("/admin/v1/clients/{cid}/webhook");
+    let domain = format!("{}.test", unik("nonurl").replace('-', "x"));
+
+    // http is now accepted (owner decision 2026-11-24): aktif: false saves without an allowlist entry.
+    let (st, _, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "webhook_url": format!("http://{domain}/hook"), "aktif": false })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert_eq!(j["aktif"], false);
+
+    // No URL scheme at all → 422 webhook_tidak_https.
+    let (st, _, j) = u
+        .kirim(
+            Method::PUT,
+            &jalur,
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "webhook_url": "bukan url", "aktif": false })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+    assert_eq!(j["code"], "webhook_not_https");
+
+    // userinfo → 422 validasi_gagal on webhook_url.
+    for url in [
+        format!("https://pengguna:sandi@{domain}/hook"),
+        format!("https://pengguna@{domain}/hook"),
+    ] {
+        let (st, _, j) = u
+            .kirim(
+                Method::PUT,
+                &jalur,
+                Some(&pa),
+                Some(ASAL),
+                Some(json!({ "webhook_url": url, "aktif": false })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+        assert_eq!(j["code"], "validation_error");
+        assert_eq!(j["errors"][0]["loc"], json!(["webhook_url"]));
+        assert_eq!(j["errors"][0]["type"], "string_pattern_mismatch");
+    }
+
+    // The http save persisted; the userinfo saves were rejected and never overwrote it.
+    let (st, _, j) = u
+        .kirim(Method::GET, &jalur, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["webhook_url"], format!("http://{domain}/hook"));
+}
+
+/// Item 9b: a webhook URL with userinfo is a 422 and is never stored.
+#[tokio::test]
+#[ignore]
+async fn webhook_url_dengan_userinfo_ditolak_422() {
+    let u = siapkan().await;
+    let (pa_id, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienUserinfo")).await;
+    let jalur = format!("/admin/v1/clients/{cid}/webhook");
+    let domain = format!("{}.test", unik("ui").replace('-', "x"));
+    u.allowlist(&domain, pa_id).await;
+
+    for url in [
+        format!("https://pengguna:sandi@{domain}/hook"),
+        format!("https://pengguna@{domain}/hook"),
+    ] {
+        let (st, _, j) = u
+            .kirim(
+                Method::PUT,
+                &jalur,
+                Some(&pa),
+                Some(ASAL),
+                Some(json!({ "webhook_url": url, "aktif": true })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
+        assert_eq!(j["code"], "validation_error");
+        assert_eq!(j["errors"][0]["loc"], json!(["webhook_url"]));
+        assert_eq!(j["errors"][0]["type"], "string_pattern_mismatch");
+        assert!(
+            !j.to_string().contains("sandi"),
+            "nilai input tidak dikembalikan"
+        );
+    }
+    let (st, _, _) = u
+        .kirim(Method::GET, &jalur, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "tidak ada yang tersimpan");
+}
+
+/// Item 9c: an IP literal can never pass the delivery allowlist check, so the
+/// allowlist refuses to hold one.
+#[tokio::test]
+#[ignore]
+async fn allowlist_menolak_ip_literal_422() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    for domain in ["127.0.0.1", "10.0.0.1", "203.0.113.9", "1.2.3.4"] {
+        let (st, _, j) = u
+            .kirim(
+                Method::PUT,
+                &format!("/admin/v1/webhook-allowlist/{domain}"),
+                Some(&pa),
+                Some(ASAL),
+                Some(json!({ "aktif": true })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{domain}: {j}");
+        assert_eq!(j["errors"][0]["loc"], json!(["domain"]));
+        assert_eq!(j["errors"][0]["type"], "string_pattern_mismatch");
+    }
+    let ada: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM webhook_domain_allowlist WHERE domain IN ('127.0.0.1','10.0.0.1','203.0.113.9','1.2.3.4')",
+    )
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(ada, 0);
+    // A normal hostname is still accepted.
+    let (st, _, _) = u
+        .kirim(
+            Method::PUT,
+            &format!(
+                "/admin/v1/webhook-allowlist/{}.test",
+                unik("ok").replace('-', "x")
+            ),
+            Some(&pa),
+            Some(ASAL),
+            Some(json!({ "aktif": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+/// Item 6: `listWebhookLog` without a `hasil` filter returns every delivery;
+/// `terkirim` and `gagal` still filter.
+#[tokio::test]
+#[ignore]
+async fn log_webhook_tanpa_filter_mengembalikan_semua_dan_filter_tetap_bekerja() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienLogIsi")).await;
+    let jalur = format!("/admin/v1/clients/{cid}/webhook/log");
+
+    // Minimal self-contained chain: provider, pools, endpoint, credential, request.
+    let provider = Uuid::now_v7();
+    let up = Uuid::now_v7();
+    let dp = Uuid::now_v7();
+    let ep = Uuid::now_v7();
+    let kred = Uuid::now_v7();
+    sqlx::query("INSERT INTO provider (provider_id, nama, data_balikan_aktif, config_versi_aktif) VALUES ($1, $2, false, 1)")
+        .bind(provider).bind(unik("prov")).execute(&u.su).await.unwrap();
+    sqlx::query("INSERT INTO provider_config_versi (provider_id, versi, config_schema_version, log_mode, dokumen, dibuat_oleh) VALUES ($1, 1, 1, 'metadata_only', $2, (SELECT pengguna_id FROM admin_user LIMIT 1))")
+        .bind(provider)
+        .bind(serde_json::json!({"metode":"POST","base_url":"https://prov.example.test","body_template":"{}","parameters":[],"respons_skema":{},"tls_trust":"system","log_mode":"metadata_only"}))
+        .execute(&u.su).await.unwrap();
+    sqlx::query("INSERT INTO upstream_pool (upstream_pool_id, provider_id, nama, kuota_harian) VALUES ($1, $2, $3, 1000)")
+        .bind(up).bind(provider).bind(unik("up")).execute(&u.su).await.unwrap();
+    sqlx::query(
+        "INSERT INTO downstream_pool (downstream_pool_id, nama, prioritas) VALUES ($1, $2, 1)",
+    )
+    .bind(dp)
+    .bind(unik("dp"))
+    .execute(&u.su)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO downstream_pool_rute (downstream_pool_id, upstream_pool_id) VALUES ($1, $2)",
+    )
+    .bind(dp)
+    .bind(up)
+    .execute(&u.su)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO downstream_endpoint (downstream_endpoint_id, nama, provider_id, downstream_pool_id) VALUES ($1, $2, $3, $4)")
+        .bind(ep).bind(unik("ep")).bind(provider).bind(dp).execute(&u.su).await.unwrap();
+    sqlx::query("INSERT INTO client_kredensial (credential_id, client_id, jenis, kunci_hash, dibuat_oleh) VALUES ($1, $2, 'api_key', '\\x01', (SELECT pengguna_id FROM admin_user LIMIT 1))")
+        .bind(kred).bind(cid).execute(&u.su).await.unwrap();
+
+    let mut ids = Vec::new();
+    for (i, (hasil, kelas, http)) in [
+        ("terkirim", None, Some(200)),
+        ("gagal_http", Some("http_bukan_2xx"), Some(503)),
+        ("ditolak_allowlist", Some("ip_terlarang"), None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rid = Uuid::now_v7();
+        // `request` and its first `request_status_history` row are checked together at commit.
+        let mut tx = u.su.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO request (request_id, client_id, credential_id, downstream_endpoint_id, downstream_pool_id, \
+                provider_id, upstream_pool_id, provider_config_version, endpoint_config_version, mode, prioritas, \
+                prioritas_efektif, status, metadata, received_at, ttl_expires_at, attempt_count) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 1, 'async', 1, 1, 'queued', '{}', $8, $8 + interval '1 day', 0)",
+        )
+        .bind(rid).bind(cid).bind(kred).bind(ep).bind(dp).bind(provider).bind(up).bind(t0())
+        .execute(&mut *tx).await.unwrap();
+        sqlx::query(
+            "INSERT INTO request_status_history (request_id, seq, status_dari, status_ke, aktor, terjadi_at) \
+             VALUES ($1, 1, NULL, 'queued', 'webserver', now())",
+        )
+        .bind(rid)
+        .execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query(
+            "INSERT INTO webhook_log (webhook_delivery_id, request_id, client_id, attempt_no, status_api, sent_at, \
+                http_status, hasil, error_class, secret_versi) \
+             VALUES ($1, $2, $3, 1, 'queued', $4, $5, $6, $7, $8)",
+        )
+        .bind(Uuid::now_v7()).bind(rid).bind(cid)
+        .bind(t0() + Duration::seconds(i as i64))
+        .bind(http).bind(hasil).bind(kelas)
+        .bind(if hasil == "ditolak_allowlist" { None } else { Some(1) })
+        .execute(&u.su).await.unwrap();
+        ids.push(rid);
+    }
+
+    let (st, _, semua) = u
+        .kirim(Method::GET, &jalur, Some(&pa), Some(ASAL), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        semua.as_array().unwrap().len(),
+        3,
+        "tanpa filter: semua pengiriman: {semua}"
+    ); // The old query (`hasil = 'terkirim' AND hasil <> 'terkirim'`) returned nothing, so it
+    // cannot satisfy this: the unfiltered list must hold a delivered row and a failed row.
+    let hasil_semua: Vec<&str> = semua
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["hasil"].as_str())
+        .collect();
+    assert!(hasil_semua.contains(&"terkirim"), "{hasil_semua:?}");
+    assert!(
+        hasil_semua.iter().any(|h| *h != "terkirim"),
+        "{hasil_semua:?}"
+    );
+
+    let (_, _, ok) = u
+        .kirim(
+            Method::GET,
+            &format!("{jalur}?hasil=terkirim"),
+            Some(&pa),
+            Some(ASAL),
+            None,
+        )
+        .await;
+    assert_eq!(ok.as_array().unwrap().len(), 1);
+    assert_eq!(ok[0]["hasil"], "terkirim");
+
+    let (_, _, gagal) = u
+        .kirim(
+            Method::GET,
+            &format!("{jalur}?hasil=gagal"),
+            Some(&pa),
+            Some(ASAL),
+            None,
+        )
+        .await;
+    assert_eq!(gagal.as_array().unwrap().len(), 2);
+    assert!(
+        gagal
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["hasil"] != "terkirim")
+    );
+
+    // Item 7: each recorded failure class is reported as itself.
+    let kelas: Vec<&str> = semua
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["error_class"].as_str())
+        .collect();
+    assert!(kelas.contains(&"ip_terlarang"), "{kelas:?}");
+    assert!(kelas.contains(&"http_bukan_2xx"), "{kelas:?}");
+    assert!(!kelas.contains(&"provider_sementara"), "{kelas:?}");
+}
+
+/// Item 8: every axum rejection on the real admin router is problem+json, never plain
+/// text, and no input value is echoed.
+#[tokio::test]
+#[ignore]
+async fn penolakan_axum_di_router_admin_adalah_problem_json() {
+    let u = siapkan().await;
+    let (_, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienTolak")).await;
+    let jalur = format!("/admin/v1/clients/{cid}");
+
+    async fn kirim_mentah(
+        u: &Uji,
+        metode: Method,
+        path: &str,
+        cookie: &str,
+        ctype: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, String, Value, String) {
+        let mut req = Request::builder()
+            .method(metode)
+            .uri(path)
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, ASAL);
+        if let Some(c) = ctype {
+            req = req.header(header::CONTENT_TYPE, c);
+        }
+        let res = u
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap();
+        let st = res.status();
+        let ct = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let b = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let teks = String::from_utf8_lossy(&b).into_owned();
+        (
+            st,
+            ct,
+            serde_json::from_slice(&b).unwrap_or(Value::Null),
+            teks,
+        )
+    }
+
+    // 1. unknown field -> 422 with errors[]
+    let (st, ct, j, teks) = kirim_mentah(
+        &u,
+        Method::PUT,
+        &jalur,
+        &pa,
+        Some("application/json"),
+        r#"{"nama":"Nama Baru","rahasia_asing":"NILAI-RAHASIA"}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{teks}");
+    assert_eq!(ct, "application/problem+json");
+    assert!(j.get("type").is_none(), "{j}");
+    assert_eq!(j["code"], "validation_error");
+    assert_eq!(j["errors"][0]["loc"], json!(["rahasia_asing"]));
+    assert!(!teks.contains("NILAI-RAHASIA"));
+
+    // 2. malformed JSON -> 400
+    let (st, ct, j, teks) = kirim_mentah(
+        &u,
+        Method::PUT,
+        &jalur,
+        &pa,
+        Some("application/json"),
+        "{bukan json",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{teks}");
+    assert_eq!(ct, "application/problem+json");
+    assert_eq!(j["title"], "Bad Request");
+
+    // 3. wrong content type -> 415
+    let (st, ct, j, teks) = kirim_mentah(
+        &u,
+        Method::PUT,
+        &jalur,
+        &pa,
+        Some("text/plain"),
+        r#"{"nama":"x"}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{teks}");
+    assert_eq!(ct, "application/problem+json");
+    assert_eq!(j["title"], "Unsupported Media Type");
+
+    // 4. bad UUID in the path -> 400
+    let (st, ct, j, teks) = kirim_mentah(
+        &u,
+        Method::GET,
+        "/admin/v1/clients/bukan-uuid",
+        &pa,
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{teks}");
+    assert_eq!(ct, "application/problem+json");
+    assert_eq!(j["code"], "validation_error");
+
+    // 5. K-20 call without `alasan` -> 422 naming the field
+    let (st, ct, j, teks) = kirim_mentah(
+        &u,
+        Method::POST,
+        &format!("{jalur}/nonaktifkan"),
+        &pa,
+        Some("application/json"),
+        "{}",
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{teks}");
+    assert_eq!(ct, "application/problem+json");
+    assert_eq!(j["errors"][0]["loc"], json!(["alasan"]));
+    assert_eq!(j["errors"][0]["type"], "missing");
+}
+
+/// Item 3: authentication, Origin and role are decided before the body is read. A wrong role with a
+/// malformed body, a body of the wrong media type, or an unknown field gets 403 `akses_ditolak` (and an
+/// `akses_ditolak` audit row), never 400/415/422; no session gets 401.
+#[tokio::test]
+#[ignore]
+async fn gerbang_peran_didahulukan_sebelum_body_di_semua_handler_tulis() {
+    let u = siapkan().await;
+    let (pa_id, pa) = u.pengguna(&["platform_admin"], None).await;
+    let cid = u.klien(&unik("KlienGerbang")).await;
+    let (co_id, co) = u.pengguna(&["client_owner"], Some(cid)).await;
+    let _ = pa_id;
+    let nol = Uuid::nil();
+
+    // (method, path): operations whose accepted roles do not include client_owner.
+    let sasaran: Vec<(Method, String)> = vec![
+        (Method::POST, "/admin/v1/providers".to_owned()),
+        (Method::PUT, format!("/admin/v1/providers/{nol}")),
+        (Method::POST, "/admin/v1/clients".to_owned()),
+        (Method::PUT, format!("/admin/v1/clients/{cid}")),
+        (Method::POST, format!("/admin/v1/clients/{cid}/nonaktifkan")),
+        (
+            Method::PUT,
+            "/admin/v1/webhook-allowlist/gerbang.example.test".to_owned(),
+        ),
+        (
+            Method::POST,
+            format!("/admin/v1/endpoints/{nol}/nonaktifkan"),
+        ),
+        (
+            Method::POST,
+            format!("/admin/v1/downstream-pools/{nol}/nonaktifkan"),
+        ),
+        (
+            Method::POST,
+            format!("/admin/v1/upstream-pools/{nol}/nonaktifkan"),
+        ),
+        (
+            Method::POST,
+            format!("/admin/v1/providers/{nol}/nonaktifkan"),
+        ),
+    ];
+    let badan: [(Option<&str>, &str); 3] = [
+        (Some("application/json"), "{bad"),
+        (Some("text/plain"), "{}"),
+        (Some("application/json"), r#"{"asing":"RAHASIA-77"}"#),
+    ];
+
+    async fn kirim(
+        u: &Uji,
+        metode: &Method,
+        path: &str,
+        cookie: Option<&str>,
+        ctype: Option<&str>,
+        isi: &str,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(metode.clone())
+            .uri(path)
+            .header(header::ORIGIN, ASAL);
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        if let Some(c) = ctype {
+            req = req.header(header::CONTENT_TYPE, c);
+        }
+        let res = u
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(isi.to_owned())).unwrap())
+            .await
+            .unwrap();
+        let st = res.status();
+        let b = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (st, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    let ditolak_sebelum: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_akses WHERE pengguna_id = $1 AND aksi = 'akses_ditolak'",
+    )
+    .bind(co_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    let mut percobaan = 0;
+    for (metode, path) in &sasaran {
+        for (ctype, isi) in badan {
+            let (st, j) = kirim(&u, metode, path, Some(&co), ctype, isi).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{metode} {path} {isi}: {j}");
+            assert_eq!(j["code"], "forbidden", "{metode} {path}");
+            assert!(!j.to_string().contains("RAHASIA-77"));
+            percobaan += 1;
+            // No session at all: 401 before any body handling.
+            let (st, j) = kirim(&u, metode, path, None, ctype, isi).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{metode} {path} {isi}: {j}");
+        }
+    }
+    let ditolak_sesudah: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_akses WHERE pengguna_id = $1 AND aksi = 'akses_ditolak'",
+    )
+    .bind(co_id)
+    .fetch_one(&u.su)
+    .await
+    .unwrap();
+    assert_eq!(
+        ditolak_sesudah - ditolak_sebelum,
+        percobaan,
+        "satu akses_ditolak per penolakan peran"
+    );
+
+    // The right role still gets the body-level answers (the gate did not swallow them).
+    let (st, j) = kirim(
+        &u,
+        &Method::POST,
+        "/admin/v1/clients",
+        Some(&pa),
+        Some("application/json"),
+        "{bad",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{j}");
+    let (st, j) = kirim(
+        &u,
+        &Method::POST,
+        "/admin/v1/clients",
+        Some(&pa),
+        Some("text/plain"),
+        "{}",
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{j}");
+    let (st, j) = kirim(
+        &u,
+        &Method::POST,
+        "/admin/v1/clients",
+        Some(&pa),
+        Some("application/json"),
+        r#"{"asing":1}"#,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{j}");
 }

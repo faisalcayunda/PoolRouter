@@ -98,7 +98,7 @@ function expectNoSecretHeld(nilai: string) {
 function client401() {
   const fetch = vi.fn(
     async () =>
-      new Response(JSON.stringify({ status: 401, kode: 'tidak_terautentikasi' }), {
+      new Response(JSON.stringify({ status: 401, code: 'unauthenticated' }), {
         status: 401,
         headers: { 'Content-Type': 'application/problem+json' },
       }),
@@ -147,9 +147,7 @@ describe('S16 sesi berakhir (401) pada layar provider dan secret', () => {
   });
 
   it('S05 secret: a 401 on save keeps the dialog open with the session copy', async () => {
-    const putSecret = vi
-      .fn()
-      .mockRejectedValue(new ApiError(401, { kode: 'tidak_terautentikasi' }));
+    const putSecret = vi.fn().mockRejectedValue(new ApiError(401, { code: 'unauthenticated' }));
     asRole('platform_admin', <SecretScreen client={stubClient({ putSecret })} />);
 
     await user.click(await screen.findByRole('button', { name: 'Tambah secret' }));
@@ -251,7 +249,6 @@ describe('S03–S04 form provider', () => {
       config_schema_version: 1,
       body_template: '{"NIK":"{{input.NIK}}"}',
       parameters: [],
-      respons_skema: {},
     });
     expect(
       await screen.findByText('Provider provider-contoh-a tersimpan sebagai versi 1.'),
@@ -308,7 +305,6 @@ describe('S03–S04 form provider', () => {
       config_schema_version: 2,
       body_template: PROVIDER.body_template,
       parameters: PROVIDER.parameters,
-      respons_skema: PROVIDER.respons_skema,
       data_balikan: PROVIDER.data_balikan,
       alasan: 'Ganti alamat sesuai surat BGN.',
     });
@@ -319,12 +315,13 @@ describe('S03–S04 form provider', () => {
   it('shows the server template error on the template field (AC-13) and focuses it', async () => {
     const createProvider = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'validasi_gagal',
+        code: 'validation_error',
         errors: [
           {
-            field: '/body_template',
-            kode: 'template_tidak_seimbang',
-            posisi: { baris: 1, kolom: 9 },
+            loc: ['body_template'],
+            type: 'template_unbalanced',
+            msg: 'body_template: template_unbalanced',
+            ctx: { line: 1, column: 9 },
           },
         ],
       }),
@@ -352,8 +349,15 @@ describe('S03–S04 form provider', () => {
   it('names the missing secret from a template_secret_tidak_ada error', async () => {
     const createProvider = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'validasi_gagal',
-        errors: [{ field: '/body_template', kode: 'template_secret_tidak_ada', nama: 'PASSWORD' }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['body_template'],
+            type: 'template_secret_missing',
+            msg: 'body_template: template_secret_missing',
+            ctx: { name: 'PASSWORD' },
+          },
+        ],
       }),
     );
     asRole('platform_admin', <ProviderFormScreen client={stubClient({ createProvider })} />);
@@ -437,6 +441,196 @@ describe('S03–S04 form provider', () => {
   });
 });
 
+describe('S03 nonaktifkan dan aktifkan provider (K-20)', () => {
+  const PRATINJAU = {
+    akan_cancelled: 5,
+    akan_failed: 2,
+    dihitung_pada: '2026-11-03T07:30:00.000Z',
+  };
+  const HASIL = {
+    dilakukan_pada: '2026-11-03T07:31:00.000Z',
+    jumlah_cancelled: 5,
+    jumlah_failed: 2,
+  };
+  const ALASAN = 'Pemeliharaan jaringan provider.';
+
+  async function renderEdit(
+    overrides: Partial<ApiClient> = {},
+    role: AdminRole = 'platform_admin',
+    provider = PROVIDER,
+  ) {
+    const client = stubClient({
+      pratinjauNonaktifProvider: vi.fn().mockResolvedValue(PRATINJAU),
+      nonaktifkanProvider: vi.fn().mockResolvedValue(HASIL),
+      aktifkanProvider: vi.fn().mockResolvedValue({ ...PROVIDER, aktif: true }),
+      ...overrides,
+    });
+    asRole(role, <ProviderFormScreen client={client} providerId={provider.provider_id} />);
+    await screen.findByRole('heading', { level: 1, name: provider.nama });
+    return client;
+  }
+
+  it('previews first: the dialog loads GET pratinjau and shows the risk.provider facts', async () => {
+    const client = await renderEdit({ getProvider: vi.fn().mockResolvedValue(PROVIDER) });
+    await user.click(screen.getByRole('button', { name: 'Nonaktifkan provider' }));
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Nonaktifkan provider?' }));
+    expect(
+      await dialog.findByText(
+        /Semua request yang menunggu di setiap upstream pool yang memakai provider ini/,
+      ),
+    ).toBeVisible();
+    expect(dialog.getByText(/5 request menunggu akan dibatalkan \(cancelled\)/)).toBeVisible();
+    expect(
+      dialog.getByText(/2 request yang menunggu percobaan ulang akan ditandai gagal/),
+    ).toBeVisible();
+    expect(dialog.getByText(/Status aktif pool tidak berubah\./)).toBeVisible();
+    expect(client.pratinjauNonaktifProvider).toHaveBeenCalledWith(
+      PROVIDER.provider_id,
+      expect.anything(),
+    );
+    expect(client.nonaktifkanProvider).not.toHaveBeenCalled();
+  });
+
+  it('keeps confirm disabled until the preview has loaded', async () => {
+    let selesai: (v: typeof PRATINJAU) => void = () => undefined;
+    const pending = new Promise<typeof PRATINJAU>((r) => {
+      selesai = r;
+    });
+    await renderEdit({ pratinjauNonaktifProvider: vi.fn().mockReturnValue(pending) });
+    await user.click(screen.getByRole('button', { name: 'Nonaktifkan provider' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('button', { name: 'Nonaktifkan provider' })).toBeDisabled();
+    selesai(PRATINJAU);
+    await waitFor(() =>
+      expect(dialog.getByRole('button', { name: 'Nonaktifkan provider' })).toBeEnabled(),
+    );
+  });
+
+  it.each(['', 'pendek', 'x'.repeat(501)])(
+    'refuses a reason of %j characters and sends nothing',
+    async (alasan) => {
+      const client = await renderEdit();
+      await user.click(screen.getByRole('button', { name: 'Nonaktifkan provider' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      await dialog.findByText(/Semua request yang menunggu/);
+      if (alasan) {
+        await user.click(dialog.getByLabelText('Alasan penonaktifan'));
+        await user.paste(alasan);
+      }
+      await user.click(dialog.getByRole('button', { name: 'Nonaktifkan provider' }));
+      expect(await dialog.findByText('Tulis alasan 10 sampai 500 karakter.')).toBeVisible();
+      expect(client.nonaktifkanProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends the trimmed reason, reports the counts and shows the provider as inactive', async () => {
+    const client = await renderEdit();
+    await user.click(screen.getByRole('button', { name: 'Nonaktifkan provider' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByText(/Semua request yang menunggu/);
+    await user.click(dialog.getByLabelText('Alasan penonaktifan'));
+    await user.paste(`  ${ALASAN}  `);
+    await user.click(dialog.getByRole('button', { name: 'Nonaktifkan provider' }));
+
+    await waitFor(() =>
+      expect(client.nonaktifkanProvider).toHaveBeenCalledWith(PROVIDER.provider_id, ALASAN),
+    );
+    expect(
+      await screen.findByText(
+        /Provider provider-contoh-a dinonaktifkan: 5 dibatalkan, 2 digagalkan\./,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // Now inactive: the status label says so and the offered action is Aktifkan.
+    expect(screen.getByRole('button', { name: 'Aktifkan provider' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Nonaktifkan provider' })).toBeNull();
+  });
+
+  it('shows the error inside the dialog, keeps it open and allows a retry', async () => {
+    const nonaktifkanProvider = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(500, { status: 500, code: 'service_unavailable' }))
+      .mockResolvedValueOnce(HASIL);
+    await renderEdit({ nonaktifkanProvider });
+    await user.click(screen.getByRole('button', { name: 'Nonaktifkan provider' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByText(/Semua request yang menunggu/);
+    await user.click(dialog.getByLabelText('Alasan penonaktifan'));
+    await user.paste(ALASAN);
+    await user.click(dialog.getByRole('button', { name: 'Nonaktifkan provider' }));
+
+    expect(await dialog.findByText(/Permintaan belum berhasil/)).toBeVisible();
+    expect(dialog.queryByText(/Periksa koneksi/)).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Nonaktifkan provider' }));
+    await waitFor(() => expect(nonaktifkanProvider).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows a failed preview with a retry and keeps confirm disabled', async () => {
+    const pratinjauNonaktifProvider = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(PRATINJAU);
+    await renderEdit({ pratinjauNonaktifProvider });
+    await user.click(screen.getByRole('button', { name: 'Nonaktifkan provider' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    // NonaktifkanDialog reads through QueryError: title plus cause line.
+    await dialog.findByText('Data belum bisa dimuat');
+    expect(dialog.getByText('Periksa koneksi jaringan dan coba lagi.')).toBeVisible();
+    expect(dialog.getByRole('button', { name: 'Nonaktifkan provider' })).toBeDisabled();
+    await user.click(dialog.getByRole('button', { name: 'Coba lagi' }));
+    await dialog.findByText(/Semua request yang menunggu/);
+    expect(dialog.getByRole('button', { name: 'Nonaktifkan provider' })).toBeEnabled();
+  });
+
+  it('an inactive provider offers Aktifkan, which needs no dialog and no reason', async () => {
+    const inactive = { ...PROVIDER, aktif: false } as Provider;
+    const aktifkanProvider = vi.fn().mockResolvedValue({ ...PROVIDER, aktif: true });
+    const client = await renderEdit(
+      { getProvider: vi.fn().mockResolvedValue(inactive), aktifkanProvider },
+      'platform_admin',
+      inactive,
+    );
+    expect(screen.queryByRole('button', { name: 'Nonaktifkan provider' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Aktifkan provider' }));
+
+    await waitFor(() => expect(aktifkanProvider).toHaveBeenCalledWith(PROVIDER.provider_id));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(client.nonaktifkanProvider).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(
+        'Provider provider-contoh-a diaktifkan. Berlaku untuk request yang masuk setelah ini.',
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Nonaktifkan provider' })).toBeVisible();
+  });
+
+  it('shows an activation error without crashing', async () => {
+    const inactive = { ...PROVIDER, aktif: false } as Provider;
+    await renderEdit(
+      {
+        getProvider: vi.fn().mockResolvedValue(inactive),
+        aktifkanProvider: vi
+          .fn()
+          .mockRejectedValue(new ApiError(404, { status: 404, code: 'not_found' })),
+      },
+      'platform_admin',
+      inactive,
+    );
+    await user.click(screen.getByRole('button', { name: 'Aktifkan provider' }));
+    expect(await screen.findByText(/Permintaan belum berhasil/)).toBeVisible();
+    expect(screen.queryByText(/Periksa koneksi/)).toBeNull();
+  });
+
+  it('only a platform admin sees the deactivate button: other roles get the Forbidden screen', async () => {
+    const client = stubClient();
+    asRole('operator', <ProviderFormScreen client={client} providerId={PROVIDER.provider_id} />);
+    expect(await screen.findByRole('heading', { name: 'Akses tidak diizinkan' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Nonaktifkan provider' })).toBeNull();
+    expect(client.getProvider).not.toHaveBeenCalled();
+  });
+});
+
 describe('S03 detail provider: tab dan susunan layar Penpot', () => {
   const WITH_RULES = {
     ...PROVIDER,
@@ -473,24 +667,22 @@ describe('S03 detail provider: tab dan susunan layar Penpot', () => {
     expect(screen.getByRole('link', { name: 'Batal' })).toHaveAttribute('href', '/provider');
   });
 
-  it('lays out Umum as titled sections, with API-less controls disabled and marked', async () => {
+  it('lays out Umum as titled sections, without placeholder controls for data the API lacks', async () => {
     await renderEdit();
 
     const panel = within(screen.getByRole('tabpanel'));
-    for (const title of [
-      'Identitas provider',
-      'Metode dan autentikasi',
-      'Keamanan dan log',
-      'Penanda data kependudukan',
-      'Status',
-    ]) {
+    for (const title of ['Identitas provider', 'Metode panggilan', 'Keamanan dan log', 'Status']) {
       expect(panel.getByRole('heading', { level: 2, name: title })).toBeInTheDocument();
     }
     const status = within(panel.getByRole('heading', { name: 'Status' }).closest('section')!);
     expect(status.getByText('Aktif')).toBeInTheDocument();
-    expect(status.getByRole('button', { name: 'Nonaktifkan provider' })).toBeDisabled();
-    expect(panel.getByRole('switch', { name: 'Butuh dasar hukum untuk blend' })).toBeDisabled();
-    expect(panel.getAllByText(/Menunggu API/).length).toBeGreaterThanOrEqual(2);
+    expect(status.getByRole('button', { name: 'Nonaktifkan provider' })).toBeEnabled();
+    // Provider (ProviderConfig) has no auth-type field and the admin API exposes no blend flag
+    // (`butuh_dasar_hukum_blend` is only in ADR-0007 and the F3 migration), so neither control is drawn.
+    expect(panel.queryByRole('switch')).not.toBeInTheDocument();
+    expect(panel.queryByText('Penanda data kependudukan')).not.toBeInTheDocument();
+    expect(panel.queryByLabelText('Autentikasi')).not.toBeInTheDocument();
+    expect(panel.queryByText(/Menunggu API/)).not.toBeInTheDocument();
   });
 
   it('shows the template editor with the literal {{variabel}} hint on the Template tab', async () => {
@@ -527,31 +719,28 @@ describe('S03 detail provider: tab dan susunan layar Penpot', () => {
     expect(screen.getByRole('button', { name: 'Simpan rule' })).toBeInTheDocument();
   });
 
-  it('shows the response schema and a placeholder for the unavailable code table', async () => {
+  it('shows passthrough notice and no code table or respons_skema editor', async () => {
     await renderEdit();
     await openTab('Respons');
 
     const panel = within(screen.getByRole('tabpanel'));
-    expect(panel.getByLabelText('Skema respons (JSON format)')).toHaveValue(
-      JSON.stringify(PROVIDER.respons_skema, null, 2),
-    );
-    expect(
-      panel.getByRole('heading', { level: 2, name: 'Tabel penanganan kode respons' }),
-    ).toBeInTheDocument();
-    expect(panel.getByRole('button', { name: 'Tambah kode respons' })).toBeDisabled();
-    const table = within(panel.getByRole('table', { name: 'Tabel penanganan kode respons' }));
-    expect(table.getByRole('columnheader', { name: 'Perlakuan middleware' })).toBeInTheDocument();
-    expect(table.getByText('Menunggu API')).toBeInTheDocument();
+    expect(panel.queryByLabelText('Skema respons (JSON format)')).not.toBeInTheDocument();
+    expect(panel.queryByText('Tabel penanganan kode respons')).not.toBeInTheDocument();
+    expect(panel.queryByRole('button', { name: 'Tambah kode respons' })).not.toBeInTheDocument();
+    expect(panel.queryByRole('table')).not.toBeInTheDocument();
+    expect(panel.queryByText(/Menunggu API/)).not.toBeInTheDocument();
   });
 
   it("shows the platform-admin notice and this provider's TRESHOLD constant on the Endpoint tab", async () => {
     const endpoint = {
       endpoint_id: '00000000-0000-4000-8000-0000000000e1',
+      nama: 'Verifikasi NIK MPM',
       provider_id: PROVIDER.provider_id,
       parameter_literal: { TRESHOLD: '80' },
     } as unknown as Endpoint;
     const other = {
       endpoint_id: '00000000-0000-4000-8000-0000000000e2',
+      nama: 'Verifikasi NIK LKS',
       provider_id: '00000000-0000-4000-8000-0000000000b2',
       parameter_literal: { TRESHOLD: '55' },
     } as unknown as Endpoint;
@@ -568,11 +757,9 @@ describe('S03 detail provider: tab dan susunan layar Penpot', () => {
     const panel = within(screen.getByRole('tabpanel'));
     expect(await panel.findByText('Konfigurasi tingkat platform admin')).toBeInTheDocument();
     expect(
-      panel.getByRole('heading', {
-        level: 2,
-        name: 'Parameter konstan endpoint provider-contoh-a',
-      }),
+      panel.getByRole('heading', { level: 2, name: 'Verifikasi NIK MPM' }),
     ).toBeInTheDocument();
+    expect(panel.getByText('Parameter konstan endpoint provider-contoh-a')).toBeInTheDocument();
     const field = panel.getByLabelText('TRESHOLD');
     expect(field).toHaveValue('80');
     expect(field).toHaveAttribute('readonly');
@@ -615,19 +802,19 @@ describe('S03 detail provider: tab dan susunan layar Penpot', () => {
     expect(screen.queryByLabelText('Parameter dan rule (JSON)')).not.toBeInTheDocument();
   });
 
-  it('shows five columns on the Parameter table, with Status pending the API', async () => {
+  it('shows five columns on the Parameter table, with Wajib and without the status column the API cannot fill', async () => {
     await renderEdit(WITH_RULES);
     await openTab('Parameter');
 
     const table = within(screen.getByRole('table', { name: 'Parameter dan rule provider' }));
     expect(table.getAllByRole('columnheader').map((c) => c.textContent)).toEqual([
       'Parameter',
+      'Wajib',
       'Jenis rule',
       'Nilai rule',
-      'Status',
       'Aksi',
     ]);
-    expect(table.getAllByText('Menunggu API')).toHaveLength(2);
+    expect(table.queryByText('Menunggu API')).not.toBeInTheDocument();
   });
 
   it('gives the dark template editor a high-contrast focus indicator', async () => {
@@ -642,8 +829,14 @@ describe('S03 detail provider: tab dan susunan layar Penpot', () => {
   it('opens the tab that owns a server rule error before focusing it', async () => {
     const updateProvider = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'validasi_gagal',
-        errors: [{ field: '/parameters/0/rule/pola', kode: 'regex_tidak_sah' }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['parameters', 0, 'rule', 'pola'],
+            type: 'regex_tidak_sah',
+            msg: 'parameters.0.rule.pola: regex_tidak_sah',
+          },
+        ],
       }),
     );
     asRole(
@@ -809,7 +1002,7 @@ describe('S05 secret', () => {
   it('explains a 409 secret_dipakai and offers no delete button afterwards', async () => {
     const deleteSecret = vi.fn().mockRejectedValue(
       new ApiError(409, {
-        kode: 'secret_dipakai',
+        code: 'secret_in_use',
         title: 'Secret masih dipakai',
         detail: 'Masih dipakai 1 provider aktif.',
       }),
@@ -902,6 +1095,50 @@ describe('S03 bahan TLS provider (ARC-239)', () => {
     ).toBeInTheDocument();
   });
 
+  it('hides the TLS controls, warns, and sends system for an http base_url', async () => {
+    const createProvider = vi.fn().mockResolvedValue({ ...PROVIDER });
+    asRole('platform_admin', <ProviderFormScreen client={stubClient({ createProvider })} />);
+    await isiDasar();
+    await pilihMode('CA kustom');
+    await paste('Sertifikat CA kustom (PEM)', PEM);
+    await user.clear(screen.getByLabelText('Alamat endpoint (URL)'));
+    await paste('Alamat endpoint (URL)', 'http://provider.example.test/api');
+
+    expect(screen.queryByRole('button', { name: /Kepercayaan TLS/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Sertifikat CA kustom (PEM)')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Pin SPKI (base64 SHA-256)')).not.toBeInTheDocument();
+    expect(screen.getByText('Koneksi tidak terenkripsi')).toBeInTheDocument();
+    expect(
+      screen.getByText(/NIK dan kredensial provider dikirim sebagai plain text/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Simpan provider' }));
+    await waitFor(() => expect(createProvider).toHaveBeenCalledTimes(1));
+    const body = createProvider.mock.calls[0]![0] as ProviderConfig;
+    expect(body.base_url).toBe('http://provider.example.test/api');
+    expect(body.tls_trust).toBe('system');
+    expect(body).not.toHaveProperty('tls_ca_pem');
+    expect(body).not.toHaveProperty('tls_pin_spki');
+  });
+
+  it('offers tanpa_verifikasi with a warning and sends no CA or pin', async () => {
+    const createProvider = vi.fn().mockResolvedValue({ ...PROVIDER });
+    asRole('platform_admin', <ProviderFormScreen client={stubClient({ createProvider })} />);
+    await isiDasar();
+    expect(screen.queryByText('Sertifikat server tidak diperiksa')).not.toBeInTheDocument();
+    await pilihMode('Tanpa verifikasi (tidak aman)');
+    expect(screen.getByText('Sertifikat server tidak diperiksa')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Sertifikat CA kustom (PEM)')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Pin SPKI (base64 SHA-256)')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Simpan provider' }));
+    await waitFor(() => expect(createProvider).toHaveBeenCalledTimes(1));
+    const body = createProvider.mock.calls[0]![0] as ProviderConfig;
+    expect(body.tls_trust).toBe('tanpa_verifikasi');
+    expect(body).not.toHaveProperty('tls_ca_pem');
+    expect(body).not.toHaveProperty('tls_pin_spki');
+  });
+
   it('sends tls_ca_pem for ca_kustom and nothing for the hidden pin field', async () => {
     const createProvider = vi
       .fn()
@@ -945,8 +1182,10 @@ describe('S03 bahan TLS provider (ARC-239)', () => {
   it('maps a 422 on /tls_pin_spki/1 to the pin field and focuses it', async () => {
     const createProvider = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'validasi_gagal',
-        errors: [{ field: '/tls_pin_spki/1', kode: 'pin_tidak_sah' }],
+        code: 'validation_error',
+        errors: [
+          { loc: ['tls_pin_spki', 1], type: 'invalid_pin', msg: 'tls_pin_spki.1: invalid_pin' },
+        ],
       }),
     );
     asRole('platform_admin', <ProviderFormScreen client={stubClient({ createProvider })} />);
@@ -1049,6 +1288,60 @@ describe('S04 editor rule terstruktur (ARC-252)', () => {
       { nama: 'NIK', rule: { jenis: 'enum', nilai_diizinkan: ['A', 'B'] } },
       { nama: 'TRESHOLD', nilai: '90' },
     ]);
+  });
+
+  it('marks a parameter Wajib with the checkbox and sends wajib: true', async () => {
+    const updateProvider = await renderRules();
+    await user.click(screen.getByRole('button', { name: 'Tambah parameter' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Tambah parameter' });
+    const wajib = within(dialog).getByRole('checkbox', { name: 'Wajib' });
+    expect(wajib).not.toBeChecked();
+    expect(wajib).toHaveAccessibleDescription(/Tandai NIK sebagai Wajib/);
+    await paste('Nama parameter', 'KODE');
+    await user.click(wajib);
+    expect(wajib).toBeChecked();
+    await user.click(within(dialog).getByRole('button', { name: 'Simpan parameter' }));
+
+    const table = within(screen.getByRole('table', { name: 'Parameter dan rule provider' }));
+    expect(table.getByRole('columnheader', { name: 'Wajib' })).toBeInTheDocument();
+    const baris = table.getByText('KODE').closest('tr')!;
+    expect(within(baris).getByText('Ya')).toBeInTheDocument();
+    expect(await sentParameters(updateProvider)).toEqual([
+      ...RULES.parameters,
+      { nama: 'KODE', wajib: true },
+    ]);
+  });
+
+  it('fills the checkbox from a stored wajib parameter and clearing it drops the key', async () => {
+    const wajibRules = {
+      ...RULES,
+      parameters: [{ nama: 'NIK', wajib: true }, { nama: 'NAMA_LGKP' }],
+    } as unknown as Provider;
+    const updateProvider = vi.fn().mockResolvedValue(wajibRules);
+    asRole(
+      'platform_admin',
+      <ProviderFormScreen
+        client={stubClient({ getProvider: vi.fn().mockResolvedValue(wajibRules), updateProvider })}
+        providerId={wajibRules.provider_id}
+      />,
+    );
+    await screen.findByRole('heading', { level: 1, name: 'provider-contoh-a' });
+    await paste('Alasan perubahan', 'Ubah rule sesuai surat BGN.');
+    await openTab('Parameter');
+
+    const table = within(screen.getByRole('table', { name: 'Parameter dan rule provider' }));
+    expect(within(table.getByText('NIK').closest('tr')!).getByText('Ya')).toBeInTheDocument();
+    expect(
+      within(table.getByText('NAMA_LGKP').closest('tr')!).getByText('Tidak'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Ubah rule parameter NIK' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Ubah parameter' });
+    const wajib = within(dialog).getByRole('checkbox', { name: 'Wajib' });
+    expect(wajib).toBeChecked();
+    await user.click(wajib);
+    await user.click(within(dialog).getByRole('button', { name: 'Simpan parameter' }));
+    expect(await sentParameters(updateProvider)).toEqual([{ nama: 'NIK' }, { nama: 'NAMA_LGKP' }]);
   });
 
   it('deletes a parameter', async () => {

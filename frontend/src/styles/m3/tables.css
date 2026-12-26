@@ -58,6 +58,8 @@
 
   .table-card td::before {
     content: attr(data-label);
+    /* Label kolom selalu Hanken Grotesk, tidak mewarisi mono dari sel pengenal. */
+    font-family: var(--md-ref-typeface-brand);
     font-size: var(--md-sys-typescale-label-medium-size);
     line-height: var(--md-sys-typescale-label-medium-line-height);
     color: var(--md-sys-color-on-surface-variant);

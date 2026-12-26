@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from 'react';
 import { Forbidden } from '../features/provider/Forbidden';
 import { RoleProvider, type AdminRole } from '../features/common/RoleContext';
 import { LogPageScreen } from '../features/log/LogPageScreen';
+import { parsePrefill } from '../features/auditor/arsipForm';
 
 /*
  * Screen routing for the F0 console (ADR-0003 5.1). F0 is a handful of screens with no nested
@@ -12,41 +13,60 @@ import { LogPageScreen } from '../features/log/LogPageScreen';
  * SHAA-202/203 own these routes (see `src/app/nav.ts`); the heavier screens are lazy so the shell
  * stays the only thing in the first chunk.
  */
+const muatNikSearchScreen = () => import('../features/auditor/NikSearchScreen');
 const NikSearchScreen = lazy(() =>
-  import('../features/auditor/NikSearchScreen').then((m) => ({ default: m.NikSearchScreen })),
+  muatNikSearchScreen().then((m) => ({ default: m.NikSearchScreen })),
 );
-const AuditScreen = lazy(() =>
-  import('../features/audit-akses/AuditScreen').then((m) => ({ default: m.AuditScreen })),
+const muatArsipRestoreScreen = () => import('../features/auditor/ArsipRestoreScreen');
+const ArsipRestoreScreen = lazy(() =>
+  muatArsipRestoreScreen().then((m) => ({ default: m.ArsipRestoreScreen })),
 );
-const QuotaScreen = lazy(() =>
-  import('../features/quota/QuotaScreen').then((m) => ({ default: m.QuotaScreen })),
+const muatAuditScreen = () => import('../features/audit-akses/AuditScreen');
+const AuditScreen = lazy(() => muatAuditScreen().then((m) => ({ default: m.AuditScreen })));
+const muatQuotaScreen = () => import('../features/quota/QuotaScreen');
+const QuotaScreen = lazy(() => muatQuotaScreen().then((m) => ({ default: m.QuotaScreen })));
+const muatDashboardScreen = () => import('../features/dashboard/DashboardScreen');
+const DashboardScreen = lazy(() =>
+  muatDashboardScreen().then((m) => ({ default: m.DashboardScreen })),
 );
+const muatAlertThresholdScreen = () => import('../features/alert/AlertThresholdScreen');
+const AlertThresholdScreen = lazy(() =>
+  muatAlertThresholdScreen().then((m) => ({ default: m.AlertThresholdScreen })),
+);
+const muatProviderListScreen = () => import('../features/provider/ProviderListScreen');
 const ProviderListScreen = lazy(() =>
-  import('../features/provider/ProviderListScreen').then((m) => ({
-    default: m.ProviderListScreen,
-  })),
+  muatProviderListScreen().then((m) => ({ default: m.ProviderListScreen })),
 );
 const ProviderFormScreen = lazy(() =>
   import('../features/provider/ProviderFormScreen').then((m) => ({
     default: m.ProviderFormScreen,
   })),
 );
-const SecretScreen = lazy(() =>
-  import('../features/secret/SecretScreen').then((m) => ({ default: m.SecretScreen })),
+const muatSecretScreen = () => import('../features/secret/SecretScreen');
+const SecretScreen = lazy(() => muatSecretScreen().then((m) => ({ default: m.SecretScreen })));
+
+const muatKeamananScreen = () => import('../features/keamanan/KeamananScreen');
+const KeamananScreen = lazy(() =>
+  muatKeamananScreen().then((m) => ({ default: m.KeamananScreen })),
 );
 
+const muatAllowlistScreen = () => import('../features/allowlist/AllowlistScreen');
+const AllowlistScreen = lazy(() =>
+  muatAllowlistScreen().then((m) => ({ default: m.AllowlistScreen })),
+);
+
+const muatEndpointListScreen = () => import('../features/endpoint/EndpointListScreen');
 const EndpointListScreen = lazy(() =>
-  import('../features/endpoint/EndpointListScreen').then((m) => ({
-    default: m.EndpointListScreen,
-  })),
+  muatEndpointListScreen().then((m) => ({ default: m.EndpointListScreen })),
 );
 const EndpointFormScreen = lazy(() =>
   import('../features/endpoint/EndpointFormScreen').then((m) => ({
     default: m.EndpointFormScreen,
   })),
 );
+const muatClientListScreen = () => import('../features/client/ClientListScreen');
 const ClientListScreen = lazy(() =>
-  import('../features/client/ClientListScreen').then((m) => ({ default: m.ClientListScreen })),
+  muatClientListScreen().then((m) => ({ default: m.ClientListScreen })),
 );
 const ClientDetailScreen = lazy(() =>
   import('../features/client/ClientDetailScreen').then((m) => ({
@@ -59,22 +79,60 @@ const CredentialsScreen = lazy(() =>
 const WebhookScreen = lazy(() =>
   import('../features/client/WebhookScreen').then((m) => ({ default: m.WebhookScreen })),
 );
+const muatPenggunaListScreen = () => import('../features/pengguna/PenggunaListScreen');
+const PenggunaListScreen = lazy(() =>
+  muatPenggunaListScreen().then((m) => ({ default: m.PenggunaListScreen })),
+);
+const PenggunaDetailScreen = lazy(() =>
+  import('../features/pengguna/PenggunaDetailScreen').then((m) => ({
+    default: m.PenggunaDetailScreen,
+  })),
+);
+const muatUpstreamListScreen = () => import('../features/pool/UpstreamListScreen');
 const UpstreamListScreen = lazy(() =>
-  import('../features/pool/UpstreamListScreen').then((m) => ({ default: m.UpstreamListScreen })),
+  muatUpstreamListScreen().then((m) => ({ default: m.UpstreamListScreen })),
 );
 const UpstreamFormScreen = lazy(() =>
   import('../features/pool/UpstreamFormScreen').then((m) => ({ default: m.UpstreamFormScreen })),
 );
+const muatDownstreamListScreen = () => import('../features/pool/DownstreamListScreen');
 const DownstreamListScreen = lazy(() =>
-  import('../features/pool/DownstreamListScreen').then((m) => ({
-    default: m.DownstreamListScreen,
-  })),
+  muatDownstreamListScreen().then((m) => ({ default: m.DownstreamListScreen })),
 );
 const DownstreamFormScreen = lazy(() =>
   import('../features/pool/DownstreamFormScreen').then((m) => ({
     default: m.DownstreamFormScreen,
   })),
 );
+
+/**
+ * Chunk layar daftar per path. `import()` dimemoisasi modul sistem, jadi `preloadRoute` yang
+ * dipanggil saat hover atau fokus link nav memakai chunk yang sama dengan `lazy` di atas dan klik
+ * berikutnya tidak menunggu unduhan lagi.
+ */
+const PRELOAD: Record<string, () => Promise<unknown>> = {
+  '/nik': muatNikSearchScreen,
+  '/arsip': muatArsipRestoreScreen,
+  '/audit': muatAuditScreen,
+  '/kuota': muatQuotaScreen,
+  '/dashboard': muatDashboardScreen,
+  '/alert': muatAlertThresholdScreen,
+  '/provider': muatProviderListScreen,
+  '/secret': muatSecretScreen,
+  '/keamanan': muatKeamananScreen,
+  '/webhook-allowlist': muatAllowlistScreen,
+  '/endpoint': muatEndpointListScreen,
+  '/client': muatClientListScreen,
+  '/pengguna': muatPenggunaListScreen,
+  '/upstream': muatUpstreamListScreen,
+  '/downstream': muatDownstreamListScreen,
+};
+
+/** Mulai unduh chunk layar `href` lebih awal; aman dipanggil berulang, kegagalan diabaikan (klik yang mengulang). */
+export function preloadRoute(href: string): void {
+  const path = new URL(href, 'http://x').pathname.replace(/\/+$/, '') || '/';
+  void PRELOAD[path]?.().catch(() => undefined);
+}
 
 /** The catalog has no dedicated 404 frame; Penpot S16 card 5 (403) is the closest existing one. */
 function NotFound(): ReactNode {
@@ -91,12 +149,21 @@ const PROVIDER_DETAIL = /^\/provider\/([^/]+)$/;
 const ENDPOINT_DETAIL = /^\/endpoint\/([^/]+)$/;
 /** `/client/<id>[/kredensial|/webhook]` — S08, S08b, S09 dan S09a (ARC-104). */
 const CLIENT_DETAIL = /^\/client\/([^/]+)(?:\/(kredensial|webhook))?$/;
+/** `/pengguna/<id>`: detail pengguna admin (platform admin saja). */
+const PENGGUNA_DETAIL = /^\/pengguna\/([^/]+)$/;
 /** `/upstream/<id>` dan `/downstream/<id>` — form pool (S06b, S07, ARC-102); `baru` membuat baru. */
 const UPSTREAM_DETAIL = /^\/upstream\/([^/]+)$/;
 const DOWNSTREAM_DETAIL = /^\/downstream\/([^/]+)$/;
 
 /** Path → screen. Longest exact match wins; anything else renders the not-found panel. */
-export function ScreenForPath({ pathname }: { pathname: string }): ReactNode {
+export function ScreenForPath({
+  pathname,
+  search = '',
+}: {
+  pathname: string;
+  /** Query string of the location; only `/arsip` reads it (prefill of dates and provider, never a NIK). */
+  search?: string;
+}): ReactNode {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const logDetail = LOG_DETAIL.exec(clean);
   if (logDetail) {
@@ -120,6 +187,10 @@ export function ScreenForPath({ pathname }: { pathname: string }): ReactNode {
     if (clientDetail[2] === 'webhook') return <WebhookScreen clientId={id} />;
     return <ClientDetailScreen clientId={id} />;
   }
+  const penggunaDetail = PENGGUNA_DETAIL.exec(clean);
+  if (penggunaDetail) {
+    return <PenggunaDetailScreen penggunaId={decodeURIComponent(penggunaDetail[1] ?? '')} />;
+  }
   const upstreamDetail = UPSTREAM_DETAIL.exec(clean);
   if (upstreamDetail) {
     const id = decodeURIComponent(upstreamDetail[1] ?? '');
@@ -135,18 +206,30 @@ export function ScreenForPath({ pathname }: { pathname: string }): ReactNode {
       return <LogPageScreen />;
     case '/nik':
       return <NikSearchScreen />;
+    case '/arsip':
+      return <ArsipRestoreScreen prefill={parsePrefill(search)} />;
     case '/audit':
       return <AuditScreen />;
     case '/kuota':
       return <QuotaScreen />;
+    case '/dashboard':
+      return <DashboardScreen />;
+    case '/alert':
+      return <AlertThresholdScreen />;
     case '/provider':
       return <ProviderListScreen />;
     case '/endpoint':
       return <EndpointListScreen />;
     case '/secret':
       return <SecretScreen />;
+    case '/keamanan':
+      return <KeamananScreen />;
+    case '/webhook-allowlist':
+      return <AllowlistScreen />;
     case '/client':
       return <ClientListScreen />;
+    case '/pengguna':
+      return <PenggunaListScreen />;
     case '/upstream':
       return <UpstreamListScreen />;
     case '/downstream':
@@ -188,7 +271,7 @@ export function RoutedScreens({
   return (
     <RoleProvider current={roleFromSearch(search) ?? role ?? null}>
       <Suspense fallback={null}>
-        <ScreenForPath key={pathname} pathname={pathname} />
+        <ScreenForPath key={pathname} pathname={pathname} search={search} />
       </Suspense>
     </RoleProvider>
   );

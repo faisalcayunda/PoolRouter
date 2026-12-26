@@ -4,6 +4,78 @@
  */
 
 export interface paths {
+    "/admin/v1/alert/ambang": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the alert thresholds (ADR-0006 section 7 item 3), in a fixed order.
+         *     Available to `platform_admin` and `operator`. 503 `service_unavailable` when
+         *     the database cannot be read.
+         */
+        get: operations["listAlertThresholds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/alert/ambang/{nama}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change one alert threshold (PA, MFA guard). The change and one
+         *     `audit_konfigurasi` row (old value to new value, reason) commit in the same
+         *     transaction (a failed audit write is 503 and leaves the old value). The value
+         *     reaches the Prometheus rules only through the controller leader: it exports the
+         *     thresholds on its next cycle (every 10 s), and the rules read them only from the
+         *     instance that reports `poolrouter_controller_leader` 1, so the rules see the new
+         *     value after that cycle and their next evaluation, not at the moment of the PUT.
+         */
+        put: operations["updateAlertThreshold"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auditor/arsip/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The restore requests of the caller, newest first (auditor only; no step-up, it only reads the caller's own requests and
+         *     shows a masked NIK). Other auditors' requests are never listed, and neither the NIK nor its HMAC is ever returned.
+         */
+        get: operations["listArsipRestore"];
+        put?: never;
+        /**
+         * Ask for archived rows to be restored for searching (auditor only, fresh MFA). One `minta_restore` audit row is
+         *     written in the same transaction as the request; the restore itself runs in the background and the caller follows
+         *     it with `listArsipRestore`. The NIK, if any, never leaves the request in clear text. An auditor may have at most 5
+         *     requests that are `antre`, `berjalan` or `siap` at once (409 `active_restore_limit_reached` beyond that).
+         */
+        post: operations["createArsipRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/auditor/audit-akses/cari": {
         parameters: {
             query?: never;
@@ -57,7 +129,7 @@ export interface paths {
         /**
          * Auditor CSV export (R-18): `Content-Disposition: attachment`,
          *     `Cache-Control: no-store`, `Repr-Digest: sha-256=...`,
-         *     `Accept-Ranges: none`. Above 10,000 rows: 422 `ekspor_terlalu_besar`,
+         *     `Accept-Ranges: none`. Above 10,000 rows: 422 `export_too_large`,
          *     no file, `ditolak` audit row.
          */
         post: operations["exportLogAuditor"];
@@ -87,6 +159,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/auditor/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every provider's id and name, for the auditor's archive restore form (auditor only; no step-up: nothing here is
+         *     personal or secret). The auditor has no other way to learn a provider id, since the provider list of the console
+         *     belongs to the other roles.
+         */
+        get: operations["listProvidersAuditor"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/auth/login": {
         parameters: {
             query?: never;
@@ -97,8 +190,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Login (ADR-0003 section 3.6). Success sets `__Host-pr_session` cookie (204); a role that
-         *     must pass MFA gets 200 `{langkah}` and the `__Host-pr_mfa` pre-session cookie instead.
+         * Login (ADR-0003 section 3.6). Success sets `__Host-pr_session` cookie (204); an account with
+         *     active TOTP gets 200 `{langkah: "mfa"}` and the `__Host-pr_mfa` pre-session cookie instead.
          */
         post: operations["login"];
         delete?: never;
@@ -141,6 +234,136 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/auth/me/mfa/daftar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start enrolling TOTP for the caller: the password is typed again; returns the `otpauth://` URI
+         *     once. A pending secret lives 10 minutes; starting again replaces it.
+         */
+        post: operations["mulaiDaftarMfaMandiri"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/me/mfa/daftar/konfirmasi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm the pending enrolment with one TOTP code. One transaction: MFA active, 10 new recovery
+         *     codes (returned once), every other session of the caller deleted, this session stamped.
+         */
+        post: operations["konfirmasiDaftarMfaMandiri"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/me/mfa/kode-pemulihan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace the caller's recovery codes: password plus a TOTP code. The old codes are deleted. */
+        post: operations["gantiKodePemulihan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/me/mfa/nonaktifkan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the caller's own TOTP: password plus a TOTP or recovery code. One transaction: MFA row
+         *     and recovery codes deleted, every other session deleted, this session's stamp cleared.
+         */
+        post: operations["nonaktifkanMfaMandiri"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/me/mfa/verifikasi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Step-up: prove a TOTP code (or a recovery code) so the session counts as freshly verified for
+         *     the next 15 minutes. Needed by the operations that answer 403 `mfa_required` for a user with
+         *     TOTP (28 operations): `searchLogByNik`, `openPayload`, `exportLogAuditor`, `createArsipRestore`,
+         *     `createCredential`, `aktifkanCredential`, `putSecret`, `deleteSecret`, `putUpstreamPoolSecret`,
+         *     `deleteUpstreamPoolSecret`, `rotateWebhookSecret`,
+         *     `putWebhookAllowlistEntry`, `deleteWebhookAllowlistEntry`, `createProvider`, `updateProvider`,
+         *     `createEndpoint`, `updateEndpoint`, `setClientEndpoints`, `putWebhookConfig`,
+         *     `tautkanSsoMandiri`, and the eight user-management writes `createUser`, `resetUserPassword`,
+         *     `grantUserRole`, `revokeUserRole`, `nonaktifkanUser`, `aktifkanUser`, `resetUserMfa` and
+         *     `unlinkUserSso`. The reads (`listArsipRestore`, `listUsers`, `getUser`) do not need it.
+         */
+        post: operations["verifikasiMfaSesi"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change the caller's own password. Every role may call it, and so may a user who holds no role. It
+         *     is the one operation a session with a temporary password may call besides the session operations.
+         *     The current password is typed again in the same request and counts against the per-username
+         *     limiter (a wrong one is 403 `reauthentication_failed`, never 401). On success every other session of
+         *     the account is ended and this one stays. 409 `user_state_conflict` (`detail`
+         *     `password_berubah`) when the account's password changed (an admin reset) between the check of the
+         *     current password and the write: nothing is written and the caller signs in again.
+         */
+        post: operations["gantiPasswordMandiri"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/auth/me/preferensi": {
         parameters: {
             query?: never;
@@ -156,6 +379,67 @@ export interface paths {
         head?: never;
         /** UI preference update (Addendum A section 7.2). */
         patch: operations["updatePreferensi"];
+        trace?: never;
+    };
+    "/admin/v1/auth/me/sso/lepas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the caller's SSO link: the password is typed again. 409 `sso_state_conflict` when the
+         *     account has no link, or when the password could not get the account back in (it is switched off
+         *     for this account by `POOLROUTER_ADMIN_LOGIN_PASSWORD`). Sessions already issued stay valid.
+         */
+        post: operations["lepasSsoMandiri"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/me/sso/tautkan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link the caller's account to an SSO identity: the password is typed again, then the answer is
+         *     the identity provider URL of a login in link mode, bound to the caller. After the identity
+         *     provider login the callback links the identity (refused when it is linked to someone else) and
+         *     returns to `/keamanan?sso=tertaut`. 409 `sso_state_conflict` when SSO is off or the account
+         *     already has a link.
+         */
+        post: operations["tautkanSsoMandiri"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/auth/metode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Which login methods the login screen may offer. Public: it says nothing about any account. */
+        get: operations["getMetodeAuth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/admin/v1/auth/mfa": {
@@ -179,34 +463,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/v1/auth/mfa/daftar": {
+    "/admin/v1/auth/oidc/callback": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * The identity provider returns here (`redirect_uri`). A GET, because a `Lax` cookie is not sent on
+         *     a cross-site POST. Every outcome is a redirect to the UI; nothing from the identity provider is
+         *     echoed. Success in login mode redirects to `kembali` with `__Host-pr_session`; an account with
+         *     TOTP that the ID token does not prove a second factor for gets `/login?langkah=mfa` and the
+         *     pre-session cookie `__Host-pr_mfa`. Failures go to `/login?sso=<alasan>` with `alasan` one of
+         *     `tidak_tersedia`, `ditolak_idp`, `akun_tidak_terdaftar`, `kedaluwarsa`, `gagal`; in link mode the
+         *     result is `/keamanan?sso=<alasan>` with `tertaut` or `sudah_tertaut` added.
+         */
+        get: operations["callbackOidc"];
         put?: never;
-        /** Start MFA enrollment: returns the `otpauth://` URI once (AC-12). */
-        post: operations["mfaDaftar"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/admin/v1/auth/mfa/daftar/konfirmasi": {
+    "/admin/v1/auth/oidc/mulai": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Start an SSO login (ADR-0011). A plain browser navigation (a form POST would be blocked by the
+         *     CSP `form-action 'self'`): the answer is a redirect to the identity provider, with the binding
+         *     cookie `__Host-pr_oidc`. When the identity provider cannot be reached, the redirect goes to
+         *     `/login?sso=tidak_tersedia` instead. `kembali` must be a same-origin path.
+         */
+        get: operations["mulaiOidc"];
         put?: never;
-        /** Confirm enrollment with one TOTP code; returns the 10 recovery codes (AC-13). */
-        post: operations["mfaKonfirmasi"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -335,7 +632,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Read the client-endpoint assignment (PA; U-7 shape). Ids sorted ascending. */
+        get: operations["getClientEndpoints"];
         /** Replace the client-endpoint assignment (PA; U-7 shape). */
         put: operations["setClientEndpoints"];
         post?: never;
@@ -399,8 +697,9 @@ export interface paths {
          */
         get: operations["getWebhookConfig"];
         /**
-         * Save webhook configuration (US-06). URL must be https and its host in the
-         *     allowlist; checked on save and on send.
+         * Save webhook configuration (US-06). URL must be http or https. Saving with `aktif: true`
+         *     also requires its host in the allowlist (checked on save and on send); saving
+         *     with `aktif: false` skips the allowlist so a webhook can always be turned off.
          */
         put: operations["putWebhookConfig"];
         post?: never;
@@ -438,7 +737,9 @@ export interface paths {
         put?: never;
         /**
          * Rotate the webhook secret (US-06; F-5). Old secret stays active only as
-         *     long as needed for in-flight deliveries; rotation history is stored.
+         *     long as needed for in-flight deliveries; rotation history is stored. Creates
+         *     the config row (no address, inactive) when none exists yet (rotate-first,
+         *     owner decision 2026-11-24).
          */
         post: operations["rotateWebhookSecret"];
         delete?: never;
@@ -496,6 +797,29 @@ export interface paths {
          *     retry, expires the rest of that client.
          */
         get: operations["pratinjauCabutCredential"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dashboard lalu lintas dan isu (bergaya 9router). Membaca agregat transaksi,
+         *     antrean, webhook, dan data balikan dari PostgreSQL (`v_transaction_log_tersamar`
+         *     dan `v_request_tersamar`), serta status kesehatan akun langsung dari Redis.
+         *     Ketidaktersediaan Redis hanya membuat kolom kesehatan akun bernilai `null`
+         *     (`redis_tersedia = false`). Tersedia untuk `platform_admin` dan `operator`.
+         */
+        get: operations["getDashboard"];
         put?: never;
         post?: never;
         delete?: never;
@@ -720,9 +1044,31 @@ export interface paths {
         put?: never;
         /**
          * Search the request log (US-14). Every parameter is checked for NIK or NIK
-         *     fragments (403 `pencarian_nik_dilarang`); the search itself is logged.
+         *     fragments (403 `nik_search_forbidden`); the search itself is logged.
          */
         post: operations["searchLog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/log/ekspor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ekspor log transaksi operasional ke CSV UTF-8 ter-streaming (`operator` dan
+         *     `auditor`). NIK selalu tersamar (`************1234`), tanpa payload, batas
+         *     maksimal 31 hari dan 100.000 baris (`422 export_too_large`), serta menulis
+         *     satu baris `audit_akses` (`aksi = 'ekspor_log'`).
+         */
+        post: operations["exportLog"];
         delete?: never;
         options?: never;
         head?: never;
@@ -941,6 +1287,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/v1/upstream-pools/{id}/kesehatan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health of one upstream pool (PA, operator): resting, breaker open, half-open probe, or closed
+         *     (ADR-0014 D3). 503 while Redis is unavailable.
+         */
+        get: operations["getUpstreamPoolKesehatan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/v1/upstream-pools/{id}/nonaktifkan": {
         parameters: {
             query?: never;
@@ -981,6 +1347,251 @@ export interface paths {
         get: operations["pratinjauNonaktifkanUpstreamPool"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/upstream-pools/{id}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the secrets an upstream pool overrides (PA). Names and versions only (ADR-0014 D2). */
+        get: operations["listUpstreamPoolSecrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/upstream-pools/{id}/secrets/{nama}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Override a global provider secret for one upstream pool (PA); write-only, never echoed (ADR-0014
+         *     D2). The global name must exist (422 `tidak_ada` on `nama`). Needs fresh MFA for a user with TOTP.
+         *     Resets the account's health state.
+         */
+        put: operations["putUpstreamPoolSecret"];
+        post?: never;
+        /**
+         * Remove an upstream pool's override (PA); the account falls back to the global value. Needs fresh
+         *     MFA for a user with TOTP. Resets the account's health state.
+         */
+        delete: operations["deleteUpstreamPoolSecret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every admin account with its roles in force, MFA status and SSO link, ordered by username.
+         *     Platform admin only. No pagination: there are tens of users.
+         */
+        get: operations["listUsers"];
+        put?: never;
+        /**
+         * Create an admin account, with the roles in `peran` when given. The server generates a temporary
+         *     password and returns it once; the user must replace it at the first login (`ganti_password_wajib`).
+         *     Without `peran` the account holds no role; roles can also be granted later with `grantUserRole`.
+         *     Account and roles are written in one transaction, and the audit trail is that of creating the user
+         *     and granting each role in turn. A refused role is 422 with `field` pointing at the item:
+         *     `peran/{i}/peran` (`butuh_client` for `client_owner` without `client_id`, `sudah_dipakai` for a role
+         *     listed twice, reported on the later item) or `peran/{i}/berlaku_sampai` (`wajib`, `lewat`,
+         *     `tidak_diizinkan`, as in `grantUserRole`); only the first refused item is reported and nothing is
+         *     created. Platform admin only; needs a fresh MFA step-up for a user who has TOTP.
+         *     When password login is switched off (`POOLROUTER_ADMIN_LOGIN_PASSWORD=mati`) the temporary
+         *     password would be unusable, so the creation is 409 `user_state_conflict` with `detail`
+         *     `kata_sandi_dimatikan`. In `platform_admin` mode it is refused too, whatever `peran` holds: without
+         *     `peran` the new user holds no role yet, so the password could never be used (intended).
+         */
+        post: operations["createUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One admin account. Platform admin only. */
+        get: operations["getUser"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/aktifkan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reactivate a user. 409 `user_state_conflict` when the user is already active. */
+        post: operations["aktifkanUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/mfa/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the user's TOTP enrolment (active or pending), the recovery codes and every session. The
+         *     user logs in with the password alone and may enrol again from their account settings. An admin
+         *     cannot reset their own MFA (409 `self_action_forbidden`; use `nonaktifkanMfaMandiri`).
+         */
+        post: operations["resetUserMfa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/nonaktifkan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deactivate a user: the account cannot log in and every session ends at once. An admin cannot
+         *     deactivate themselves (409 `self_action_forbidden`), and the last active `platform_admin`
+         *     cannot be deactivated (409 `last_admin`).
+         */
+        post: operations["nonaktifkanUser"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/password/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace the user's password with a new temporary one, shown once. The user must change it at the
+         *     next login and every session of the user is ended. An admin cannot reset their own password here
+         *     (409 `self_action_forbidden`; use `gantiPasswordMandiri`). Refused with 409
+         *     `user_state_conflict` (`detail` `kata_sandi_dimatikan`) when password login is off for the
+         *     target (`POOLROUTER_ADMIN_LOGIN_PASSWORD=mati`, or `platform_admin` and the target holds no such
+         *     role): the temporary password would be unusable.
+         */
+        post: operations["resetUserPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/peran": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Grant a role. One platform admin may grant any role to any user, themselves included (ADR-0012).
+         *     `client_owner` needs a user created with a `client_id`; `auditor` in the `poc` environment needs
+         *     `berlaku_sampai`. The target's other sessions are ended; the caller's own is kept when the target
+         *     is the caller. 409 `user_state_conflict` when the role is already held. `platform_admin`
+         *     takes no `berlaku_sampai` (422 `berlaku_sampai` `tidak_diizinkan`): the last-admin guard counts only
+         *     grants that do not expire.
+         */
+        post: operations["grantUserRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/peran/{peran}/cabut": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a role. An admin cannot revoke their own `platform_admin` here (409
+         *     `self_action_forbidden`), and the last active `platform_admin` cannot lose the role (409
+         *     `last_admin`). The target's other sessions are ended.
+         */
+        post: operations["revokeUserRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/v1/users/{id}/sso/lepas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove the user's SSO link and end every session of the user (unlinking answers a compromised IdP
+         *     identity). Refused with 409 `user_state_conflict` (`detail` `kata_sandi_dimatikan`) when
+         *     password login is off for the user: the unlink would leave no way in. An admin cannot unlink their
+         *     own account here (409 `self_action_forbidden`; use `lepasSsoMandiri`). Linking another user's
+         *     SSO identity is not an operation yet.
+         */
+        post: operations["unlinkUserSso"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1047,9 +1658,133 @@ export interface components {
          * @enum {string}
          */
         AlokasiJenis: "exact" | "persen";
+        /**
+         * @description One alert threshold (ADR-0006 section 7 item 3). The controller exports `nilai`
+         *     as `poolrouter_ambang_alert{nama}`; the static Prometheus rules compare metrics
+         *     with it.
+         */
+        AmbangAlert: {
+            /**
+             * Format: double
+             * @description Highest value `updateAlertThreshold` accepts.
+             */
+            batas_maks: number;
+            /**
+             * Format: double
+             * @description Lowest value `updateAlertThreshold` accepts.
+             */
+            batas_min: number;
+            /** Format: date-time */
+            diubah_at: string;
+            nama: components["schemas"]["AmbangAlertNama"];
+            /** Format: double */
+            nilai: number;
+            satuan: components["schemas"]["SatuanAmbang"];
+        };
+        /**
+         * @description Name of an alert threshold (`poolrouter_ambang_alert{nama}`); a closed set.
+         *     Mirrors `poolrouter_core::ambang::AmbangAlertNama`; a test pins the equality.
+         * @enum {string}
+         */
+        AmbangAlertNama: "kuota_peringatan" | "kuota_kritis" | "dlq_pesan" | "kredensial_sisa_hari" | "admin_mfa_aktif_min";
+        /**
+         * @description `updateAlertThreshold` body. `nilai` must be a whole number for `dlq_pesan`,
+         *     `kredensial_sisa_hari` and `admin_mfa_aktif_min`, and a ratio with at most two
+         *     decimals for `kuota_peringatan` and `kuota_kritis` (`kuota_peringatan` stays
+         *     below `kuota_kritis`). `alasan` is 10 to 500 characters.
+         */
+        AmbangAlertPut: {
+            /** @example Menyesuaikan dengan kapasitas kuota baru */
+            alasan: string;
+            /** Format: double */
+            nilai: number;
+        };
+        /** @description `createArsipRestore` answer: the request is queued (202), the restore runs in the background. */
+        ArsipRestoreDiterima: {
+            /** Format: uuid */
+            restore_id: string;
+            /** @description Always `antre` here. */
+            status: components["schemas"]["StatusRestore"];
+        };
+        /** @description One restore request of the caller. Never carries the NIK or its HMAC, only the masked form. */
+        ArsipRestoreItem: {
+            /** Format: date */
+            dari: string;
+            /** Format: date-time */
+            diminta_at: string;
+            /** @description Short code of the last failure (`gagal` only), for example `kek_tidak_membuka`; never row content. */
+            error_terakhir?: string | null;
+            /** Format: int64 */
+            jumlah_baris_pulih?: number | null;
+            /**
+             * Format: date-time
+             * @description When the restored rows are removed (14 days after `siap_at` by default).
+             */
+            kedaluwarsa_at?: string | null;
+            /**
+             * @description `************1234`; absent for a full restore, and after the request expired (the pseudonyms are emptied).
+             * @example ************1234
+             */
+            nik_tersamar?: string | null;
+            /** Format: uuid */
+            provider_id: string;
+            /** Format: uuid */
+            restore_id: string;
+            /** Format: date */
+            sampai: string;
+            /**
+             * Format: date-time
+             * @description When the rows became searchable (`siap` and later).
+             */
+            siap_at?: string | null;
+            status: components["schemas"]["StatusRestore"];
+        };
+        /** @description The caller's own restore requests, newest first. */
+        ArsipRestorePage: {
+            baris: components["schemas"]["ArsipRestoreItem"][];
+            /**
+             * @description Cursor for the next page (`<unix microseconds>_<restore id>` of the last row shown, so it names a time and a
+             *     request of the caller's own, nothing else); pass it back as `kursor`. Absent on the last page. A value that does not
+             *     parse is a 422 on `kursor`.
+             */
+            kursor?: string | null;
+        };
+        /**
+         * @description `createArsipRestore` body (auditor only): ask for archived `transaction_log` rows of one provider to be copied
+         *     into a temporary, auditor-only store (14 days) so `searchLogByNik` can find them. With a `nik` the range may be
+         *     up to 12 months and only that NIK's rows are restored; without one it is at most 7 days and every row is restored
+         *     (both limits are platform settings, `restore_rentang_*`). The NIK is hashed in the server and never stored or
+         *     queued in clear text: the request keeps its keyed HMAC and its last four digits.
+         */
+        ArsipRestoreRequest: {
+            /** @example Audit aduan W-2026-07. */
+            alasan: string;
+            /**
+             * Format: date
+             * @description First WIB date of the range, inclusive.
+             */
+            dari: string;
+            /**
+             * @description Exact 16 digits. Optional: omitted means a full restore of the (short) range.
+             * @example 3175000000000001
+             */
+            nik?: string | null;
+            /** Format: uuid */
+            provider_id: string;
+            /**
+             * Format: date
+             * @description Last WIB date of the range, inclusive; not before `dari`.
+             */
+            sampai: string;
+        };
         /** @description One `audit_akses` row (no `nik_hmac`). */
         AuditAksesBaris: {
-            /** @example lihat_payload */
+            /**
+             * @description One of the `audit_akses.aksi` values listed on `AuditCariRequest.aksi`. `terbit_kode_daftar`
+             *     (a platform admin issued an MFA registration code) only appears on rows written before
+             *     ADR-0011; nothing writes it any more.
+             * @example lihat_payload
+             */
             aksi: string;
             alasan?: string | null;
             /** Format: uuid */
@@ -1071,7 +1806,13 @@ export interface components {
          *     `nik_hmac`.
          */
         AuditCariRequest: {
-            /** @description Action filter (`login`, `cari_log`, `lihat_payload`, ...). */
+            /**
+             * @description Action filter. Values of `audit_akses.aksi`: `lihat_log`, `cari_log`, `cari_nik`,
+             *     `lihat_payload`, `ekspor`, `lihat_audit`, `restore_arsip`, `ubah_peran`, `forbidden`,
+             *     `minta_restore`, `terbit_kode_daftar`, `daftar_mfa`, `bootstrap_mfa`, `pakai_kode_pemulihan`,
+             *     `reset_mfa`, `reset_mfa_darurat`, `nonaktifkan_mfa`, `ganti_kode_pemulihan`, `verifikasi_mfa`,
+             *     `tautkan_sso`, `lepas_sso`.
+             */
             aksi?: string | null;
             /** Format: date-time */
             dari: string;
@@ -1119,7 +1860,10 @@ export interface components {
             /** @example BGN MPM Production */
             nama: string;
         };
-        /** @description `setClientEndpoints` body (U-7 shape). */
+        /**
+         * @description `setClientEndpoints` body and `getClientEndpoints` response (U-7 shape), so
+         *     the GET result can be fed back to the PUT.
+         */
         ClientEndpoints: {
             /**
              * @description Complete assignment; replaces the previous set. An empty set revokes
@@ -1163,10 +1907,231 @@ export interface components {
              */
             secret: string;
         };
-        /** @description Body of `POST /auth/mfa/daftar` (AC-12): the registration code. */
-        DaftarMfaRequest: {
-            /** @description The one-time code issued to this user; required, never reusable. */
-            kode_pendaftaran: string;
+        /**
+         * @description `getDashboard` response (US-11). Every number is read from Prometheus with
+         *     fixed queries (ADR-0006 section 7 item 1). A series with no data is `null`,
+         *     never 0: the Web UI shows "data tidak tersedia" for it. Quota is not repeated
+         *     here; it lives at `/admin/v1/kuota` (`getQuotaTracker`).
+         */
+        Dashboard: {
+            antrean: components["schemas"]["DashboardAntrean"];
+            data_balikan: components["schemas"]["DashboardDataBalikan"];
+            deret_waktu: components["schemas"]["DashboardTitikWaktu"][];
+            /** Format: date-time */
+            dihitung_pada: string;
+            /**
+             * Format: int64
+             * @description Messages in the dead-letter queues; `null` when unavailable.
+             */
+            dlq_pesan: number | null;
+            filter_opsi: components["schemas"]["DashboardFilterOpsi"];
+            masalah_terbaru: components["schemas"]["DashboardMasalahItem"][];
+            /**
+             * @description `true` bila status kesehatan akun dari Redis berhasil dibaca; `false`
+             *     saat Redis tidak tersedia (kolom kesehatan akun bernilai `null`,
+             *     metrik lalu lintas PostgreSQL tetap tersedia).
+             */
+            redis_tersedia: boolean;
+            rentang: components["schemas"]["RentangDashboard"];
+            rincian_masalah: components["schemas"]["DashboardRincianMasalah"];
+            ringkasan: components["schemas"]["DashboardRingkasan"];
+            /** @description Every upstream pool, by name. */
+            upstream_pools: components["schemas"]["DashboardUpstreamPool"][];
+            webhook: components["schemas"]["DashboardWebhook"];
+        };
+        /** @description Requests per internal status; each `null` when unavailable. */
+        DashboardAntrean: {
+            /** Format: int64 */
+            dispatched: number | null;
+            /** Format: int64 */
+            in_flight: number | null;
+            /** Format: int64 */
+            queued: number | null;
+        };
+        /** @description Data balikan backlog and failures; each `null` without data. */
+        DashboardDataBalikan: {
+            /**
+             * Format: int64
+             * @description Batches that ended `gagal_permanen` in the window.
+             */
+            gagal_permanen: number | null;
+            /**
+             * Format: int64
+             * @description Requests waiting to be composed into a batch.
+             */
+            tertunda: number | null;
+        };
+        DashboardFilterOpsi: {
+            clients: components["schemas"]["DashboardOpsiItem"][];
+            endpoints: components["schemas"]["DashboardOpsiItem"][];
+            upstream_pools: components["schemas"]["DashboardOpsiItem"][];
+        };
+        DashboardGalat: {
+            error_class: components["schemas"]["KelasErrorUpstream"];
+            /**
+             * Format: int64
+             * @description Failed attempts of this class in the window (at least 1).
+             */
+            jumlah: number;
+        };
+        DashboardMasalahClient: {
+            /** Format: uuid */
+            client_id: string;
+            client_nama: string;
+            /** Format: int64 */
+            ditolak_gerbang: number;
+            /** Format: int64 */
+            gagal_upstream: number;
+            /** Format: double */
+            tingkat_galat_persen: number;
+            /** Format: int64 */
+            total: number;
+        };
+        DashboardMasalahHttp: {
+            error_class: string | null;
+            /** Format: int64 */
+            jumlah: number;
+            /** Format: int32 */
+            provider_http_status: number | null;
+        };
+        DashboardMasalahItem: {
+            /** Format: uuid */
+            client_id: string;
+            client_nama: string;
+            /** Format: int32 */
+            duration_ms: number | null;
+            /** Format: uuid */
+            endpoint_id: string;
+            /** Format: int32 */
+            http_status: number | null;
+            jenis: components["schemas"]["JenisMasalahDashboard"];
+            /** Format: uuid */
+            kode_transaksi: string | null;
+            mode: string;
+            /** Format: uuid */
+            queue_id: string;
+            ringkasan_galat: string;
+            /** Format: uuid */
+            upstream_pool_id: string | null;
+            upstream_pool_nama: string | null;
+            /** Format: date-time */
+            waktu: string;
+        };
+        DashboardMasalahTolak: {
+            /** Format: int64 */
+            jumlah: number;
+            /** Format: int32 */
+            reject_http_status: number | null;
+            reject_reason: string;
+        };
+        DashboardOpsiItem: {
+            /** Format: uuid */
+            id: string;
+            nama: string;
+        };
+        DashboardRincianMasalah: {
+            per_alasan_tolak: components["schemas"]["DashboardMasalahTolak"][];
+            per_client: components["schemas"]["DashboardMasalahClient"][];
+            per_status_http: components["schemas"]["DashboardMasalahHttp"][];
+        };
+        DashboardRingkasan: {
+            /** Format: int64 */
+            antrean_aktif: number;
+            /** Format: int64 */
+            berhasil: number;
+            /** Format: int64 */
+            ditolak_gerbang: number;
+            /** Format: int64 */
+            dlq_pesan: number | null;
+            /** Format: int64 */
+            gagal_upstream: number;
+            /** Format: int64 */
+            latensi_p50_ms: number | null;
+            /** Format: int64 */
+            latensi_p95_ms: number | null;
+            /** Format: double */
+            tingkat_berhasil_persen: number | null;
+            /** Format: int64 */
+            total_percobaan: number;
+            /** Format: int64 */
+            total_permintaan: number;
+        };
+        DashboardTitikWaktu: {
+            /** Format: int64 */
+            berhasil: number;
+            /** Format: date-time */
+            bucket_at: string;
+            /** Format: int64 */
+            ditolak_gerbang: number;
+            /** Format: int64 */
+            gagal_jaringan: number;
+            /** Format: int64 */
+            gagal_provider: number;
+            /** Format: int64 */
+            latensi_p50_ms: number | null;
+            /** Format: int64 */
+            latensi_p95_ms: number | null;
+        };
+        /** @description One upstream pool on the dashboard. Counts cover the `rentang` window. */
+        DashboardUpstreamPool: {
+            antrean: components["schemas"]["DashboardAntrean"];
+            /** Format: int64 */
+            berhasil: number;
+            /** Format: int64 */
+            gagal_beruntun: number | null;
+            /** @description Failed attempts by error class. */
+            galat: components["schemas"]["DashboardGalat"][] | null;
+            galat_terakhir: string | null;
+            /** Format: int64 */
+            http_2xx: number;
+            /** Format: int64 */
+            http_4xx: number;
+            /** Format: int64 */
+            http_5xx: number;
+            keadaan: components["schemas"]["KeadaanAkunUpstream"] | null;
+            /** Format: int64 */
+            latensi_p95_ms: number | null;
+            nama: string;
+            /**
+             * Format: int64
+             * @description Upstream attempts in the window.
+             */
+            percobaan: number | null;
+            /** Format: date-time */
+            pulih_pada: string | null;
+            /**
+             * Format: int64
+             * @description Reserved for route-selection share; `null` when not tracked.
+             */
+            rute_dipilih: number | null;
+            /** Format: int64 */
+            tanpa_http: number;
+            /** Format: double */
+            tingkat_berhasil_persen: number | null;
+            /**
+             * Format: double
+             * @description Age in seconds of the oldest request still waiting (`queued` or
+             *     `dispatched`); `null` when queue is empty.
+             */
+            umur_tertua_detik: number | null;
+            /** Format: uuid */
+            upstream_pool_id: string;
+        };
+        /**
+         * @description Webhook deliveries in the window by outcome (`HasilWebhook`); each `null`
+         *     without data.
+         */
+        DashboardWebhook: {
+            /** Format: int64 */
+            ditolak_allowlist: number | null;
+            /** Format: int64 */
+            gagal_http: number | null;
+            /** Format: int64 */
+            gagal_internal: number | null;
+            /** Format: int64 */
+            gagal_jaringan: number | null;
+            /** Format: int64 */
+            terkirim: number | null;
         };
         /**
          * @description Downstream pool entity. `prioritas` is derived by the allocation: read-only
@@ -1187,9 +2152,13 @@ export interface components {
              * @example 1
              */
             readonly prioritas: number;
+            /** @description The routes ordered by `(prioritas_rute, upstream_pool_id)`. */
+            rute: components["schemas"]["Rute"][];
             sifat?: components["schemas"]["SifatAlokasi"] | null;
+            strategi_rute: components["schemas"]["StrategiRute"];
             /** Format: int64 */
             ttl_antrean_detik: number;
+            /** @description Every route's upstream pool, in the order of `rute`. */
             upstream_pool_ids: string[];
         };
         /**
@@ -1221,7 +2190,14 @@ export interface components {
              * @example BGN MPM
              */
             nama: string;
+            /**
+             * @description The routes of this downstream pool, one per account (ADR-0014 D11): 1 to
+             *     10 entries, all upstream pools of one provider when there are two or more
+             *     (422 `provider_mismatch`). At least one route must be `aktif`.
+             */
+            rute?: components["schemas"]["RuteConfig"][] | null;
             sifat?: components["schemas"]["SifatAlokasi"] | null;
+            strategi_rute?: components["schemas"]["StrategiRute"] | null;
             /**
              * Format: int64
              * @description Queue TTL in seconds; default 86_400 (24 hours). Column
@@ -1229,12 +2205,16 @@ export interface components {
              * @example 86400
              */
             ttl_antrean_detik?: number | null;
-            /** @description The upstream pools serving this downstream pool. Exactly one in F0. */
-            upstream_pool_ids: string[];
+            /**
+             * @description Legacy shape: exactly one upstream pool, with the flat allocation fields
+             *     below. Still accepted; send either this or `rute`, never both (422
+             *     `not_allowed`).
+             */
+            upstream_pool_ids?: string[] | null;
         };
         /**
          * @description `exportLogAuditor` body (R-18). Above 10,000 rows: 422
-         *     `ekspor_terlalu_besar` without a file and with a `ditolak` audit row.
+         *     `export_too_large` without a file and with a `ditolak` audit row.
          */
         EksporRequest: {
             /** @example Ekspor audit Q4 2026. */
@@ -1271,6 +2251,11 @@ export interface components {
              *     `status_penerima_manfaat` (M-R1).
              */
             metadata_fields: components["schemas"]["MetadataFieldDef"][];
+            /**
+             * @description Read-only here; set through `nama` on create and update.
+             * @example dukcapil-sync-utama
+             */
+            nama: string;
             /** @description Literal parameters, including `TRESHOLD` (BGN mandate). */
             parameter_literal: {
                 [key: string]: string;
@@ -1300,6 +2285,14 @@ export interface components {
              *     `status_penerima_manfaat` (M-R1).
              */
             metadata_fields: components["schemas"]["MetadataFieldDef"][];
+            /**
+             * @description Human-readable name that tells two endpoints apart in the admin UI. Optional: when absent
+             *     on create the server uses `endpoint-<endpoint_id>`, and when absent on update the existing
+             *     name is kept. 1 to 80 characters after trimming, no control characters. Names are globally
+             *     unique; a name already in use is a 422.
+             * @example dukcapil-sync-utama
+             */
+            nama?: string | null;
             /** @description Literal parameters, including `TRESHOLD` (BGN mandate). */
             parameter_literal: {
                 [key: string]: string;
@@ -1307,12 +2300,25 @@ export interface components {
             /** Format: uuid */
             provider_id: string;
         };
+        /** @description Body of `gantiPasswordMandiri`. */
+        GantiPasswordRequest: {
+            /** @description At least 15 characters, not on the common list, and not the same as the old one. */
+            password_baru: string;
+            /** @description The password in force now (the temporary one on a forced change). */
+            password_lama: string;
+        };
         /** @description K-20 execution result; the same numbers go to the config audit. */
         HasilK20: {
             /** Format: date-time */
             dilakukan_pada: string;
             /** Format: int64 */
             jumlah_cancelled: number;
+            /**
+             * Format: int64
+             * @description Upstream pool deactivations only: requests moved to another active account, not closed (ADR-0014 D14). The
+             *     same number goes to `audit_konfigurasi.jumlah_dipindah`.
+             */
+            jumlah_dipindah?: number | null;
             /** Format: int64 */
             jumlah_failed: number;
         };
@@ -1332,23 +2338,55 @@ export interface components {
          */
         JenisKredensial: "oauth2" | "api_key";
         /**
-         * @description Jenis objek yang bisa dinonaktifkan. Dikirim di `jenis_objek` pada 403/503
-         *     `objek_nonaktif`.
+         * @description Jenis entri pada feed masalah terbaru di dashboard lalu lintas.
          * @enum {string}
          */
-        JenisObjek: "endpoint" | "downstream_pool" | "upstream_pool" | "provider";
+        JenisMasalahDashboard: "upstream" | "gerbang";
         /**
-         * Format: int32
-         * @description Count of failing names that are withheld instead of echoed (D6). A count of
-         *     zero is never emitted: the field is absent when no name was withheld.
+         * @description Keadaan kesehatan satu akun (upstream pool), ADR-0014 D3: tertutup = sehat, istirahat = sedang
+         *     beristirahat setelah 429 atau kuota provider habis, terbuka = pemutus sirkuit terbuka, setengah
+         *     terbuka = satu probe sedang menentukan.
+         * @enum {string}
          */
-        JumlahNamaTidakCocok: number;
+        KeadaanAkunUpstream: "tertutup" | "istirahat" | "terbuka" | "setengah_terbuka";
+        /**
+         * @description `error_class` of an upstream attempt (schema CHECK on `transaction_log`, R-08).
+         *     The same closed set as the metric label `error_class` of
+         *     `poolrouter_upstream_attempts_total`.
+         * @enum {string}
+         */
+        KelasErrorUpstream: "timeout" | "koneksi" | "tls" | "respons_tidak_valid" | "auth_ditolak" | "kuota_provider_habis" | "rate_limit_provider" | "provider_sementara" | "lainnya";
         /**
          * @description Failure class of a webhook delivery (contract section 3.3). `provider_sementara`
-         *     comes from rev 9 (contract v0.7.5 section 11 item 32c).
+         *     comes from rev 9 (contract v0.7.5 section 11 item 32c). The classes from
+         *     `domain_tidak_diizinkan` on are the ones the sender itself records when it
+         *     refuses or fails a delivery, so each value maps to exactly one cause.
          * @enum {string}
          */
-        KelasErrorWebhook: "timeout" | "koneksi" | "rate_limit_provider" | "respons_tidak_valid" | "tls" | "provider_sementara";
+        KelasErrorWebhook: "timeout" | "koneksi" | "rate_limit_provider" | "respons_tidak_valid" | "tls" | "provider_sementara" | "domain_tidak_diizinkan" | "ip_terlarang" | "redirect_ditolak" | "http_bukan_2xx" | "gagal_jaringan" | "klaim_kedaluwarsa" | "gagal_internal" | "dekripsi_gagal";
+        /**
+         * @description Health of one upstream pool as the router tracks it (ADR-0014 D3). A pool with no recorded state is
+         *     `tertutup`.
+         */
+        KesehatanUpstreamPool: {
+            /**
+             * @description Why the state changed: `rate_limit`, `kuota_provider`, `auth` or `gagal_sementara`; `null` when none
+             *     is recorded.
+             */
+            alasan: string | null;
+            /**
+             * Format: int64
+             * @description Consecutive transient failures counted toward opening the breaker.
+             */
+            gagal_beruntun: number;
+            keadaan: components["schemas"]["KeadaanAkunUpstream"];
+            /**
+             * Format: date-time
+             * @description End of the rest or of the open period; can lie in the past while the account waits for its probe.
+             *     `null` when the account is `tertutup` or has no recorded end.
+             */
+            sampai: string | null;
+        };
         /**
          * @description Klasifikasi field metadata endpoint (kontrak §4). Ejaannya sama dengan
          *     `CHECK` kolom `endpoint_metadata_field.klasifikasi`.
@@ -1365,7 +2403,7 @@ export interface components {
             /** @description One of the 10 recovery codes issued at enrollment. */
             kode_pemulihan?: string | null;
         };
-        /** @description Body of `POST /auth/mfa/daftar/konfirmasi` (AC-13). */
+        /** @description Body of `POST /auth/me/mfa/daftar/konfirmasi`. */
         KonfirmasiMfaRequest: {
             /** @example 123456 */
             kode_totp: string;
@@ -1401,16 +2439,20 @@ export interface components {
          * @description Langkah yang harus ditempuh client setelah kata sandi benar (AC-9).
          * @enum {string}
          */
-        Langkah: "mfa" | "daftar_mfa";
+        Langkah: "mfa";
         /** @description `POST /auth/login` 200: kata sandi benar tapi sesi belum terbit (AC-9). */
         LangkahLogin: {
             langkah: components["schemas"]["Langkah"];
         };
+        /** @description One element of `loc`: a member name or an array index. */
+        LocSegment: string | number;
         /**
          * @description One log row (US-14). `nik` is masked by the server for OP; never the
          *     client (U-1).
          */
         LogBaris: {
+            /** Format: int32 */
+            attempt_no?: number | null;
             /** Format: uuid */
             client_id: string;
             /**
@@ -1418,37 +2460,59 @@ export interface components {
              * @example BGN MPM Production
              */
             client_nama: string;
+            /** Format: int32 */
+            duration_ms?: number | null;
+            error_class?: string | null;
             kode_transaksi: string;
             /**
              * @description Masked for OP: `************1234`; full for auditor searches.
              * @example ************1234
              */
             nik: string;
+            /** Format: int32 */
+            provider_http_status?: number | null;
+            /**
+             * Format: uuid
+             * @description The provider the attempt went to. The auditor console prefills the archive restore form with it.
+             */
+            provider_id: string;
             /** Format: uuid */
             queue_id: string;
             /** Format: date-time */
             requested_at: string;
-            /** @description `diizinkan` | `ditolak`. */
             status_akses: string;
+            /**
+             * @description `online`: the live table. `arsip`: a row a restore of the caller's own made searchable (BE-4); only
+             *     `searchLogByNik` ever answers `arsip`.
+             */
+            sumber: components["schemas"]["SumberLog"];
+            /** Format: uuid */
+            upstream_pool_id?: string | null;
+            upstream_pool_nama?: string | null;
         };
         /**
          * @description `searchLog` body (POST so filters stay out of the access log). Time range
          *     required. NIK or NIK fragments in any parameter are 403
-         *     `pencarian_nik_dilarang` (US-16).
+         *     `nik_search_forbidden` (US-16).
          */
         LogCariRequest: {
             /** Format: uuid */
             client_id?: string | null;
             /** Format: date-time */
             dari: string;
+            error_class?: string | null;
             kode_transaksi?: string | null;
             kursor?: string | null;
+            /** Format: int32 */
+            provider_http_status?: number | null;
             /** Format: uuid */
             queue_id?: string | null;
             /** Format: date-time */
             sampai: string;
-            /** @description `diizinkan` | `ditolak`. */
+            /** @description `berhasil` | `gagal_provider` | `gagal_jaringan` | `tidak_diketahui`. */
             status_akses?: string | null;
+            /** Format: uuid */
+            upstream_pool_id?: string | null;
         };
         /** @description Full one-entry log row (US-14). Masked for OP. */
         LogEntry: {
@@ -1476,7 +2540,11 @@ export interface components {
         /** @description Paginated log result. */
         LogPage: {
             baris: components["schemas"]["LogBaris"][];
-            /** @description true: older rows live in cold storage and are not in this page. */
+            /**
+             * @description true: the searched range starts before the online window (`retensi_online_hari`, 90 days by default
+             *     [asumsi Q-02]), so older rows live in the archive. They appear in `searchLogByNik` only once a restore of the
+             *     caller's own (`createArsipRestore`) is `siap`.
+             */
             di_luar_retensi_online: boolean;
             kursor?: string | null;
         };
@@ -1497,32 +2565,49 @@ export interface components {
              * @description Set only for `client_owner` sessions.
              */
             client_id?: string | null;
+            /**
+             * @description The password is a temporary one (the account was created or reset by a platform admin) and
+             *     must be replaced with `gantiPasswordMandiri` before anything else works: every other
+             *     operation answers 403 `password_change_required` while this is `true`.
+             */
+            ganti_password_wajib: boolean;
+            /** @description How this session's first factor was proven. */
+            metode_login: components["schemas"]["MetodeLogin"];
             /** @description MFA state for this account (AC-14, MF3). */
             mfa: components["schemas"]["MeMfa"];
             /** Format: uuid */
             pengguna_id: string;
-            /** @description Role granted to this user (contract section 8.1). */
+            /**
+             * @description Roles in force now, in contract priority order: `platform_admin`, `auditor`, `operator`,
+             *     `client_owner`. The first element is the role the shell shows. Empty for a user with no role.
+             */
             peran: components["schemas"]["Peran"][];
+            sso: components["schemas"]["MeSso"];
             /** @example auditor_01 */
             username: string;
         };
         /**
-         * @description `Me.mfa` (AC-14): whether the step is required, whether it is enrolled, and
-         *     how many recovery codes remain.
+         * @description `Me.mfa` (AC-14): whether TOTP is enrolled, since when, and how many recovery codes remain.
+         *     MFA is optional for every role (ADR-0011), so there is no "required" flag.
          */
         MeMfa: {
             /** @description `true` once a TOTP secret is confirmed (`pengguna_mfa.status = 'aktif'`). */
             aktif: boolean;
             /**
+             * Format: date-time
+             * @description When the secret was confirmed; absent while MFA is off.
+             */
+            dikonfirmasi_at?: string | null;
+            /**
              * Format: int64
              * @description Unused recovery codes: 10 right after enrollment, 9 after one login.
              */
             sisa_kode_pemulihan: number;
-            /**
-             * @description `true` when `POOLROUTER_MFA_WAJIB` is on and the caller's role is one
-             *     the policy covers.
-             */
-            wajib: boolean;
+        };
+        /** @description `Me.sso`. */
+        MeSso: {
+            /** @description This account is linked to an SSO identity. */
+            tertaut: boolean;
         };
         /**
          * @description Metadata field definition (US-15). Also serialized: the endpoint entity
@@ -1545,14 +2630,31 @@ export interface components {
             tipe: components["schemas"]["TipeMetadata"];
             wajib: boolean;
         };
+        /** @description `GET /auth/metode` (public): what the login screen may offer. */
+        MetodeAuth: {
+            /** @description Who may use the password form. */
+            password: components["schemas"]["ModePassword"];
+            /** @description An OIDC issuer is configured, so the SSO button works. */
+            sso: boolean;
+        };
+        /**
+         * @description How the session's first factor was proven.
+         * @enum {string}
+         */
+        MetodeLogin: "password" | "sso";
         /**
          * @description HTTP method for the provider call (ADR-0002 D1). Only these two appear in
          *     the contract; `GET` may still carry a JSON body.
          * @enum {string}
          */
         MetodeProvider: "GET" | "POST";
-        /** @description `POST /auth/mfa/daftar` response: shown once, never logged (AC-12). */
+        /** @description `POST /auth/me/mfa/daftar` response: shown once, never logged (AC-12). */
         MfaDaftar: {
+            /**
+             * Format: date-time
+             * @description The pending secret is refused at confirmation after this instant (10 minutes).
+             */
+            kedaluwarsa_at: string;
             /**
              * @description `otpauth://totp/...` for the authenticator app (issuer `PoolRouter`).
              * @example otpauth://totp/PoolRouter:auditor_01?secret=JBSWY3DPEHPK3PXP&issuer=PoolRouter
@@ -1561,11 +2663,40 @@ export interface components {
             /** @description The same secret in base32, for manual entry. */
             rahasia_base32: string;
         };
-        /** @description `POST /auth/mfa/daftar/konfirmasi` response: the recovery codes, once (AC-13). */
+        /** @description Body of `POST /auth/me/mfa/kode-pemulihan`. */
+        MfaKodePemulihanRequest: {
+            /**
+             * @description Six-digit TOTP code.
+             * @example 123456
+             */
+            kode: string;
+            password: string;
+        };
+        /** @description Recovery codes, shown once: the response of `konfirmasiDaftarMfaMandiri` and `gantiKodePemulihan`. */
         MfaKonfirmasi: {
             /** @description 10 codes; each works once. */
             kode_pemulihan: string[];
         };
+        /** @description Body of `POST /auth/me/mfa/daftar`: the password is typed again in the same request. */
+        MfaMulaiRequest: {
+            password: string;
+        };
+        /** @description Body of `POST /auth/me/mfa/nonaktifkan`: the password plus exactly one of the two code kinds. */
+        MfaNonaktifRequest: {
+            /**
+             * @description Six-digit TOTP code.
+             * @example 123456
+             */
+            kode?: string | null;
+            /** @description One of the unused recovery codes. */
+            kode_pemulihan?: string | null;
+            password: string;
+        };
+        /**
+         * @description Who may log in with a password (`POOLROUTER_ADMIN_LOGIN_PASSWORD`).
+         * @enum {string}
+         */
+        ModePassword: "semua" | "platform_admin" | "mati";
         /**
          * @description `searchLogByNik` body (auditor only; exact 16-digit NIK, no wildcard or
          *     prefix). One `audit_akses` `cari_nik` row per call, including page turns
@@ -1583,8 +2714,16 @@ export interface components {
             sampai: string;
         };
         /**
+         * @description Jenis objek yang bisa dinonaktifkan. Dikirim di `jenis_objek` pada 403/503
+         *     `object_inactive`.
+         * @enum {string}
+         */
+        ObjectKind: "endpoint" | "downstream_pool" | "upstream_pool" | "provider";
+        /**
          * @description One provider parameter with an optional validation rule (US-03). Also
-         *     serialized: the provider entity returns it for the edit form.
+         *     serialized: the provider entity returns it for the edit form. The rule is
+         *     applied only to a value the client actually sent (non-empty); an empty
+         *     optional element is accepted without consulting it.
          */
         ParameterRule: {
             /**
@@ -1594,6 +2733,20 @@ export interface components {
             nama: string;
             nilai?: string | null;
             rule?: components["schemas"]["RuleValidasi"] | null;
+            /**
+             * @description The client must send this element, non-empty, when the template uses
+             *     it as `{{input.NAME}}` (ADR-0002 D6, amended 2026-11-20). Defaults to
+             *     `false`, which is also how documents stored before this field existed
+             *     read: an optional element may be omitted or empty and renders as an
+             *     empty string. Mark `NIK` (or any element the provider cannot answer
+             *     without) explicitly; nothing marks it automatically.
+             */
+            wajib?: boolean;
+        };
+        /** @description `resetUserPassword` response: the new temporary password, shown once. */
+        PasswordSementara: {
+            /** @description 20 characters, `A-Z` and `2-7`. Shown only here. */
+            password_sementara: string;
         };
         /**
          * @description `openPayload` body (auditor only; exactly one of `request_id` or
@@ -1622,27 +2775,127 @@ export interface components {
             status_akses: string;
         };
         /**
-         * @description Peran admin. Daftar nilai tertutup; tiap pengguna hanya punya satu peran, dan
-         *     `client_id` hanya diisi untuk `client_owner`.
+         * @description An admin account as `listUsers` and `getUser` show it. Never carries a hash, a password, or the
+         *     raw SSO subject.
+         */
+        PenggunaAdmin: {
+            aktif: boolean;
+            /**
+             * Format: uuid
+             * @description The client a `client_owner` administers; `null` for everyone else.
+             */
+            client_id: string | null;
+            /** @description Name of that client; `null` when `client_id` is. */
+            client_nama: string | null;
+            /** Format: date-time */
+            dibuat_at: string;
+            /** @description The password is a temporary one the holder has not replaced yet. */
+            ganti_password_wajib: boolean;
+            mfa: components["schemas"]["PenggunaMfa"];
+            /** Format: uuid */
+            pengguna_id: string;
+            /** @description Roles in force now (not revoked, not expired), by role name. */
+            peran: components["schemas"]["PenggunaPeran"][];
+            sso: components["schemas"]["PenggunaSso"];
+            /** @example siti-operator */
+            username: string;
+        };
+        /** @description The reason of a user operation that needs nothing else. */
+        PenggunaAlasan: {
+            /**
+             * @description Why, for the audit trail: 10 to 500 characters.
+             * @example Perangkat hilang, tiket ARC-301.
+             */
+            alasan: string;
+        };
+        /** @description Body of `grantUserRole`. */
+        PenggunaBeriPeranRequest: {
+            /**
+             * @description Why, for the audit trail: 10 to 500 characters (an SPTJM reference for auditor and operator).
+             * @example SPTJM-001 penugasan auditor PoC.
+             */
+            alasan: string;
+            /**
+             * Format: date-time
+             * @description Expiry of the grant. Required for `auditor` in the `poc` environment; must be in the future.
+             */
+            berlaku_sampai?: string | null;
+            peran: components["schemas"]["Peran"];
+        };
+        /** @description `createUser` response: the account and its temporary password, shown once. */
+        PenggunaBuatHasil: {
+            /**
+             * @description 20 characters, `A-Z` and `2-7`. Shown only here: it is not stored in clear and cannot be
+             *     read again. The user must replace it at the first login (`ganti_password_wajib`).
+             */
+            password_sementara: string;
+            pengguna: components["schemas"]["PenggunaAdmin"];
+        };
+        /** @description One role of `createUser.peran`: the role fields of `grantUserRole`, without its `alasan`. */
+        PenggunaBuatPeran: {
+            /**
+             * Format: date-time
+             * @description Expiry of the grant. Required for `auditor` in the `poc` environment; must be in the future.
+             */
+            berlaku_sampai?: string | null;
+            peran: components["schemas"]["Peran"];
+        };
+        /** @description Body of `createUser`. The server generates the password; none is accepted here. */
+        PenggunaBuatRequest: {
+            /**
+             * @description Why, for the audit trail: 10 to 500 characters.
+             * @example Penugasan operator baru, tiket ARC-300.
+             */
+            alasan: string;
+            /**
+             * Format: uuid
+             * @description Required for a user who will hold `client_owner`; fixed at creation.
+             */
+            client_id?: string | null;
+            /**
+             * @description Roles granted together with the account, in one transaction: either the account and every
+             *     role exist afterwards or nothing does. Each item follows the rules of `grantUserRole`
+             *     (`client_owner` needs `client_id`; `auditor` in the `poc` environment needs `berlaku_sampai`;
+             *     `platform_admin` takes none). `alasan` above covers the whole operation, and the audit trail is
+             *     the one of creating the user and then granting each role in turn. Omitted or empty: no role.
+             */
+            peran?: components["schemas"]["PenggunaBuatPeran"][];
+            /**
+             * @description 3 to 100 characters from `a-z`, `0-9`, `.`, `_` and `-` (anything else is 422 `format`).
+             * @example siti-operator
+             */
+            username: string;
+        };
+        /** @description `PenggunaAdmin.mfa`. */
+        PenggunaMfa: {
+            status: components["schemas"]["StatusMfaPengguna"];
+        };
+        /** @description One role in force for a user. */
+        PenggunaPeran: {
+            /**
+             * Format: date-time
+             * @description Expiry of the grant; `null` when it does not expire.
+             */
+            berlaku_sampai: string | null;
+            /** Format: date-time */
+            diberikan_at: string;
+            peran: components["schemas"]["Peran"];
+        };
+        /** @description `PenggunaAdmin.sso`: the link itself (issuer, subject) is never returned. */
+        PenggunaSso: {
+            /**
+             * Format: date-time
+             * @description When the link was made; `null` when the account has none.
+             */
+            ditautkan_at: string | null;
+            tertaut: boolean;
+        };
+        /**
+         * @description Peran admin. Daftar nilai tertutup; satu pengguna boleh memegang beberapa peran sekaligus
+         *     (ADR-0012), dan `client_id` hanya diisi untuk pengguna yang terikat client (`client_owner`).
          * @enum {string}
          */
         Peran: "auditor" | "operator" | "platform_admin" | "client_owner";
-        /**
-         * @description Position inside the provider body template. Admin API only, validation of
-         *     the template only — downstream bodies never carry it.
-         */
-        Posisi: {
-            /**
-             * Format: int64
-             * @description 1-based line in the body template.
-             */
-            baris: number;
-            /**
-             * Format: int64
-             * @description 1-based column in the body template.
-             */
-            kolom: number;
-        };
         /**
          * @description K-20 preview (section 3a; no request_id, NIK or payload). Upstream pool
          *     previews add the last-active-upstream detail (section 3a.10).
@@ -1650,6 +2903,12 @@ export interface components {
         PratinjauK20: {
             /** Format: int64 */
             akan_cancelled: number;
+            /**
+             * Format: int64
+             * @description Upstream pool previews only: waiting requests that would move to another active account of their downstream
+             *     pool instead of being closed (ADR-0014 D14). They are not counted in the two numbers above.
+             */
+            akan_dipindah?: number | null;
             /** Format: int64 */
             akan_failed: number;
             /** Format: date-time */
@@ -1674,12 +2933,14 @@ export interface components {
          *     input values, NIK or secrets (R-16).
          */
         ProblemAdmin: {
-            detail?: string | null;
-            /** @description Failing fields; only on 422 `validasi_gagal` and `metadata_tidak_valid`. */
+            /** @description Machine identifier from a closed list. */
+            code: components["schemas"]["ProblemKodeAdmin"];
+            /** @description English sentence summarising the problem; never an input value. */
+            detail: string;
+            /** @description Failing fields; on 422 `validation_error` and `required_metadata_missing`. A 409 state conflict (`sso_state_conflict`, `user_state_conflict`) carries one item with an empty `loc` whose `type` names the sub-case. */
             errors?: components["schemas"]["ValidasiErrorAdmin"][] | null;
-            jenis_objek?: components["schemas"]["JenisObjek"] | null;
-            jumlah_nama_tidak_cocok?: components["schemas"]["JumlahNamaTidakCocok"] | null;
-            kode: components["schemas"]["ProblemKodeAdmin"];
+            jenis_objek?: components["schemas"]["ObjectKind"] | null;
+            jumlah_nama_tidak_cocok?: components["schemas"]["WithheldNameCount"] | null;
             /**
              * Format: uuid
              * @description `request_id` the failure belongs to, when the operation names one.
@@ -1690,16 +2951,18 @@ export interface components {
              * @description HTTP status, 400..=599.
              */
             status: number;
+            /**
+             * @description HTTP reason phrase of `status`, for example `Not Found`. There is no
+             *     `type` member: its absence means `about:blank` (RFC 9457).
+             */
             title: string;
-            /** @description Stable anchor `https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#<kode>`. */
-            type: string;
         };
         /**
          * @description Admin (Web UI backend) codes. Not visible to external clients, so a new
          *     value here does not change the downstream contract.
          * @enum {string}
          */
-        ProblemKodeAdmin: "tidak_terautentikasi" | "kredensial_salah" | "login_dibatasi" | "origin_tidak_valid" | "akses_ditolak" | "pencarian_nik_dilarang" | "secret_dipakai" | "kredensial_dicabut" | "batas_kredensial" | "webhook_domain_tidak_diizinkan" | "webhook_tidak_https" | "metadata_wajib_hilang" | "ekspor_terlalu_besar" | "validasi_gagal" | "tidak_ditemukan" | "layanan_tidak_tersedia";
+        ProblemKodeAdmin: "unauthenticated" | "invalid_credentials" | "login_rate_limited" | "invalid_origin" | "forbidden" | "nik_search_forbidden" | "secret_in_use" | "credential_revoked" | "credential_limit_reached" | "webhook_domain_not_allowed" | "webhook_not_https" | "required_metadata_missing" | "export_too_large" | "validation_error" | "not_found" | "service_unavailable" | "reauthentication_failed" | "mfa_required" | "mfa_state_conflict" | "sso_state_conflict" | "password_change_required" | "user_state_conflict" | "self_action_forbidden" | "last_admin" | "hmac_key_unavailable" | "active_restore_limit_reached";
         /**
          * @description Provider entity (list/get/create/update/activate responses). Every field of
          *     [`ProviderConfig`] except `alasan` is present, so the Web UI edit form
@@ -1710,7 +2973,8 @@ export interface components {
         Provider: {
             aktif: boolean;
             /**
-             * @description Provider base URL (https).
+             * @description Provider base URL: `https://` or `http://` (plain http only with
+             *     `tls_trust = system`).
              * @example https://provider.example.go.id/api
              */
             base_url: string;
@@ -1749,8 +3013,8 @@ export interface components {
             provider_config_version: number;
             /** Format: uuid */
             provider_id: string;
-            /** @description Response schema used to map elements (US-05). */
-            respons_skema: Record<string, never>;
+            /** @description Response schema (deprecated; ignored in passthrough mode). */
+            respons_skema?: Record<string, never> | null;
             /** @description CA bundle in PEM, set only when `tls_trust = ca_kustom`; otherwise null. */
             tls_ca_pem?: string | null;
             /**
@@ -1761,12 +3025,28 @@ export interface components {
             /** @description TLS trust setting for the provider call (ADR-0002 D5). */
             tls_trust: components["schemas"]["TlsTrust"];
         };
+        /** @description One provider as the auditor console lists it (id and name only). */
+        ProviderAuditor: {
+            /** @example Dukcapil */
+            nama: string;
+            /** Format: uuid */
+            provider_id: string;
+        };
+        /** @description Every provider, by name. An auditor reads it to choose the provider of an archive restore. */
+        ProviderAuditorPage: {
+            baris: components["schemas"]["ProviderAuditor"][];
+        };
         /** @description Provider configuration body (`createProvider`/`updateProvider`, US-01/04). */
         ProviderConfig: {
             /** @description Reason; required on update (written to the config audit). */
             alasan?: string | null;
             /**
-             * @description Provider base URL (https).
+             * @description Provider base URL: `https://` or `http://`. Plain `http://` sends NIK and
+             *     credentials unencrypted and is meant for providers on a private network
+             *     only. It is accepted only with `tls_trust = system` (the TLS fields are
+             *     irrelevant without TLS); any other mode with an `http://` base URL is a
+             *     422 (`/tls_trust`, `tidak_untuk_http`). Redirects are never followed and
+             *     the egress allowlist pins the exact scheme, host and port of this URL.
              * @example https://provider.example.go.id/api
              */
             base_url: string;
@@ -1802,8 +3082,8 @@ export interface components {
             nama: string;
             /** @description Provider parameters plus their validation rules. */
             parameters: components["schemas"]["ParameterRule"][];
-            /** @description Response schema used to map elements (US-05). */
-            respons_skema: Record<string, never>;
+            /** @description Response schema (deprecated; ignored in passthrough mode). */
+            respons_skema?: Record<string, never> | null;
             /**
              * @description CA certificate bundle in PEM for `tls_trust = ca_kustom` (ADR-0002 D5).
              *     Required for `ca_kustom`, forbidden for every other mode (422
@@ -1821,11 +3101,19 @@ export interface components {
              */
             tls_pin_spki?: string[] | null;
             /**
-             * @description TLS trust setting for the provider call (ADR-0002 D5). Closed set: there
-             *     is deliberately no "verify off" mode, not even in dev.
+             * @description TLS trust setting for the provider call (ADR-0002 D5, amended
+             *     2026-11-20). `tanpa_verifikasi` skips certificate chain and host name
+             *     verification (the provider is not authenticated); it takes no
+             *     `tls_ca_pem` and no `tls_pin_spki` (422 `tidak_untuk_mode`), like `system`.
+             *     With an `http://` `base_url` only `system` is accepted.
              */
             tls_trust: components["schemas"]["TlsTrust"];
         };
+        /**
+         * @description Window of `getDashboard` (`rentang`). Default `1h`.
+         * @enum {string}
+         */
+        RentangDashboard: "15m" | "1h" | "6h" | "24h" | "7d";
         /**
          * @description Jenis rule validasi pada konfigurasi provider (BRD US-03). F0 tidak
          *     menyediakan rule kustom; nilai di luar enum ini ditolak 422.
@@ -1837,18 +3125,106 @@ export interface components {
          *     serialized: the provider entity returns it for the edit form.
          */
         RuleValidasi: {
-            /** @description Date format for `jenis = format_tanggal`, e.g. `yyyy-MM-dd`. */
+            /**
+             * @description Date layout for `jenis = format_tanggal`: `yyyy`, `MM` and `dd`, each
+             *     exactly once, joined by punctuation (`yyyy-MM-dd`, `dd/MM/yyyy`). Parts
+             *     are zero padded and the date must exist in the calendar.
+             */
             format_tanggal?: string | null;
             jenis: components["schemas"]["RuleJenis"];
+            /**
+             * @description Optional error message shown to the downstream client when a value
+             *     breaks this rule: it becomes the `msg` of that item in the 422
+             *     `errors` array and replaces the default text. It is not used for
+             *     `wajib`, `tipe_salah` or `field_tak_dikenal`. Write it without the
+             *     submitted value or any personal data: the text is returned as typed.
+             * @example NIK must be 16 digits
+             */
+            message?: string | null;
             /** @description Allowed values for `jenis = enum`. */
             nilai_diizinkan?: string[] | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Maximum length in characters for `jenis = panjang`.
+             */
             panjang_maks?: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Minimum length in characters for `jenis = panjang`.
+             */
             panjang_min?: number | null;
-            /** @description Regex pattern for `jenis = regex`. */
+            /**
+             * @description Regex pattern for `jenis = regex` (Rust `regex` syntax). It is matched
+             *     against the whole value, so `\d{16}` and `^\d{16}$` are the same rule.
+             */
             pola?: string | null;
         };
+        /** @description One route of a downstream pool as read back. */
+        Rute: {
+            /** @description Soft switch of the route; `false` = out of rotation. */
+            aktif: boolean;
+            alokasi_jenis?: components["schemas"]["AlokasiJenis"] | null;
+            /** Format: double */
+            alokasi_nilai?: number | null;
+            /**
+             * Format: int64
+             * @example 1
+             */
+            bobot: number;
+            boleh_pinjam: boolean;
+            /**
+             * Format: int64
+             * @example 1
+             */
+            prioritas_rute: number;
+            sifat?: components["schemas"]["SifatAlokasi"] | null;
+            /** Format: uuid */
+            upstream_pool_id: string;
+        };
+        /**
+         * @description One route of a downstream pool in a create/update body (ADR-0014 D11): the
+         *     account (upstream pool), where it sits in the order or how heavy it is, a
+         *     soft switch, and the allocation of that route.
+         */
+        RuteConfig: {
+            /**
+             * @description Soft switch: `false` takes the account out of this downstream pool's
+             *     rotation without closing or moving any request (not a K-20 deactivation).
+             *     Default `true`.
+             */
+            aktif?: boolean | null;
+            alokasi_jenis?: components["schemas"]["AlokasiJenis"] | null;
+            /**
+             * Format: double
+             * @example 25
+             */
+            alokasi_nilai?: number | null;
+            /**
+             * Format: int64
+             * @description 1..=1000; read only under `berbobot`. Default 1.
+             * @example 1
+             */
+            bobot?: number | null;
+            /**
+             * @description As on the legacy body: must be `true` (or absent) for a route without
+             *     allocation; absent with an allocation means `false`.
+             */
+            boleh_pinjam?: boolean | null;
+            /**
+             * Format: int64
+             * @description 1..=100; 1 is tried first under `urutan`. Default 1.
+             * @example 1
+             */
+            prioritas_rute?: number | null;
+            sifat?: components["schemas"]["SifatAlokasi"] | null;
+            /** Format: uuid */
+            upstream_pool_id: string;
+        };
+        /**
+         * @description Unit of an alert threshold.
+         * @enum {string}
+         */
+        SatuanAmbang: "rasio" | "pesan" | "hari" | "admin";
         /** @description `putSecret` body; write-only value. */
         SecretNilai: {
             /** @description Secret value; never echoed back, never logged (R-16). */
@@ -1882,10 +3258,50 @@ export interface components {
          */
         SifatAlokasi: "reserved" | "shareable";
         /**
+         * @description Body of `POST /auth/me/sso/tautkan` and `POST /auth/me/sso/lepas`: the password is typed again
+         *     in the same request.
+         */
+        SsoMandiriRequest: {
+            password: string;
+        };
+        /** @description `POST /auth/me/sso/tautkan` response: where the page navigates to link the identity. */
+        SsoTautkanUrl: {
+            /**
+             * @description The identity provider's authorization URL for a login in link mode, bound to the caller.
+             *     Single use; the state in it expires in 10 minutes. Navigate to it (`location.assign`).
+             * @example https://sso.example.test/oauth2/auth?response_type=code&client_id=poolrouter-admin
+             */
+            url: string;
+        };
+        /**
          * @description Credential lifecycle state (contract EN-02/EN-03, schema `status`).
          * @enum {string}
          */
         StatusKredensial: "aktif" | "kedaluwarsa" | "dicabut";
+        /**
+         * @description `PenggunaAdmin.mfa.status`: whether the account has TOTP.
+         * @enum {string}
+         */
+        StatusMfaPengguna: "tidak_ada" | "tertunda" | "aktif";
+        /**
+         * @description Status of a restore request (ADR-0006 section 8 item 3). `antre` until the restore worker takes it, `siap` while the
+         *     restored rows can be searched (14 days), `gagal` with a short `error_terakhir`, `kedaluwarsa` once the rows are gone.
+         * @enum {string}
+         */
+        StatusRestore: "antre" | "berjalan" | "siap" | "gagal" | "kedaluwarsa";
+        /**
+         * @description How a downstream pool spreads requests over its routes (ADR-0014 D5):
+         *     `urutan` tries them by `prioritas_rute`, `round_robin` rotates, `berbobot`
+         *     draws by `bobot`. Spelling of `downstream_pool.strategi_rute`.
+         * @enum {string}
+         */
+        StrategiRute: "urutan" | "round_robin" | "berbobot";
+        /**
+         * @description Where a log row of `searchLogByNik` was read from: the online table, or the temporary copy a restore made from the
+         *     archive (`arsip_pulih`, BE-4). `searchLog` (operator) only ever answers `online`.
+         * @enum {string}
+         */
+        SumberLog: "online" | "arsip";
         /**
          * @description Tipe field metadata endpoint; sama dengan `CHECK` kolom
          *     `endpoint_metadata_field.tipe`.
@@ -1893,12 +3309,12 @@ export interface components {
          */
         TipeMetadata: "string" | "integer" | "boolean" | "date" | "enum";
         /**
-         * @description TLS trust for the provider host (ADR-0002 D5). The three modes are the ones
-         *     the configuration allows; disabling verification is deliberately not among
-         *     them, not even in dev.
+         * @description TLS trust for the provider host (ADR-0002 D5, amended 2026-11-20). Four
+         *     modes. `tanpa_verifikasi` turns certificate verification off on purpose
+         *     (owner decision, private-network providers); the other three verify.
          * @enum {string}
          */
-        TlsTrust: "system" | "ca_kustom" | "pin_spki";
+        TlsTrust: "system" | "ca_kustom" | "pin_spki" | "tanpa_verifikasi";
         /** @description Last-active-upstream detail in a preview (section 3a.10). */
         UpstreamAktifTerakhir: {
             /** Format: uuid */
@@ -1950,6 +3366,11 @@ export interface components {
              * @example 0.05
              */
             margin_kuota: number;
+            /**
+             * @description Account name (ADR-0014 D1); `upstream-<id>` until an admin sets one.
+             * @example akun-google-maps-1
+             */
+            nama: string;
             /**
              * Format: double
              * @description Sync portion of the pool, 0.0..1.0.
@@ -2081,6 +3502,12 @@ export interface components {
              */
             margin_kuota: number;
             /**
+             * @description Account name, 1..=200 characters after trimming, unique. Optional: a create without it names the
+             *     pool `upstream-<id>`, and an update without it keeps the stored name.
+             * @example akun-google-maps-1
+             */
+            nama?: string | null;
+            /**
              * Format: double
              * @description Sync portion of the pool, 0.0..1.0 (KP-01: `porsi_sync_maks`). Required:
              *     no default.
@@ -2144,31 +3571,51 @@ export interface components {
              */
             retry_rasio: number;
         };
+        /** @description One secret an upstream pool (account) overrides. Name and version only: the value is write-only. */
+        UpstreamPoolSecret: {
+            /** Format: date-time */
+            diubah_at: string;
+            /** @example GOOGLE_MAPS_KEY */
+            nama_secret: string;
+            /** Format: int64 */
+            secret_versi: number;
+        };
         /**
-         * @description One failing field, admin. Field names are usually JSON pointers into the
-         *     request body; template errors carry `posisi`.
+         * @description The overrides of one upstream pool, and the secret names its provider's active template references
+         *     (so a console can show which names an account may override).
+         */
+        UpstreamPoolSecretDaftar: {
+            /**
+             * @description `{{secret.<nama>}}` names in the `base_url` and `body_template` of the active provider configuration,
+             *     sorted.
+             */
+            dirujuk_template: string[];
+            ditimpa: components["schemas"]["UpstreamPoolSecret"][];
+        };
+        /**
+         * @description One failing field of an admin 422 `errors` array, same shape as the
+         *     downstream item: `loc` is the path in the request body (`["parameters", 0,
+         *     "rule", "pola"]`), `type` the English error type, `msg` an English sentence,
+         *     `ctx` safe values (`limit`, `line`, `column`, `name`).
          */
         ValidasiErrorAdmin: {
             /**
-             * Format: double
-             * @description Numeric rule parameter of the violated rule, if any. Optional: absent
-             *     when the rule has no numeric parameter (for example `wajib` or an
-             *     unknown rule). When present the value is always a number, never `null`.
+             * @description Safe values: `limit` (numeric bound of the violated rule), `line` and
+             *     `column` (template position), `name` (the parameter or secret a template
+             *     referenced that does not exist; an operator-typed name, never a value).
              */
-            batas?: number;
+            ctx?: {
+                [key: string]: unknown;
+            };
+            /** @description Path of the failing member in the request body or query. */
+            loc: components["schemas"]["LocSegment"][];
+            /** @description English sentence for a person; never the rejected value. */
+            msg: string;
             /**
-             * @description Name of the rejected field exactly as sent, or a JSON pointer for
-             *     admin request bodies and template errors (D6).
+             * @description English error type, for example `missing`, `out_of_range`,
+             *     `already_exists`, `template_unbalanced`.
              */
-            field: string;
-            kode: string;
-            /**
-             * @description Name of the parameter or secret the template referenced and that does
-             *     not exist (AC-13, U-46). Echoed so the UI can offer to create it; it is a
-             *     name the operator typed, never a value. Absent for every other error.
-             */
-            nama?: string | null;
-            posisi?: components["schemas"]["Posisi"] | null;
+            type: string;
         };
         /** @description Webhook configuration view; the secret itself is never returned. */
         WebhookConfig: {
@@ -2178,8 +3625,10 @@ export interface components {
             webhook_url?: string | null;
         };
         /**
-         * @description `putWebhookConfig` body (US-06). Domain must be allowlisted and https;
-         *     checked on save and on send.
+         * @description `putWebhookConfig` body (US-06). The URL must use `http` or `https` (owner decision 2026-11-24; plain
+         *     http is a security relaxation: NIK travels without TLS). With `aktif: true` its host must also be
+         *     allowlisted (checked on save and on send); `aktif: false` skips the allowlist so a webhook can always
+         *     be turned off.
          */
         WebhookConfigPut: {
             aktif: boolean;
@@ -2206,15 +3655,21 @@ export interface components {
         WebhookSecret: {
             /**
              * @description `whsec_` + 32-byte base64 (Standard Webhooks).
-             * @example whsec_2fJ8N0qk0e6h7h0F1D2J3k4L5m6N7o8P9Q0r1S2t3U4v
+             * @example whsec_<secret-contoh-bukan-nilai-nyata>
              */
             secret: string;
             /** Format: int64 */
             secret_versi: number;
         };
+        /**
+         * Format: int32
+         * @description Count of failing names that are withheld instead of echoed (D6). A count of
+         *     zero is never emitted: the field is absent when no name was withheld.
+         */
+        WithheldNameCount: number;
     };
     responses: {
-        /** @description Body bukan JSON yang sah */
+        /** @description Body bukan JSON yang sah, atau id pada path bukan UUID */
         Problem400Admin: {
             headers: {
                 /** @description Selalu no-store (R-16) */
@@ -2236,7 +3691,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemAdmin"];
             };
         };
-        /** @description Peran di luar kolom (akses_ditolak), Origin tidak sah pada tulis (origin_tidak_valid), atau pencarian NIK di luar jalur auditor (pencarian_nik_dilarang) */
+        /** @description Peran di luar kolom (forbidden), Origin tidak sah pada tulis (invalid_origin), atau pencarian NIK di luar jalur auditor (nik_search_forbidden), kata sandi atau kode MFA yang diketik ulang salah (reauthentication_failed), atau verifikasi MFA yang sudah lebih dari 15 menit untuk pengguna ber-TOTP (mfa_required), atau kata sandi sementara yang belum diganti (password_change_required) */
         Problem403Admin: {
             headers: {
                 /** @description Selalu no-store (R-16) */
@@ -2258,8 +3713,19 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemAdmin"];
             };
         };
-        /** @description Secret masih dipakai provider aktif (secret_dipakai), kredensial masih dipakai endpoint (kredensial_dicabut), atau batas dua kredensial aktif per client (batas_kredensial) */
+        /** @description Secret masih dipakai provider aktif (secret_in_use), kredensial sudah dicabut sehingga tidak bisa dicabut atau diaktifkan lagi (credential_revoked), atau batas dua kredensial aktif per client (credential_limit_reached), panggilan MFA mandiri yang tidak cocok dengan keadaan MFA pengguna (mfa_state_conflict), atau panggilan SSO mandiri yang tidak cocok dengan keadaan SSO (sso_state_conflict; `detail` memuat salah satu dari sso_tidak_aktif, sudah_tertaut, tidak_tertaut, kata_sandi_dimatikan), atau operasi pengguna yang tidak cocok dengan keadaan pengguna sasaran (user_state_conflict; `detail` seperti pada contohnya), aksi admin pada akunnya sendiri (self_action_forbidden), atau perubahan yang meninggalkan sistem tanpa platform_admin aktif (last_admin); createArsipRestore dengan NIK: sebuah objek arsip dalam rentang memakai versi kunci HMAC NIK yang tidak dipegang server ini (hmac_key_unavailable); createArsipRestore: auditor sudah punya batas permintaan restore aktif (active_restore_limit_reached) */
         Problem409Admin: {
+            headers: {
+                /** @description Selalu no-store (R-16) */
+                "Cache-Control"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemAdmin"];
+            };
+        };
+        /** @description Content-Type bukan application/json */
+        Problem415Admin: {
             headers: {
                 /** @description Selalu no-store (R-16) */
                 "Cache-Control"?: string;
@@ -2293,6 +3759,19 @@ export interface components {
                 "application/problem+json": components["schemas"]["ProblemAdmin"];
             };
         };
+        /** @description Layanan yang dibutuhkan tidak tersedia (service_unavailable); untuk getDashboard: Prometheus tidak dikonfigurasi, tidak terjangkau, atau melewati batas 2 detik, atau database gagal dibaca. Tidak pernah angka nol sebagai pengganti. Untuk listAlertThresholds dan updateAlertThreshold: database gagal dibaca atau ditulis (pada updateAlertThreshold perubahan dan baris audit dibatalkan bersama) */
+        Problem503Admin: {
+            headers: {
+                /** @description Selalu no-store (R-16) */
+                "Cache-Control"?: string;
+                /** @description Detik hingga coba lagi */
+                "Retry-After"?: string;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["ProblemAdmin"];
+            };
+        };
     };
     parameters: never;
     requestBodies: never;
@@ -2301,6 +3780,132 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAlertThresholds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lima ambang alert dengan nilai, satuan, dan rentang sah */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AmbangAlert"][];
+                };
+            };
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    updateAlertThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Nama ambang */
+                nama: components["schemas"]["AmbangAlertNama"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AmbangAlertPut"];
+            };
+        };
+        responses: {
+            /** @description Ambang tersimpan */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AmbangAlert"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    listArsipRestore: {
+        parameters: {
+            query?: {
+                /** @description Hanya permintaan dengan status ini */
+                status?: components["schemas"]["StatusRestore"];
+                /** @description Kursor halaman berikutnya (dari jawaban sebelumnya) */
+                kursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Permintaan restore milik pemanggil */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArsipRestorePage"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            422: components["responses"]["Problem422Admin"];
+        };
+    };
+    createArsipRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArsipRestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Permintaan diterima dan antre */
+            202: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArsipRestoreDiterima"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
     searchAuditAkses: {
         parameters: {
             query?: never;
@@ -2325,8 +3930,10 @@ export interface operations {
                     "application/json": components["schemas"]["AuditAksesPage"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2354,8 +3961,10 @@ export interface operations {
                     "application/json": components["schemas"]["LogPage"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2389,8 +3998,10 @@ export interface operations {
                     "text/csv": string;
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2419,10 +4030,36 @@ export interface operations {
                     "application/json": components["schemas"]["PayloadView"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
+        };
+    };
+    listProvidersAuditor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider, urut nama; hanya id dan nama */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderAuditorPage"];
+                };
+            };
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
         };
     };
     login: {
@@ -2438,7 +4075,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Kata sandi benar tapi peran wajib MFA: cookie pra-sesi `__Host-pr_mfa` (5 menit) dan langkah berikutnya; belum ada sesi */
+            /** @description Kata sandi benar dan akun punya TOTP aktif: cookie pra-sesi `__Host-pr_mfa` (5 menit) dan langkah berikutnya; belum ada sesi */
             200: {
                 headers: {
                     /** @description Selalu no-store (R-16) */
@@ -2462,7 +4099,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
             429: components["responses"]["Problem429Admin"];
         };
@@ -2513,6 +4152,204 @@ export interface operations {
             401: components["responses"]["Problem401Admin"];
         };
     };
+    mulaiDaftarMfaMandiri: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaMulaiRequest"];
+            };
+        };
+        responses: {
+            /** @description URI otpauth dan secret base32; ditampilkan sekali */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaDaftar"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    konfirmasiDaftarMfaMandiri: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KonfirmasiMfaRequest"];
+            };
+        };
+        responses: {
+            /** @description MFA aktif; kode pemulihan ditampilkan sekali */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaKonfirmasi"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    gantiKodePemulihan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaKodePemulihanRequest"];
+            };
+        };
+        responses: {
+            /** @description Sepuluh kode baru, ditampilkan sekali; kode lama tidak berlaku */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaKonfirmasi"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    nonaktifkanMfaMandiri: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaNonaktifRequest"];
+            };
+        };
+        responses: {
+            /** @description MFA dilepas */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    verifikasiMfaSesi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KodeMfaRequest"];
+            };
+        };
+        responses: {
+            /** @description Kode diterima; sesi ini berstempel MFA baru */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    gantiPasswordMandiri: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GantiPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Kata sandi diganti; sesi lain dihapus, sesi ini tetap */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
     updatePreferensi: {
         parameters: {
             query?: never;
@@ -2538,9 +4375,101 @@ export interface operations {
                     "application/json": components["schemas"]["PreferensiUpdate"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
+        };
+    };
+    lepasSsoMandiri: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SsoMandiriRequest"];
+            };
+        };
+        responses: {
+            /** @description Tautan SSO dilepas */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    tautkanSsoMandiri: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SsoMandiriRequest"];
+            };
+        };
+        responses: {
+            /** @description URL otorisasi IdP untuk mode tautkan; cookie pengikat dipasang */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    /** @description __Host-pr_oidc=...; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600 */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SsoTautkanUrl"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    getMetodeAuth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSO tersedia atau tidak, dan siapa yang boleh memakai kata sandi */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetodeAuth"];
+                };
+            };
         };
     };
     mfaVerifikasi: {
@@ -2567,68 +4496,77 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
             429: components["responses"]["Problem429Admin"];
         };
     };
-    mfaDaftar: {
+    callbackOidc: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Authorization code dari IdP (sekali pakai; tidak pernah dicatat) */
+                code?: string;
+                /** @description State dari alur yang dimulai (sekali pakai) */
+                state?: string;
+                /** @description Galat dari IdP; dipetakan ke himpunan tertutup, teksnya dibuang */
+                error?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DaftarMfaRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description URI otpauth dan secret base32; ditampilkan sekali */
-            200: {
+            /** @description Alihkan ke UI: ke `kembali` dengan cookie sesi, ke `/login?langkah=mfa` dengan cookie pra-sesi, atau ke `/login?sso=<alasan>` (`/keamanan?sso=<alasan>` pada mode tautkan) */
+            302: {
                 headers: {
                     /** @description Selalu no-store (R-16) */
                     "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MfaDaftar"];
-                };
-            };
-            401: components["responses"]["Problem401Admin"];
-            403: components["responses"]["Problem403Admin"];
-        };
-    };
-    mfaKonfirmasi: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["KonfirmasiMfaRequest"];
-            };
-        };
-        responses: {
-            /** @description MFA aktif; kode pemulihan dan cookie sesi diterbitkan */
-            200: {
-                headers: {
-                    /** @description Selalu no-store (R-16) */
-                    "Cache-Control"?: string;
-                    /** @description __Host-pr_session=...; HttpOnly; Secure; SameSite=Strict; Path=/ */
+                    /** @description Tujuan di UI */
+                    Location?: string;
+                    /** @description __Host-pr_session=...; HttpOnly; Secure; SameSite=Strict; Path=/ (login berhasil), atau __Host-pr_mfa=...; Max-Age=300 (langkah kode) */
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["MfaKonfirmasi"];
-                };
+                content?: never;
             };
-            401: components["responses"]["Problem401Admin"];
-            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            429: components["responses"]["Problem429Admin"];
+        };
+    };
+    mulaiOidc: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Path relatif satu origin untuk kembali setelah login (mulai dengan satu `/`; tanpa `//`, `\`, skema, atau karakter kontrol). Bawaan `/`.
+                 * @example /clients
+                 */
+                kembali?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Alihkan ke IdP (otorisasi code + PKCE) dengan cookie pengikat; atau ke `/login?sso=tidak_tersedia` bila IdP atau Redis tidak tersedia */
+            302: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    /** @description URL otorisasi IdP, atau /login?sso=tidak_tersedia */
+                    Location?: string;
+                    /** @description __Host-pr_oidc=...; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600 (dipakai ulang antar tab) */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem404Admin"];
             422: components["responses"]["Problem422Admin"];
+            429: components["responses"]["Problem429Admin"];
         };
     };
     getSesi: {
@@ -2726,8 +4664,10 @@ export interface operations {
                     "application/json": components["schemas"]["Client"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2754,6 +4694,7 @@ export interface operations {
                     "application/json": components["schemas"]["Client"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -2787,9 +4728,11 @@ export interface operations {
                     "application/json": components["schemas"]["Client"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2816,6 +4759,7 @@ export interface operations {
                     "application/json": components["schemas"]["Client"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -2844,6 +4788,7 @@ export interface operations {
                     "application/json": components["schemas"]["Credential"][];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
         };
@@ -2876,10 +4821,41 @@ export interface operations {
                     "application/json": components["schemas"]["CredentialSecret"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
+        };
+    };
+    getClientEndpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description client_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Penugasan saat ini; kosong bila client tidak punya penugasan */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientEndpoints"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
         };
     };
     setClientEndpoints: {
@@ -2910,9 +4886,11 @@ export interface operations {
                     "application/json": components["schemas"]["Client"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2943,9 +4921,11 @@ export interface operations {
                     "application/json": components["schemas"]["HasilK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -2972,6 +4952,7 @@ export interface operations {
                     "application/json": components["schemas"]["PratinjauK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3000,6 +4981,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookConfig"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3032,8 +5014,10 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookConfig"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3069,6 +5053,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookLog"][];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
         };
@@ -3096,6 +5081,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookSecret"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
         };
@@ -3112,6 +5098,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3145,9 +5132,12 @@ export interface operations {
                     "application/json": components["schemas"]["Credential"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3174,9 +5164,45 @@ export interface operations {
                     "application/json": components["schemas"]["PratinjauK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+        };
+    };
+    getDashboard: {
+        parameters: {
+            query?: {
+                /** @description Jendela hitung: 15m, 1h (default), 6h, 24h, atau 7d */
+                rentang?: components["schemas"]["RentangDashboard"];
+                /** @description Filter opsional per client */
+                client_id?: string;
+                /** @description Filter opsional per upstream pool */
+                upstream_pool_id?: string;
+                /** @description Filter opsional per endpoint */
+                endpoint_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Agregat lalu lintas PostgreSQL dan kesehatan akun Redis */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dashboard"];
+                };
+            };
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
         };
     };
     listDownstreamPools: {
@@ -3227,8 +5253,10 @@ export interface operations {
                     "application/json": components["schemas"]["DownstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3255,6 +5283,7 @@ export interface operations {
                     "application/json": components["schemas"]["DownstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3288,9 +5317,11 @@ export interface operations {
                     "application/json": components["schemas"]["DownstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3317,6 +5348,7 @@ export interface operations {
                     "application/json": components["schemas"]["DownstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3349,9 +5381,11 @@ export interface operations {
                     "application/json": components["schemas"]["HasilK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3378,6 +5412,7 @@ export interface operations {
                     "application/json": components["schemas"]["PratinjauK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3431,8 +5466,10 @@ export interface operations {
                     "application/json": components["schemas"]["Endpoint"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3459,6 +5496,7 @@ export interface operations {
                     "application/json": components["schemas"]["Endpoint"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3492,9 +5530,11 @@ export interface operations {
                     "application/json": components["schemas"]["Endpoint"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3521,6 +5561,7 @@ export interface operations {
                     "application/json": components["schemas"]["Endpoint"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3553,9 +5594,11 @@ export interface operations {
                     "application/json": components["schemas"]["HasilK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3582,6 +5625,7 @@ export interface operations {
                     "application/json": components["schemas"]["PratinjauK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3640,9 +5684,45 @@ export interface operations {
                     "application/json": components["schemas"]["LogPage"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
+        };
+    };
+    exportLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogCariRequest"];
+            };
+        };
+        responses: {
+            /** @description CSV UTF-8 (18 kolom diagnostik, NIK tersamar, timestamp WIB +07:00) */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    /** @description attachment; filename="transaction-log-*.csv" */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
         };
     };
     getLogEntry: {
@@ -3668,6 +5748,7 @@ export interface operations {
                     "application/json": components["schemas"]["LogEntry"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3722,8 +5803,10 @@ export interface operations {
                     "application/json": components["schemas"]["Provider"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3750,6 +5833,7 @@ export interface operations {
                     "application/json": components["schemas"]["Provider"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3783,9 +5867,11 @@ export interface operations {
                     "application/json": components["schemas"]["Provider"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3812,6 +5898,7 @@ export interface operations {
                     "application/json": components["schemas"]["Provider"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3844,9 +5931,11 @@ export interface operations {
                     "application/json": components["schemas"]["HasilK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3873,6 +5962,7 @@ export interface operations {
                     "application/json": components["schemas"]["PratinjauK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -3927,8 +6017,10 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -3953,6 +6045,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -4007,8 +6100,10 @@ export interface operations {
                     "application/json": components["schemas"]["UpstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -4035,6 +6130,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
@@ -4068,9 +6164,11 @@ export interface operations {
                     "application/json": components["schemas"]["UpstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -4097,9 +6195,40 @@ export interface operations {
                     "application/json": components["schemas"]["UpstreamPool"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+        };
+    };
+    getUpstreamPoolKesehatan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description upstream_pool_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Keadaan akun */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KesehatanUpstreamPool"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            503: components["responses"]["Problem503Admin"];
         };
     };
     nonaktifkanUpstreamPool: {
@@ -4129,9 +6258,11 @@ export interface operations {
                     "application/json": components["schemas"]["HasilK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -4158,9 +6289,448 @@ export interface operations {
                     "application/json": components["schemas"]["PratinjauK20"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
             404: components["responses"]["Problem404Admin"];
+        };
+    };
+    listUpstreamPoolSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description upstream_pool_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Override akun dan nama secret yang dirujuk template providernya */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpstreamPoolSecretDaftar"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+        };
+    };
+    putUpstreamPoolSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description upstream_pool_id */
+                id: string;
+                /** @description Nama secret global yang ditimpa */
+                nama: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretNilai"];
+            };
+        };
+        responses: {
+            /** @description Override tersimpan */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+        };
+    };
+    deleteUpstreamPoolSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description upstream_pool_id */
+                id: string;
+                /** @description Nama secret global */
+                nama: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Override dihapus */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+        };
+    };
+    listUsers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Semua pengguna admin, urut username */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaAdmin"][];
+                };
+            };
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    createUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaBuatRequest"];
+            };
+        };
+        responses: {
+            /** @description Pengguna dibuat; kata sandi sementara hanya tampil di sini */
+            201: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaBuatHasil"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    getUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pengguna admin */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaAdmin"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    aktifkanUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaAlasan"];
+            };
+        };
+        responses: {
+            /** @description Pengguna sesudah perubahan */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaAdmin"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    resetUserMfa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaAlasan"];
+            };
+        };
+        responses: {
+            /** @description MFA, kode pemulihan dan sesi pengguna dihapus */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    nonaktifkanUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaAlasan"];
+            };
+        };
+        responses: {
+            /** @description Pengguna sesudah perubahan */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaAdmin"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    resetUserPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaAlasan"];
+            };
+        };
+        responses: {
+            /** @description Kata sandi sementara baru; hanya tampil di sini */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordSementara"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    grantUserRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaBeriPeranRequest"];
+            };
+        };
+        responses: {
+            /** @description Pengguna sesudah perubahan */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaAdmin"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    revokeUserRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+                /** @description Peran yang dicabut */
+                peran: components["schemas"]["Peran"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaAlasan"];
+            };
+        };
+        responses: {
+            /** @description Pengguna sesudah perubahan */
+            200: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PenggunaAdmin"];
+                };
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
+        };
+    };
+    unlinkUserSso: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description pengguna_id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PenggunaAlasan"];
+            };
+        };
+        responses: {
+            /** @description Tautan SSO dilepas */
+            204: {
+                headers: {
+                    /** @description Selalu no-store (R-16) */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400Admin"];
+            401: components["responses"]["Problem401Admin"];
+            403: components["responses"]["Problem403Admin"];
+            404: components["responses"]["Problem404Admin"];
+            409: components["responses"]["Problem409Admin"];
+            415: components["responses"]["Problem415Admin"];
+            422: components["responses"]["Problem422Admin"];
+            503: components["responses"]["Problem503Admin"];
         };
     };
     listWebhookAllowlist: {
@@ -4214,8 +6784,10 @@ export interface operations {
                     "application/json": components["schemas"]["AllowlistEntry"];
                 };
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
+            415: components["responses"]["Problem415Admin"];
             422: components["responses"]["Problem422Admin"];
         };
     };
@@ -4240,6 +6812,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["Problem400Admin"];
             401: components["responses"]["Problem401Admin"];
             403: components["responses"]["Problem403Admin"];
         };

@@ -1,25 +1,1382 @@
-/* Strapi-like tokens: indigo accent, system font stack. */
+/*
+ * PoolRouter docs: tokens from DESIGN.md (repo root). Layout and patterns follow docs.strapi.io;
+ * colour, heading face, radius, focus ring and motion are shared with the admin UI.
+ * Fonts are bundled locally (@fontsource, OFL-1.1); there is no CDN at runtime.
+ * Every :hover rule sits inside @media (hover: hover) and (pointer: fine).
+ */
+@import '@fontsource-variable/inter/wght.css';
+@import '@fontsource-variable/hanken-grotesk/wght.css';
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-700.css';
+
 :root {
-  --ifm-color-primary: #4945ff;
-  --ifm-color-primary-dark: #271fe0;
-  --ifm-color-primary-darker: #2419d3;
-  --ifm-color-primary-darkest: #1e15ae;
-  --ifm-color-primary-light: #6b68ff;
-  --ifm-color-primary-lighter: #7b79ff;
-  --ifm-color-primary-lightest: #a3a1ff;
-  --ifm-font-family-base: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --ifm-heading-font-family: var(--ifm-font-family-base);
+  --pr-font-sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --pr-font-heading: 'Hanken Grotesk Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --pr-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* role tokens (DESIGN.md, light) */
+  --pr-navy: #071e49;
+  --pr-accent: #0968f6;
+  --pr-accent-hover: #085cd8;
+  --pr-accent-pressed: #074eb8;
+  --pr-accent-container: #e7efff;
+  --pr-on-accent: #fff;
+  --pr-ink: #101928;
+  --pr-muted: #475367;
+  --pr-placeholder: #667085;
+  --pr-outline: #7e8899;
+  --pr-hairline: #e4e7ec;
+  --pr-surface: #fff;
+  --pr-mist: #f5f7fb;
+  --pr-fog: #f0f2f5;
+  --pr-cloud: #e4e7ec;
+  --pr-heading: var(--pr-navy);
+  --pr-focus: #0968f6;
+  --pr-success: #04802e;
+  --pr-success-container: #e7f6ec;
+  --pr-on-success: #036b26;
+  --pr-error: #cb1a14;
+  --pr-error-container: #fbeae9;
+  --pr-on-error: #9e0a05;
+  --pr-warning-container: #f5b546;
+
+  --pr-r-sm: 6px;
+  --pr-r-md: 8px;
+  --pr-r-lg: 12px;
+  --pr-ease: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* accent scale derived from #0968f6; the light steps are decoration only */
+  --ifm-color-primary: #0968f6;
+  --ifm-color-primary-dark: #085cd8;
+  --ifm-color-primary-darker: #074eb8;
+  --ifm-color-primary-darkest: #053987;
+  --ifm-color-primary-light: #3a86f8;
+  --ifm-color-primary-lighter: #6ba4fa;
+  --ifm-color-primary-lightest: #9dc3fb;
+  --ifm-color-success: #04802e;
+  --ifm-color-danger: #cb1a14;
+  --ifm-color-info: #0968f6;
+  --ifm-color-warning: #8a5a00;
+
+  --ifm-background-color: var(--pr-surface);
+  --ifm-background-surface-color: var(--pr-surface);
+  --ifm-font-color-base: var(--pr-ink);
+  --ifm-color-content-secondary: var(--pr-muted);
+  --ifm-font-family-base: var(--pr-font-sans);
+  --ifm-font-family-monospace: var(--pr-font-mono);
+  --ifm-heading-font-family: var(--pr-font-heading);
+  --ifm-font-size-base: 100%;
+  --ifm-line-height-base: 1.65;
   --ifm-code-font-size: 90%;
-  --docusaurus-highlighted-code-line-bg: rgba(73, 69, 255, 0.1);
+  --ifm-global-radius: var(--pr-r-md);
+  --ifm-navbar-height: 3.5rem;
+  --ifm-navbar-shadow: none;
+  --ifm-toc-border-color: var(--pr-hairline);
+  --ifm-link-color: var(--pr-accent);
+  --ifm-link-hover-color: var(--pr-accent-hover);
+  --ifm-link-hover-decoration: none;
+  --ifm-code-background: var(--pr-accent-container);
+  --ifm-pre-background: var(--pr-mist);
+  --ifm-table-border-color: var(--pr-hairline);
+  --ifm-table-stripe-background: transparent;
+  --ifm-menu-color: var(--pr-muted);
+  --ifm-menu-color-active: var(--pr-navy);
+  --ifm-menu-color-background-active: var(--pr-accent-container);
+  --ifm-menu-color-background-hover: var(--pr-fog);
+  --ifm-navbar-search-input-background-color: var(--pr-surface);
+  --ifm-navbar-search-input-color: var(--pr-ink);
+  --ifm-navbar-search-input-placeholder-color: var(--pr-placeholder);
+  --doc-sidebar-width: 280px;
+  --pr-sidebar-collapsed-width: 52px;
+  --docusaurus-highlighted-code-line-bg: rgba(9, 104, 246, 0.1);
+
+  /* search-local plugin */
+  --search-local-muted-color: var(--pr-muted);
+  --search-local-highlight-color: var(--pr-accent);
+  --search-local-hit-active-color: #fff;
 }
 
-[data-theme='dark'] {
-  --ifm-color-primary: #7b79ff;
-  --ifm-color-primary-dark: #5a57ff;
-  --ifm-color-primary-darker: #4945ff;
-  --ifm-color-primary-darkest: #2419d3;
-  --ifm-color-primary-light: #9c9aff;
-  --ifm-color-primary-lighter: #adabff;
-  --ifm-color-primary-lightest: #d6d5ff;
-  --docusaurus-highlighted-code-line-bg: rgba(123, 121, 255, 0.2);
+[data-theme='dark']:root {
+  --pr-navy: #e6ebf5; /* in dark, navy is not a text colour: it maps to dark-ink */
+  --pr-accent: #3a86f8;
+  --pr-accent-hover: #6ba4fa;
+  --pr-accent-pressed: #7fb0fb;
+  --pr-accent-container: #0f2347;
+  --pr-on-accent: #0b1220;
+  --pr-ink: #e6ebf5;
+  --pr-muted: #a3aec2;
+  --pr-placeholder: #8592a8;
+  --pr-outline: #8592a8;
+  --pr-hairline: #2a3753;
+  --pr-surface: #0b1220;
+  --pr-mist: #121b2e;
+  --pr-fog: #16233d;
+  --pr-cloud: #1c2b49;
+  --pr-heading: #e6ebf5;
+  --pr-focus: #3a86f8;
+  --pr-success: #6fcf8f;
+  --pr-success-container: #0f2a1c;
+  --pr-on-success: #6fcf8f;
+  --pr-error: #ff8a80;
+  --pr-error-container: #3a1514;
+  --pr-on-error: #ff8a80;
+  --pr-warning-container: #2e2210;
+
+  --ifm-color-primary: #3a86f8;
+  --ifm-color-primary-dark: #0968f6;
+  --ifm-color-primary-darker: #085cd8;
+  --ifm-color-primary-darkest: #074eb8;
+  --ifm-color-primary-light: #6ba4fa;
+  --ifm-color-primary-lighter: #7fb0fb;
+  --ifm-color-primary-lightest: #9dc3fb;
+  --ifm-color-success: #6fcf8f;
+  --ifm-color-danger: #ff8a80;
+  --ifm-color-info: #7fb0fb;
+  --ifm-color-warning: #f0b45a;
+
+  --ifm-background-color: #0b1220;
+  --ifm-background-surface-color: #121b2e;
+  --ifm-link-hover-color: #6ba4fa;
+  --ifm-code-background: #0f2347;
+  --ifm-pre-background: #121b2e;
+  --ifm-menu-color-background-hover: #121b2e;
+  --ifm-menu-color-background-active: #16233d;
+  --docusaurus-highlighted-code-line-bg: rgba(58, 134, 248, 0.2);
+  --search-local-hit-background: #121b2e;
+  --search-local-hit-color: #e6ebf5;
+  --search-local-modal-background: #121b2e;
+}
+
+/* openapi-docs plugin: it sets its variables on :root in a later stylesheet, so match with html:root */
+html:root {
+  --openapi-card-border-radius: var(--pr-r-md);
+  --openapi-card-background-color: var(--pr-surface);
+  --openapi-explorer-border-color: var(--pr-outline);
+  --openapi-input-border: var(--pr-outline);
+  --openapi-input-background: var(--pr-surface);
+  --openapi-code-tab-border-color: var(--pr-hairline);
+  --openapi-tree-line-color: var(--pr-hairline);
+  --openapi-required: var(--pr-error);
+  --openapi-nullable: var(--pr-muted);
+  --openapi-deprecated: #8a5a00;
+}
+html[data-theme='dark']:root {
+  --openapi-card-background-color: #121b2e;
+  --openapi-input-background: #0b1220;
+  --openapi-deprecated: #f0b45a;
+  --openapi-skeleton-background: #16233d;
+}
+
+html {
+  -webkit-font-smoothing: antialiased;
+}
+::selection {
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+}
+:focus-visible {
+  outline: 2px solid var(--pr-focus);
+  outline-offset: 2px;
+}
+.thin-scrollbar,
+.menu,
+.table-of-contents {
+  scrollbar-width: thin;
+  scrollbar-color: var(--pr-outline) transparent;
+}
+
+/* ---------- Navbar ---------- */
+.navbar {
+  height: var(--ifm-navbar-height);
+  padding: 4px 16px;
+  background: var(--ifm-background-color);
+  border-bottom: 1px solid var(--pr-hairline);
+  box-shadow: none;
+}
+.navbar__brand {
+  margin-right: 1.5rem;
+}
+.navbar__logo {
+  height: 1.75rem;
+}
+.navbar__title {
+  display: none; /* the logo already carries the wordmark */
+}
+.navbar__item,
+.navbar__link {
+  color: var(--pr-muted);
+  font: 600 0.875rem/1.25 var(--pr-font-heading);
+}
+.navbar__link--active {
+  color: var(--pr-navy);
+}
+.navbar__items--right > :last-child {
+  padding-right: 0;
+}
+
+/* Search box: bordered field like docs.strapi.io, keyboard hint on the right */
+[class*='navbarSearchContainer'] {
+  padding-left: 0.5rem;
+}
+.navbar__search-input,
+[class*='searchInput'] {
+  height: 36px;
+  min-width: 11rem;
+  padding: 0 4.5rem 0 2.25rem;
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-sm);
+  background-color: var(--pr-surface);
+  color: var(--pr-ink);
+  font: 400 0.875rem var(--pr-font-sans);
+}
+.navbar__search-input::placeholder,
+[class*='searchInput']::placeholder {
+  color: var(--pr-placeholder);
+  opacity: 1;
+}
+.navbar__search-input:focus,
+[class*='searchInput']:focus {
+  border-color: var(--pr-accent);
+  outline: 2px solid var(--pr-focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+[class*='searchHint'] kbd,
+[class*='searchBar'] kbd,
+[class*='searchHint'] {
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-sm);
+  background: var(--pr-mist);
+  color: var(--pr-muted);
+  font: 500 0.6875rem var(--pr-font-mono);
+}
+[class*='colorModeToggle'] button {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-md);
+  color: var(--pr-muted);
+}
+
+/* ---------- Sidebar ---------- */
+@media (min-width: 997px) {
+  .theme-doc-sidebar-container {
+    width: var(--doc-sidebar-width) !important;
+    border-right: 1px solid var(--pr-hairline);
+  }
+  .theme-doc-sidebar-container > div > div {
+    height: 100%;
+  }
+  .theme-doc-sidebar-container .menu {
+    padding: 1rem 0.5rem 2rem;
+  }
+}
+.menu__link,
+.menu__list-item-collapsible {
+  border-radius: var(--pr-r-md);
+}
+.menu__link {
+  padding: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25;
+  color: var(--pr-muted);
+}
+.menu__list-item:not(:first-child) {
+  margin-top: 2px;
+}
+.menu__link--active:not(.menu__link--sublist) {
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+  font-weight: 600;
+}
+/* top-level categories read as small section titles (sentence case, no kicker styling) */
+.theme-doc-sidebar-item-category-level-1 > .menu__list-item-collapsible > .menu__link {
+  color: var(--pr-muted);
+  font: 600 0.875rem/1.25 var(--pr-font-heading);
+}
+.theme-doc-sidebar-item-category-level-1 > .menu__list-item-collapsible {
+  margin-top: 0.75rem;
+}
+.theme-doc-sidebar-item-category-level-2 > .menu__list-item-collapsible > .menu__link {
+  color: var(--pr-navy);
+  font-weight: 600;
+}
+.menu__list .menu__list {
+  margin-left: 0;
+  padding-left: 0;
+}
+.menu__list .menu__list .menu__list {
+  margin-left: 0.5rem;
+  padding-left: 0.5rem;
+  border-left: 1px solid var(--pr-hairline);
+}
+.menu__link--sublist-caret::after {
+  opacity: 0.6;
+}
+
+/* method chips in the sidebar (plugin classes: api-method + get/post/...) */
+.menu__list-item.api-method > .menu__link {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.menu__list-item.api-method > .menu__link::before {
+  flex: none;
+  min-width: 2.4rem;
+  padding: 1px 4px;
+  border-radius: var(--pr-r-sm);
+  font: 700 0.625rem/1.5 var(--pr-font-mono);
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+.menu__list-item.api-method.get > .menu__link::before {
+  content: 'GET';
+  background: var(--pr-success-container);
+  color: var(--pr-on-success);
+}
+.menu__list-item.api-method.post > .menu__link::before {
+  content: 'POST';
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+}
+.menu__list-item.api-method.event > .menu__link::before {
+  content: 'EVENT';
+  background: var(--pr-cloud);
+  color: var(--pr-navy);
+}
+/* ---------- Breadcrumbs ---------- */
+.breadcrumbs {
+  font: 400 0.8125rem/1.75 var(--pr-font-mono);
+}
+.breadcrumbs__link {
+  padding: 0;
+  background: none;
+  color: var(--pr-muted);
+  font-weight: 400;
+}
+.breadcrumbs__item--active .breadcrumbs__link {
+  background: none;
+  color: var(--pr-navy);
+}
+.breadcrumbs__item:not(:last-child)::after {
+  content: '/';
+  margin: 0 0.5rem;
+  background: none;
+  width: auto;
+  height: auto;
+  opacity: 0.7;
+}
+.breadcrumbs__item:first-child .breadcrumbs__link svg {
+  vertical-align: -2px;
+}
+
+/* ---------- Table of contents ---------- */
+.theme-doc-toc-desktop {
+  position: sticky;
+  top: calc(var(--ifm-navbar-height) + 1.5rem);
+  max-height: calc(100vh - var(--ifm-navbar-height) - 3rem);
+  width: 252px;
+  overflow-y: auto;
+}
+.table-of-contents {
+  padding: 0;
+  border-left: 1px solid var(--pr-hairline);
+  font-size: 0.75rem;
+}
+.table-of-contents__link {
+  display: block;
+  padding: 0 0 10px 1rem;
+  margin-left: -1px;
+  border-left: 1px solid transparent;
+  color: var(--pr-muted);
+  line-height: 1.35;
+}
+.table-of-contents__link--active {
+  border-left-color: var(--pr-accent);
+  color: var(--pr-navy);
+  font-weight: 600;
+}
+.table-of-contents .table-of-contents {
+  border-left: 0;
+}
+
+/* ---------- Footer ---------- */
+.footer {
+  margin-top: 2rem;
+  padding: 1.5rem 1rem;
+  border-top: 1px solid var(--pr-hairline);
+  background: var(--ifm-background-color);
+  --ifm-footer-color: var(--pr-muted);
+  color: var(--pr-muted);
+  font-size: 0.8125rem;
+}
+
+/* ---------- Content ---------- */
+.main-wrapper {
+  background: var(--ifm-background-color);
+}
+.theme-doc-markdown,
+article {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+}
+.theme-doc-markdown p,
+.theme-doc-markdown li {
+  color: var(--pr-muted);
+}
+@media (min-width: 997px) {
+  /* The docs page body: <main> > .container > .row > (article col, TOC col). */
+  [class*='docMainContainer'] .container > .row {
+    position: relative;
+    justify-content: center;
+    flex-wrap: nowrap;
+  }
+  /* 720px measure (DESIGN.md) plus 1.5rem side padding */
+  [class*='docItemCol'] {
+    flex: 0 1 768px !important;
+    max-width: 768px !important;
+    padding: 0 1.5rem !important;
+  }
+  [class*='docMainContainer'] .container > .row > .col--3 {
+    flex: 0 0 252px;
+    max-width: 252px;
+    margin-left: 1.5rem;
+  }
+  /* With the TOC collapsed its column leaves the flow, so the article is centred between the
+     sidebar and the right edge. The collapsed TOC button stays pinned at the right edge. */
+  html[data-pr-toc='collapsed'] [class*='docMainContainer'] .container > .row > .col--3 {
+    position: absolute;
+    top: 0;
+    right: 0;
+    margin: 0;
+    flex: none;
+    width: 44px;
+    max-width: 44px;
+  }
+  [class*='docItemContainer'] {
+    padding-top: 1rem;
+  }
+}
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--pr-font-heading);
+  font-weight: 600;
+  color: var(--pr-heading);
+}
+.markdown h1,
+h1 {
+  font-size: 2.5rem;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.markdown h2 {
+  margin-top: 2.5rem;
+  font-size: 1.75rem;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.markdown h3 {
+  font-size: 1.5rem;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+a {
+  color: var(--pr-accent);
+}
+.markdown a:not(.hash-link) {
+  font-weight: 600;
+}
+.hash-link {
+  color: var(--pr-muted);
+}
+
+/* ---------- Code ---------- */
+code {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--pr-r-sm);
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+  font: 400 0.875em var(--pr-font-mono);
+}
+pre code,
+.theme-code-block code,
+a code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 400;
+}
+pre code,
+.theme-code-block code {
+  padding: 1rem;
+}
+a code {
+  color: inherit;
+  font-weight: 700;
+}
+[class*='codeBlockContainer'] {
+  margin-bottom: 1.25rem;
+  border: 1px solid var(--pr-hairline);
+  border-radius: var(--pr-r-md);
+  background: var(--ifm-pre-background);
+  box-shadow: none;
+  overflow: hidden;
+}
+[class*='codeBlockTitle'] {
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--pr-hairline);
+  background: transparent;
+  color: var(--pr-muted);
+  font: 400 0.75rem var(--pr-font-mono);
+}
+[class*='codeBlockContent'] pre,
+pre {
+  background-color: var(--ifm-pre-background) !important;
+  font: 400 0.875rem/1.6 var(--pr-font-mono);
+}
+.pr-quick [class*='codeBlockContainer'] {
+  margin-bottom: 0;
+}
+[class*='codeBlockContainer'] button {
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-sm);
+  background: var(--pr-surface);
+  color: var(--pr-muted);
+  opacity: 0;
+}
+[class*='codeBlockContainer'] button:focus-visible,
+[class*='codeBlockContainer']:focus-within button {
+  opacity: 1;
+}
+
+/* ---------- Tabs (Docusaurus Tabs) ---------- */
+.tabs {
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--pr-hairline);
+  padding-bottom: 0.5rem;
+}
+.tabs__item {
+  margin: 0;
+  padding: 4px 14px;
+  border: 0;
+  border-radius: var(--pr-r-md);
+  color: var(--pr-muted);
+  font: 700 0.8125rem/1.75 var(--pr-font-mono);
+}
+.tabs__item--active {
+  border-bottom-color: transparent;
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+}
+
+/* ---------- Admonitions (callouts): status container, full 1px border, no side stripe ---------- */
+.theme-admonition {
+  --pr-adm-bg: var(--pr-mist);
+  --pr-adm-border: var(--pr-hairline);
+  --pr-adm-fg: var(--pr-ink);
+  margin: 2rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--pr-adm-border);
+  border-left-width: 1px;
+  border-radius: var(--pr-r-md);
+  background: var(--pr-adm-bg);
+  box-shadow: none;
+  color: var(--pr-adm-fg);
+}
+.theme-admonition p,
+.theme-admonition li {
+  color: inherit;
+}
+.theme-admonition [class*='admonitionHeading'] {
+  margin-bottom: 0.5rem;
+  color: var(--pr-adm-fg);
+  font: 700 1rem/1.75 var(--pr-font-heading);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.theme-admonition--tip {
+  --pr-adm-bg: var(--pr-success-container);
+  --pr-adm-border: #9bccab;
+  --pr-adm-fg: var(--pr-on-success);
+}
+.theme-admonition--note,
+.theme-admonition--info {
+  --pr-adm-bg: var(--pr-accent-container);
+  --pr-adm-border: #9dc3fb;
+  --pr-adm-fg: #071e49;
+}
+.theme-admonition--warning,
+.theme-admonition--caution {
+  --pr-adm-bg: #f6f2eb;
+  --pr-adm-border: #b99c66;
+  --pr-adm-fg: #101928;
+}
+.theme-admonition--danger {
+  --pr-adm-bg: var(--pr-error-container);
+  --pr-adm-border: #eaa3a1;
+  --pr-adm-fg: var(--pr-on-error);
+}
+[data-theme='dark'] .theme-admonition {
+  --pr-adm-bg: #121b2e;
+  --pr-adm-border: #2a3753;
+  --pr-adm-fg: #e6ebf5;
+}
+[data-theme='dark'] .theme-admonition--tip {
+  --pr-adm-bg: #0f2a1c;
+  --pr-adm-border: #2c6b45;
+  --pr-adm-fg: #e6ebf5;
+}
+[data-theme='dark'] .theme-admonition--note,
+[data-theme='dark'] .theme-admonition--info {
+  --pr-adm-bg: #0f2347;
+  --pr-adm-border: #2a4f95;
+  --pr-adm-fg: #e6ebf5;
+}
+[data-theme='dark'] .theme-admonition--warning,
+[data-theme='dark'] .theme-admonition--caution {
+  --pr-adm-bg: #2e2210;
+  --pr-adm-border: #7a5a22;
+  --pr-adm-fg: #e6ebf5;
+}
+[data-theme='dark'] .theme-admonition--danger {
+  --pr-adm-bg: #3a1514;
+  --pr-adm-border: #8a3a36;
+  --pr-adm-fg: #e6ebf5;
+}
+
+/* ---------- Tables ---------- */
+.markdown > table {
+  display: table;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+  border: 1px solid var(--pr-hairline);
+  border-radius: var(--pr-r-md);
+  overflow: hidden;
+}
+.markdown > table th,
+.markdown > table td {
+  padding: 0.5rem 1rem;
+  border: 0;
+  border-bottom: 1px solid var(--pr-hairline);
+}
+.markdown > table tr:last-child td {
+  border-bottom: 0;
+}
+.markdown > table th {
+  background: var(--pr-mist);
+  color: var(--pr-navy);
+  font: 600 0.875rem/1.4 var(--pr-font-heading);
+  text-align: left;
+}
+.markdown > table tr:nth-child(2n) td {
+  background: transparent;
+}
+
+/* ---------- Pagination ---------- */
+.pagination-nav__link {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--pr-hairline);
+  border-radius: var(--pr-r-lg);
+  box-shadow: none;
+}
+.pagination-nav__sublabel {
+  color: var(--pr-muted);
+  font: 400 0.8125rem var(--pr-font-sans);
+}
+.pagination-nav__label {
+  color: var(--pr-navy);
+  font: 600 1rem var(--pr-font-heading);
+}
+[data-theme='dark'] .pagination-nav__label {
+  color: var(--pr-ink);
+}
+
+/* ---------- OpenAPI operation pages ---------- */
+.openapi__heading,
+.theme-api-markdown h1 {
+  font-family: var(--pr-font-heading);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.openapi__method-endpoint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--pr-hairline);
+  border-radius: var(--pr-r-md);
+  background: var(--ifm-pre-background);
+  font-family: var(--pr-font-mono);
+}
+.markdown .openapi__method-endpoint-path,
+.openapi__method-endpoint-path {
+  margin: 0;
+  font: 400 0.875rem/1.5 var(--pr-font-mono);
+  letter-spacing: 0;
+  color: var(--pr-ink);
+}
+.openapi__method-endpoint .badge {
+  border-radius: var(--pr-r-sm);
+  font: 700 0.6875rem/1.5 var(--pr-font-mono);
+  letter-spacing: 0.02em;
+}
+/* method badges: mono label on a container (POST navy on accent-container, GET/DELETE status pairs) */
+.badge--primary,
+.badge--info {
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+}
+.badge--success {
+  background: var(--pr-success-container);
+  color: var(--pr-on-success);
+}
+.badge--warning {
+  background: var(--pr-warning-container);
+  color: #101928;
+}
+[data-theme='dark'] .badge--warning {
+  color: #f0b45a;
+}
+.badge--danger {
+  background: var(--pr-error-container);
+  color: var(--pr-on-error);
+}
+/* The plugin colours the endpoint badge by its own scheme (POST success, GET primary, event
+   secondary). DESIGN.md: POST navy on accent-container, GET on-success on success-container. */
+.openapi__method-endpoint .badge--success {
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+}
+.openapi__method-endpoint .badge--primary,
+.openapi__method-endpoint .badge--info {
+  background: var(--pr-success-container);
+  color: var(--pr-on-success);
+}
+.openapi__method-endpoint .badge--secondary {
+  background: var(--pr-cloud);
+  color: var(--pr-navy);
+}
+
+/* operation pages use the full width: the right-hand code panel replaces the TOC */
+@media (min-width: 997px) {
+  .theme-api-markdown {
+    max-width: none;
+  }
+  [class*='docItemCol']:has(.theme-api-markdown) {
+    max-width: 100% !important;
+  }
+}
+.openapi-right-panel__container {
+  position: sticky;
+  top: calc(var(--ifm-navbar-height) + 1rem);
+  align-self: flex-start;
+  max-height: calc(100vh - var(--ifm-navbar-height) - 2rem);
+  overflow: auto;
+}
+.openapi-right-panel__container > div,
+.openapi-explorer__request-form,
+.openapi-tabs__code-container,
+[class*='openapi-response'] {
+  border-radius: var(--pr-r-md);
+}
+.openapi-tabs__code-container,
+.openapi-explorer__request-form,
+.openapi-right-panel__container > div {
+  border: 1px solid var(--pr-hairline);
+  background: var(--ifm-pre-background);
+  box-shadow: none;
+}
+.openapi-tabs__code-item,
+.openapi-tabs__response-code-item,
+.openapi-tabs__mime-item,
+.openapi-tabs__schema-item,
+.openapi-tabs__operation-item {
+  border-radius: var(--pr-r-md);
+  font: 700 0.75rem var(--pr-font-mono);
+  letter-spacing: 0;
+  transition: none;
+}
+.openapi-tabs__code-item--selected,
+.openapi-tabs__mime-item--selected,
+.openapi-tabs__schema-item--selected {
+  background: var(--pr-accent-container);
+  border-color: transparent;
+  color: var(--pr-navy);
+}
+/* response tabs: inactive text reaches 4.5:1 (it was the plugin's 0.65 opacity on grey) */
+html .openapi-tabs__response-code-item:not(.active) {
+  opacity: 1;
+  color: var(--pr-muted);
+}
+html .openapi-tabs__response-code-item.active {
+  opacity: 1;
+}
+html .openapi-tabs__response-code-item.success.active {
+  background-color: var(--pr-success-container);
+  color: var(--pr-on-success);
+  border-color: var(--pr-on-success);
+}
+html .openapi-tabs__response-code-item.danger.active {
+  background-color: var(--pr-error-container);
+  color: var(--pr-on-error);
+  border-color: var(--pr-on-error);
+}
+html .openapi-tabs__response-code-item.info.active {
+  background-color: var(--pr-accent-container);
+  color: var(--pr-navy);
+  border-color: var(--pr-accent);
+}
+.openapi-schema__name {
+  font-family: var(--pr-font-mono);
+}
+.openapi-schema__required,
+.openapi-schema__nullable,
+.openapi-schema__type {
+  font: 700 0.6875rem var(--pr-font-mono);
+  letter-spacing: 0;
+}
+.openapi-schema__divider {
+  border-color: var(--pr-hairline);
+}
+.openapi-explorer__request-form input,
+.openapi-explorer__request-form select,
+.openapi-explorer__request-form textarea {
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-sm);
+  background: var(--pr-surface);
+  color: var(--pr-ink);
+}
+.openapi-tabs__heading {
+  font-family: var(--pr-font-heading);
+  font-weight: 600;
+}
+/* plugin schema and security tables keep the plugin's own cell styling */
+.openapi-tabs__schema-container table,
+.theme-api-markdown table {
+  border-radius: var(--pr-r-md);
+}
+.openapi-schema__container,
+.openapi-schema__list-item,
+.openapi-schema__property {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.openapi-schema__container > *,
+.theme-api-markdown .row > .col {
+  min-width: 0;
+}
+.openapi-schema__name,
+.openapi-schema__type {
+  overflow-wrap: anywhere;
+}
+/* the tab strip scrolls sideways on narrow screens: keep it reachable and unclipped */
+.openapi-tabs__response-list-container,
+.tabs-container .tabs {
+  scrollbar-width: thin;
+}
+@media (max-width: 996px) {
+  .theme-api-markdown,
+  .openapi-left-panel__container,
+  .openapi-right-panel__container {
+    max-width: 100%;
+  }
+  .openapi-tabs__schema-container,
+  .openapi-left-panel__container {
+    overflow-x: auto;
+  }
+  .openapi-right-panel__container {
+    position: static;
+    max-height: none;
+  }
+}
+
+/* ---------- Landing page ---------- */
+.pr-home {
+  background: var(--ifm-background-color);
+}
+.pr-hero {
+  padding: 5rem 1.5rem 3rem;
+  text-align: center;
+}
+.pr-hero__title {
+  margin: 0 auto 1.25rem;
+  max-width: 14em;
+  color: var(--pr-heading);
+  font: 600 clamp(2.5rem, 6vw, 4rem) / 1.08 var(--pr-font-heading);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.pr-hero__lead {
+  margin: 0 auto 2rem;
+  max-width: 34rem;
+  color: var(--pr-muted);
+  font-size: 1.125rem;
+  line-height: 1.6;
+}
+.pr-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: center;
+}
+.pr-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 1.25rem;
+  border: 1px solid var(--pr-outline);
+  border-radius: var(--pr-r-md);
+  background: var(--pr-surface);
+  color: var(--pr-navy);
+  font: 600 0.9375rem/1.25 var(--pr-font-heading);
+}
+[data-theme='dark'] .pr-btn {
+  color: var(--pr-ink);
+}
+.pr-btn--primary {
+  border-color: var(--pr-accent);
+  background: var(--pr-accent);
+  color: var(--pr-on-accent);
+}
+[data-theme='dark'] .pr-btn--primary {
+  color: var(--pr-on-accent);
+}
+.pr-btn--primary:active {
+  background: var(--pr-accent-pressed);
+  border-color: var(--pr-accent-pressed);
+}
+.pr-btn:active {
+  transform: scale(0.98);
+  transition: transform 120ms var(--pr-ease);
+}
+.pr-section {
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 1rem;
+  max-width: 1036px;
+}
+.pr-section__title {
+  margin: 0 0 1rem;
+  color: var(--pr-muted);
+  font: 600 0.875rem/1.25 var(--pr-font-heading);
+  letter-spacing: 0;
+}
+.pr-block {
+  margin-bottom: 3rem;
+}
+.pr-explorer {
+  max-width: none;
+  margin: 0;
+}
+.pr-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+.pr-card {
+  display: block;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--pr-hairline);
+  border-radius: var(--pr-r-lg);
+  background: var(--pr-surface);
+  color: var(--pr-ink);
+}
+.pr-card:active {
+  background: var(--pr-fog);
+}
+.pr-card__title {
+  margin: 0 0 0.375rem;
+  color: var(--pr-heading);
+  font: 600 1.0625rem/1.3 var(--pr-font-heading);
+}
+.pr-card__text {
+  margin: 0;
+  color: var(--pr-muted);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+/* the quick start is a layout row, not a card: the code block inside is the only box */
+.pr-quick {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: 1fr 1.2fr;
+  align-items: center;
+}
+.pr-quick > * {
+  min-width: 0;
+}
+.pr-quick__title {
+  margin: 0 0 0.375rem;
+  font: 600 1.25rem/1.3 var(--pr-font-heading);
+}
+@media (max-width: 996px) {
+  .pr-hero {
+    padding: 3rem 1rem 2rem;
+  }
+  .pr-quick {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- 404 ---------- */
+.container.pr-notfound {
+  max-width: 40rem;
+}
+.pr-notfound__title {
+  margin-bottom: 0.75rem;
+}
+.pr-notfound__text {
+  color: var(--pr-muted);
+  font-size: 1.0625rem;
+}
+.pr-notfound__links {
+  display: grid;
+  gap: 0.25rem;
+  margin: 1.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.pr-notfound__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  font-weight: 600;
+}
+@media (pointer: coarse) {
+  .pr-notfound__links a {
+    min-height: 44px;
+  }
+}
+
+/* ---------- Search results page ---------- */
+.searchResultItem,
+[class*='searchResultItem'] {
+  border-bottom-color: var(--pr-hairline) !important;
+}
+[class*='searchResultItem'] mark,
+[class*='suggestion'] mark {
+  background: var(--pr-accent-container);
+  color: var(--pr-navy);
+}
+[class*='searchResultItem'] > h2 {
+  font: 600 1.25rem/1.3 var(--pr-font-heading);
+}
+[class*='searchResultItemPath'] {
+  color: var(--pr-muted);
+  font-size: 0.8125rem;
+}
+[class*='searchResultItemSummary'] {
+  color: var(--pr-muted);
+  font-style: normal;
+}
+[class*='searchQueryInput'],
+[class*='searchContextInput'] {
+  border-color: var(--pr-outline);
+  border-radius: var(--pr-r-sm);
+}
+[class*='searchQueryInput']::placeholder {
+  color: var(--pr-placeholder);
+}
+
+/* ---------- Collapsible sidebar and TOC (desktop only) ----------
+   The sidebar and TOC columns change size instantly (DESIGN.md: never animate width or
+   flex-basis, and the panel toggles are keyboard-reachable). Only the content inside the
+   panel fades, with opacity, 150 ms, and not at all for keyboard use or reduced motion. */
+@media (min-width: 997px) {
+  html[data-pr-sidebar='collapsed'] {
+    --doc-sidebar-width: var(--pr-sidebar-collapsed-width);
+  }
+  .pr-side {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding-top: var(--ifm-navbar-height);
+  }
+  .pr-side__body {
+    flex: 1;
+    min-height: 0;
+  }
+  .pr-side__body > div {
+    padding-top: 0;
+    height: 100%;
+  }
+  .pr-panel-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    height: 49px;
+    padding: 8px;
+    border-bottom: 1px solid var(--pr-hairline);
+    background: var(--ifm-background-color);
+  }
+  .pr-panel-label {
+    margin-left: 8px;
+    overflow: hidden;
+    color: var(--pr-muted);
+    font: 600 0.875rem/1.25 var(--pr-font-heading);
+    white-space: nowrap;
+  }
+  html[data-pr-sidebar='collapsed'] .pr-side .pr-panel-head {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  html[data-pr-sidebar='collapsed'] .pr-side .pr-panel-label,
+  html[data-pr-sidebar='collapsed'] .pr-side__body {
+    visibility: hidden;
+    opacity: 0;
+  }
+  /* pointer clicks only: PanelToggle sets data-pr-motion="pointer" for 200 ms when
+     event.detail > 0; Enter and Space (detail 0) never set it, so they switch instantly */
+  html[data-pr-motion='pointer'] .pr-side__body,
+  html[data-pr-motion='pointer'] .pr-panel-label {
+    animation: pr-fade 150ms var(--pr-ease);
+  }
+  @keyframes pr-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  html[data-pr-sidebar='collapsed'] .pr-panel-toggle--sidebar svg,
+  html[data-pr-toc='collapsed'] .pr-panel-toggle--toc svg {
+    transform: rotate(180deg);
+  }
+  /* the TOC toggle points right while the TOC is open (hide to the right) */
+  .pr-panel-toggle--toc svg {
+    transform: rotate(180deg);
+  }
+  html[data-pr-toc='collapsed'] .pr-panel-toggle--toc svg {
+    transform: none;
+  }
+
+  .pr-toc {
+    position: sticky;
+    top: calc(var(--ifm-navbar-height) + 1rem);
+    max-height: calc(100vh - var(--ifm-navbar-height) - 2rem);
+    width: 252px;
+    overflow-y: auto;
+  }
+  .pr-toc .pr-panel-head {
+    position: static;
+    height: auto;
+    padding: 0 0 0.75rem;
+    border-bottom: 0;
+    background: none;
+  }
+  .pr-toc .pr-panel-label {
+    margin-left: 0;
+  }
+  .pr-toc .theme-doc-toc-desktop {
+    position: static;
+    max-height: none;
+    width: auto;
+    overflow: visible;
+  }
+  html[data-pr-toc='collapsed'] .col--3:has(> .pr-toc) {
+    flex: 0 0 44px;
+    max-width: 44px;
+    margin-left: 1.5rem;
+  }
+  html[data-pr-toc='collapsed'] .pr-toc {
+    width: 28px;
+    margin-left: auto;
+  }
+  html[data-pr-toc='collapsed'] .pr-toc .pr-panel-label,
+  html[data-pr-toc='collapsed'] .pr-toc__body {
+    display: none;
+  }
+  html[data-pr-toc='collapsed'] .pr-toc .pr-panel-head {
+    justify-content: flex-end;
+  }
+}
+
+/* section icons in the sidebar (inline SVG as CSS masks, no network) */
+.pr-cat-guides > .menu__list-item-collapsible > .menu__link::before,
+.pr-cat-reference > .menu__list-item-collapsible > .menu__link::before {
+  content: '';
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
+  background-color: currentColor;
+  -webkit-mask: var(--pr-icon) center / contain no-repeat;
+  mask: var(--pr-icon) center / contain no-repeat;
+}
+.pr-cat-guides {
+  --pr-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 3.2C2.5 2.5 3 2 3.7 2H12a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 12 14H3.7c-.7 0-1.2-.5-1.2-1.2V3.2Zm1.5.3v8.2h8.5V3.5H4Zm1.5 1.5h5.5v1.2H5.5V5Zm0 2.4H10v1.2H5.5V7.4Z'/%3E%3C/svg%3E");
+}
+.pr-cat-reference {
+  --pr-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5.6 4.2 1.8 8l3.8 3.8-1 1L-.2 8l4.8-4.8 1 1Zm4.8 0 1-1L16.2 8l-4.8 4.8-1-1L14.2 8l-3.8-3.8ZM9.1 2.4l1.2.4-3.4 10.8-1.2-.4L9.1 2.4Z' transform='translate(0 0)'/%3E%3C/svg%3E");
+}
+.theme-doc-sidebar-item-category-level-1 > .menu__list-item-collapsible > .menu__link {
+  display: flex;
+  align-items: center;
+}
+
+.markdown .badge {
+  margin-bottom: 0.5rem;
+}
+
+/* Wide Markdown tables scroll inside their own box instead of widening the page. */
+@media (max-width: 996px) {
+  .navbar__logo {
+    height: 1.5rem;
+  }
+  h1,
+  .markdown h1 {
+    font-size: 2rem;
+  }
+  .markdown h2 {
+    font-size: 1.5rem;
+  }
+  .markdown > table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+/* Copy button: Docusaurus keeps the "copied" check at scale(0.33) and hides it with an opacity
+   transition. Transitions are off here, so hide it outright unless the button is in its copied state. */
+[class*='copyButtonSuccessIcon'] {
+  visibility: hidden;
+}
+[class*='copyButtonCopied'] [class*='copyButtonSuccessIcon'] {
+  visibility: visible;
+}
+
+/* ---------- Hover (fine pointer only) ---------- */
+@media (hover: hover) and (pointer: fine) {
+  [class*='colorModeToggle'] button:hover,
+  .menu__link:hover,
+  .menu__list-item-collapsible:hover,
+  .tabs__item:not(.tabs__item--active):hover,
+  .openapi-tabs__response-code-item:not(.active):hover {
+    background: var(--pr-fog);
+    color: var(--pr-ink);
+  }
+  .menu__link--active:hover {
+    background: var(--pr-accent-container);
+    color: var(--pr-navy);
+  }
+  .markdown a:not(.hash-link):hover {
+    color: var(--pr-accent-hover);
+    text-decoration: underline;
+  }
+  [data-theme='dark'] .markdown a:not(.hash-link):hover {
+    color: var(--ifm-link-hover-color);
+  }
+  .breadcrumbs__link:hover {
+    background: none;
+    color: var(--pr-navy);
+  }
+  .table-of-contents__link:hover {
+    color: var(--pr-navy);
+  }
+  [class*='codeBlockContainer']:hover button {
+    opacity: 1;
+  }
+  .pagination-nav__link:hover {
+    border-color: var(--pr-accent);
+  }
+  .pr-btn:hover {
+    background: var(--pr-fog);
+    text-decoration: none;
+  }
+  .pr-btn--primary:hover {
+    background: var(--pr-accent-hover);
+    border-color: var(--pr-accent-hover);
+    color: var(--pr-on-accent);
+  }
+  .pr-card:hover {
+    border-color: var(--pr-accent);
+    background: var(--pr-mist);
+    color: var(--pr-ink);
+    text-decoration: none;
+  }
+}
+
+/* ---------- Touch: 44 px hit areas, desktop density unchanged ---------- */
+@media (pointer: coarse) {
+  .navbar__link,
+  .navbar__toggle,
+  .navbar__items .navbar__item,
+  [class*='colorModeToggle'] button,
+  .navbar__search-input,
+  [class*='searchInput'],
+  .menu__link,
+  .menu__list-item-collapsible,
+  .menu__caret,
+  .table-of-contents__link,
+  .tabs__item,
+  .pagination-nav__link,
+  .pr-btn,
+  [class*='codeBlockContainer'] button,
+  .openapi-tabs__response-code-item,
+  .openapi-tabs__arrow,
+  .breadcrumbs__link,
+  .pr-panel-toggle {
+    min-height: 44px;
+  }
+  .navbar__toggle,
+  [class*='colorModeToggle'] button,
+  [class*='codeBlockContainer'] button,
+  .openapi-tabs__arrow,
+  .menu__caret {
+    min-width: 44px;
+  }
+  .navbar__link,
+  .menu__link,
+  .table-of-contents__link,
+  .tabs__item,
+  .breadcrumbs__link,
+  .openapi-tabs__response-code-item {
+    display: inline-flex;
+    align-items: center;
+  }
+  .menu__link {
+    display: flex;
+  }
+  .table-of-contents__link {
+    padding-block: 10px;
+  }
+  .openapi-tabs__arrow {
+    background-size: 2rem 2rem;
+  }
+  [class*='codeBlockContainer'] button {
+    opacity: 1;
+  }
+  /* the 44 px copy and wrap buttons would cover the first code line: give them their own row */
+  [class*='codeBlockContent'] {
+    display: flex;
+    flex-direction: column;
+  }
+  [class*='codeBlockContent'] [class*='buttonGroup'] {
+    position: static;
+    order: -1;
+    justify-content: flex-end;
+    padding: 4px 4px 0;
+  }
+}
+
+/* ---------- Reduced motion: every duration to 0 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
 }

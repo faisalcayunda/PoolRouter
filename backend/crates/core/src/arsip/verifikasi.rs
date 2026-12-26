@@ -9,18 +9,22 @@
 //! - a different size,
 //! - a different HMAC key version,
 //! - a different object key,
-//! - a missing object.
+//! - a missing object (the store answered "not found").
 //!
 //! A missing object is a failure rather than a pass: the retention promise is
 //! "this window is archived", and an object that is not there does not keep it.
+//! A store that fails to answer is a different thing ([`GalatVerifikasi::Penyimpanan`]):
+//! it says nothing about the object, so the caller must not treat it as a verdict.
 //!
 //! The check does **not** need the KEK. It compares the footer metadata and the
 //! row count, which is what the job can do in the audit path where the DEK
-//! wrapper may not be loaded.
+//! wrapper may not be loaded. That is also its limit: it never opens a sealed cell.
+//! [`BacaArsip::periksa_dekripsi`] is the second half (the KEK of this process opens
+//! the object), and the job runs both before a unit becomes `terverifikasi`.
 
 use crate::arsip::galat::GalatVerifikasi;
 use crate::arsip::kunci::KunciObjek;
-use crate::arsip::port::{PenyimpanArsip, RingkasanObjek};
+use crate::arsip::port::{PembacaArsip, RingkasanObjek};
 use crate::arsip::{BacaArsip, VersiKunciHmac};
 use parquet::file::metadata::{ParquetMetaData, ParquetMetaDataReader};
 
@@ -30,7 +34,7 @@ pub struct Verifikasi;
 impl Verifikasi {
     /// Verify `ringkasan` against the store. `Ok(())` means every field matched.
     pub async fn verifikasi(
-        penyimpan: &dyn PenyimpanArsip,
+        penyimpan: &dyn PembacaArsip,
         ringkasan: &RingkasanObjek,
     ) -> Result<(), GalatVerifikasi> {
         // Size first: `head` is the cheapest call and a missing object is the
@@ -38,7 +42,7 @@ impl Verifikasi {
         let ukuran = penyimpan
             .head(&ringkasan.kunci)
             .await
-            .map_err(|_| GalatVerifikasi::ObjekHilang)?;
+            .map_err(GalatVerifikasi::from)?;
         let Some(ukuran) = ukuran else {
             return Err(GalatVerifikasi::ObjekHilang);
         };
@@ -80,8 +84,9 @@ impl Verifikasi {
             ));
         }
 
-        // The footer must name the object it lives in, so a summary cannot be
-        // satisfied by an object copied from another unit.
+        // The footer names the source table only (not the provider or the date), so this guards against a footer with no
+        // table, nothing more. What ties the object to its unit is the digest and the size above: an object copied from
+        // another unit has other bytes, so it cannot satisfy this summary.
         if let Some(tabel) = BacaArsip::tabel(&meta)
             && tabel.is_empty()
         {
@@ -93,7 +98,7 @@ impl Verifikasi {
     /// Verify a summary whose recorded key the caller supplies separately, for
     /// the case where the object was moved or replicated.
     pub async fn verifikasi_kunci(
-        penyimpan: &dyn PenyimpanArsip,
+        penyimpan: &dyn PembacaArsip,
         kunci: &KunciObjek,
         ringkasan: &RingkasanObjek,
     ) -> Result<(), GalatVerifikasi> {
@@ -108,18 +113,18 @@ impl Verifikasi {
 }
 
 async fn baca_utuh(
-    penyimpan: &dyn PenyimpanArsip,
+    penyimpan: &dyn PembacaArsip,
     kunci: &KunciObjek,
 ) -> Result<Vec<u8>, GalatVerifikasi> {
     let ukuran = penyimpan
         .head(kunci)
         .await
-        .map_err(|_| GalatVerifikasi::ObjekHilang)?
+        .map_err(GalatVerifikasi::from)?
         .ok_or(GalatVerifikasi::ObjekHilang)?;
     penyimpan
         .get_range(kunci, 0..ukuran)
         .await
-        .map_err(|e| GalatVerifikasi::TidakTerbaca(e.to_string()))
+        .map_err(GalatVerifikasi::from)
 }
 
 fn metadata_dari_bytes(bytes: &[u8]) -> Result<ParquetMetaData, GalatVerifikasi> {

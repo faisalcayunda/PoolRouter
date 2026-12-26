@@ -287,3 +287,88 @@ SELECT t.jalan($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, ta
   (gen_random_uuid(), '00000000-0000-7000-8000-000000000001', 'platform_admin', 'reset_mfa_darurat', 'tidak_ada', 'INS-1', 'diizinkan', 'cli', 'cli', '00000000-0000-7000-8000-000000000002', '00000000-0000-7000-8000-000000000002')$$,
   'U-86: break-glass accepts any admin as target (incl. an actor); no row-level restriction on the target') ;
 ROLLBACK;
+
+-- ================================================================ admin auth: new audit actions and login method (20261118000001)
+BEGIN;
+-- self-service MFA actions point at the actor
+SELECT t.jalan($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'nonaktifkan_mfa', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1', '00000000-0000-7000-8000-000000000003')$$,
+  'nonaktifkan_mfa with target = actor accepted (no reason needed)');
+SELECT t.jalan($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'ganti_kode_pemulihan', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1', '00000000-0000-7000-8000-000000000003')$$,
+  'ganti_kode_pemulihan with target = actor accepted');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'nonaktifkan_mfa', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1')$$, '23514',
+  'nonaktifkan_mfa needs target_pengguna_id');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'nonaktifkan_mfa', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1', '00000000-0000-7000-8000-000000000001')$$, '23514',
+  'nonaktifkan_mfa on another account is refused (that is reset_mfa)');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'ganti_kode_pemulihan', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1', '00000000-0000-7000-8000-000000000001')$$, '23514',
+  'ganti_kode_pemulihan on another account is refused');
+-- a step-up concerns the actor only: no target
+SELECT t.jalan($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'verifikasi_mfa', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1'),
+         (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'verifikasi_mfa', 'tidak_ada', 'ditolak', '10.0.0.1', 's1')$$,
+  'verifikasi_mfa without a target accepted, success and failure');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'verifikasi_mfa', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1', '00000000-0000-7000-8000-000000000003')$$, '23514',
+  'verifikasi_mfa carries no target');
+-- SSO link actions name the account: self for a self-service link, someone else for the CLI
+SELECT t.jalan($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'tautkan_sso', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1', '00000000-0000-7000-8000-000000000003'),
+         (gen_random_uuid(), '00000000-0000-7000-8000-000000000001', 'platform_admin', 'lepas_sso', 'tidak_ada', 'diizinkan', 'cli', 'cli', '00000000-0000-7000-8000-000000000003')$$,
+  'tautkan_sso and lepas_sso with a target accepted');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'tautkan_sso', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1')$$, '23514', 'tautkan_sso needs a target');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'lepas_sso', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1')$$, '23514', 'lepas_sso needs a target');
+-- the F1 values are untouched; reset_mfa still needs a reason and a target that differs from the actor
+SELECT t.jalan($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, alasan, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001', 'platform_admin', 'reset_mfa', 'tidak_ada', 'perangkat hilang', 'diizinkan', 'cli', 'cli', '00000000-0000-7000-8000-000000000003')$$,
+  'reset_mfa by another admin accepted');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, alasan, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001', 'platform_admin', 'reset_mfa', 'tidak_ada', 'perangkat hilang', 'diizinkan', 'cli', 'cli', '00000000-0000-7000-8000-000000000001')$$, '23514',
+  'reset_mfa on yourself stays refused (chk_audit_reset_beda): self-removal is nonaktifkan_mfa');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id, target_pengguna_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000001', 'platform_admin', 'reset_mfa', 'tidak_ada', 'diizinkan', 'cli', 'cli', '00000000-0000-7000-8000-000000000003')$$, '23514',
+  'reset_mfa needs a reason');
+SELECT t.gagal($$INSERT INTO audit_akses (audit_id, pengguna_id, peran, aksi, tampilan_nik, hasil, sumber_ip, sesi_id)
+  VALUES (gen_random_uuid(), '00000000-0000-7000-8000-000000000003', 'auditor', 'hapus_mfa', 'tidak_ada', 'diizinkan', '10.0.0.1', 's1')$$, '23514', 'unknown aksi still refused');
+ROLLBACK;
+
+-- admin_session.metode_login and audit_login.metode: password by default, sso allowed, nothing else
+BEGIN;
+SELECT t.ok((SELECT column_default FROM information_schema.columns WHERE table_name = 'admin_session' AND column_name = 'metode_login') = '''password''::text',
+  'admin_session.metode_login defaults to password');
+SELECT t.jalan($$INSERT INTO admin_session (sesi_id, token_sha256, pengguna_id, kedaluwarsa_at, metode_login)
+  VALUES (gen_random_uuid(), decode(repeat('0a', 32), 'hex'), '00000000-0000-7000-8000-000000000003', now() + interval '8 hours', 'sso')$$, 'session with metode_login sso accepted');
+SELECT t.gagal($$INSERT INTO admin_session (sesi_id, token_sha256, pengguna_id, kedaluwarsa_at, metode_login)
+  VALUES (gen_random_uuid(), decode(repeat('0b', 32), 'hex'), '00000000-0000-7000-8000-000000000003', now() + interval '8 hours', 'ldap')$$, '23514', 'metode_login is password or sso');
+SELECT t.jalan($$INSERT INTO audit_login (audit_id, aksi, hasil, sumber_ip, metode) VALUES (uuidv7(), 'login', 'gagal', '10.0.0.9', 'sso')$$, 'audit_login.metode sso accepted');
+SELECT t.gagal($$INSERT INTO audit_login (audit_id, aksi, hasil, sumber_ip, metode) VALUES (uuidv7(), 'login', 'gagal', '10.0.0.9', 'ldap')$$, '23514', 'audit_login.metode is password or sso');
+SELECT t.jalan($$INSERT INTO audit_login (audit_id, aksi, hasil, sumber_ip) VALUES (uuidv7(), 'login', 'gagal', '10.0.0.9')$$, 'audit_login without metode defaults to password');
+SELECT t.ok((SELECT count(*) FROM audit_login WHERE metode = 'password') >= 1, 'the default is password');
+ROLLBACK;
+
+-- admin_user_sso: one identity per account and one account per identity
+BEGIN;
+SELECT t.jalan($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000003', 'https://sso.example.test/', 'sub-auditor1', '00000000-0000-7000-8000-000000000003')$$, 'SSO link accepted');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000003', 'https://sso.example.test/', 'sub-lain', '00000000-0000-7000-8000-000000000001')$$, '23505', 'one SSO identity per account (primary key)');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000004', 'https://sso.example.test/', 'sub-auditor1', '00000000-0000-7000-8000-000000000001')$$, '23505', 'one account per (issuer, subjek)');
+SELECT t.jalan($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000004', 'https://other.example.test/', 'sub-auditor1', '00000000-0000-7000-8000-000000000001')$$, 'the same subject at another issuer is a different identity');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES (gen_random_uuid(), 'https://x.example.test/', 's', '00000000-0000-7000-8000-000000000001')$$, '23503', 'the linked account must exist');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000002', 'https://x.example.test/', 's', gen_random_uuid())$$, '23503', 'the linking account must exist');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000002', 'https://x.example.test/', '', '00000000-0000-7000-8000-000000000001')$$, '23514', 'subjek is not empty');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000002', '', 's', '00000000-0000-7000-8000-000000000001')$$, '23514', 'issuer is not empty');
+SELECT t.gagal($$INSERT INTO admin_user_sso (pengguna_id, issuer, subjek, ditautkan_oleh)
+  VALUES ('00000000-0000-7000-8000-000000000002', 'https://x.example.test/', repeat('s', 256), '00000000-0000-7000-8000-000000000001')$$, '23514', 'subjek is at most 255 characters');
+ROLLBACK;

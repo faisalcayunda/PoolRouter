@@ -1,11 +1,18 @@
 openapi: 3.1.0
 info:
   title: PoolRouter Downstream API
-  description: API publik PoolRouter untuk klien BGN. Error memakai RFC 9457 problem+json dengan daftar `kode` tertutup; arti setiap `kode` tercantum di Dokumentasi Teknis PoolRouter, bagian 12, dan `type` adalah pengenal tetap yang tidak wajib dibuka. Semua respons selalu `no-store`; respons tidak boleh disimpan cache.
+  description: API publik PoolRouter untuk klien BGN. Errors use RFC 9457 problem+json with a closed list of `code` values. There is no `type` member (absent means `about:blank`), `title` is the HTTP reason phrase of `status`, `detail` is an English sentence, and `errors[]` items have `loc`, `type`, `msg` and optional `ctx` (never the submitted value); `code` identifies the problem, and the meaning of each `code` is in the API documentation. Semua respons selalu `no-store`; respons tidak boleh disimpan cache.
   license:
     name: UNLICENSED
     identifier: UNLICENSED
   version: 0.1.0
+servers:
+- url: https://{host}
+  description: PoolRouter downstream API; replace host with the deployed hostname
+  variables:
+    host:
+      default: host-poolrouter
+      description: Hostname of the PoolRouter deployment
 paths:
   /v1/endpoints/{endpoint_id}/async:
     post:
@@ -15,7 +22,7 @@ paths:
         Pengiriman asinkron: permintaan masuk antrean dan statusnya diperiksa lewat
         polling atau webhook. Header `Idempotency-Key` opsional: kunci dan sidik yang
         sama diulang menghasilkan 200 berisi status terkini; kunci sama dengan sidik
-        berbeda menghasilkan 422 `idempotency_key_konflik`.
+        berbeda menghasilkan 422 `idempotency_key_conflict`.
       operationId: enqueueAsync
       parameters:
       - name: endpoint_id
@@ -27,13 +34,13 @@ paths:
           format: uuid
       - name: Idempotency-Key
         in: header
-        description: Opsional; 1–128 karakter ASCII printable (0x20–0x7E). Kunci sama + sidik sama → 200 replay; kunci sama + sidik beda → 422
+        description: Opsional; 1 sampai 128 karakter ASCII yang tampak, tanpa spasi (0x21 sampai 0x7E). Kunci sama dengan sidik sama menghasilkan 200 replay; kunci sama dengan sidik beda menghasilkan 422
         required: false
         schema:
           type: string
           maxLength: 128
           minLength: 1
-          pattern: ^[ -~]{1,128}$
+          pattern: ^[!-~]{1,128}$
       requestBody:
         description: Amplop input + metadata dengan additionalProperties false
         content:
@@ -43,7 +50,7 @@ paths:
             example:
               input:
                 NAMA_LGKP: Budi Santoso
-                NIK: '3201234567890001'
+                NIK: '0000000000000001'
               metadata:
                 status_penerima_manfaat: sesuai
         required: true
@@ -83,13 +90,13 @@ paths:
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: queued
         '400':
-          $ref: '#/components/responses/Problem400Down'
+          $ref: '#/components/responses/Problem400'
         '401':
-          $ref: '#/components/responses/Problem401Down'
+          $ref: '#/components/responses/Problem401'
         '403':
-          $ref: '#/components/responses/Problem403ObjekNonaktif'
+          $ref: '#/components/responses/Problem403ObjectInactive'
         '404':
-          $ref: '#/components/responses/Problem404Down'
+          $ref: '#/components/responses/Problem404'
         '422':
           description: Field tak dikenal, metadata tidak valid, atau kunci idempoten dengan sidik berbeda
           headers:
@@ -102,35 +109,85 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                idempotency_key_konflik:
+                idempotency_key_conflict:
                   summary: Kunci sama, isi berbeda
                   value:
-                    kode: idempotency_key_konflik
+                    code: idempotency_key_conflict
+                    detail: The Idempotency-Key was already used with a different request.
                     status: 422
-                    title: Konflik idempotency key
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#idempotency_key_konflik
-                metadata_tidak_valid:
+                    title: Unprocessable Entity
+                invalid_metadata:
                   summary: Kunci metadata tidak ada di kontrak endpoint
                   value:
+                    code: invalid_metadata
+                    detail: The request has 1 validation error.
                     errors:
-                    - field: status_penerima_manfaat
-                      kode: field_tak_dikenal
-                    kode: metadata_tidak_valid
+                    - loc:
+                      - metadata
+                      - status_penerima_manfaat
+                      msg: status_penerima_manfaat is not a metadata field of this endpoint
+                      type: extra_forbidden
                     status: 422
-                    title: Metadata tidak valid
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#metadata_tidak_valid
-                validasi_gagal:
+                    title: Unprocessable Entity
+                rule_violation:
+                  summary: Nilai melanggar aturan elemen input; tiap item memuat message tanpa nilai yang dikirim
+                  value:
+                    code: validation_error
+                    detail: The request has 5 validation errors.
+                    errors:
+                    - loc:
+                      - input
+                      - NIK
+                      msg: NIK does not match the required format
+                      type: string_pattern_mismatch
+                    - ctx:
+                        expected:
+                        - LAKI-LAKI
+                        - PEREMPUAN
+                      loc:
+                      - input
+                      - JENIS_KLMIN
+                      msg: 'JENIS_KLMIN must be one of: LAKI-LAKI, PEREMPUAN'
+                      type: enum
+                    - ctx:
+                        min_length: 3
+                      loc:
+                      - input
+                      - NAMA_LGKP
+                      msg: NAMA_LGKP must be at least 3 characters
+                      type: string_too_short
+                    - ctx:
+                        format: dd/MM/yyyy
+                      loc:
+                      - input
+                      - TGL_LHR
+                      msg: TGL_LHR must be a date in format dd/MM/yyyy
+                      type: date_format
+                    - loc:
+                      - input
+                      - JUMLAH
+                      msg: JUMLAH is required
+                      type: missing
+                    status: 422
+                    title: Unprocessable Entity
+                validation_error:
                   summary: Field input tak dikenal
                   value:
+                    code: validation_error
+                    detail: The request has 2 validation errors.
                     errors:
-                    - field: TRESHOLD
-                      kode: field_tak_dikenal
-                    - field: NAMA_LGKAP
-                      kode: field_tak_dikenal
-                    kode: validasi_gagal
+                    - loc:
+                      - input
+                      - TRESHOLD
+                      msg: TRESHOLD is not an input element of this endpoint
+                      type: extra_forbidden
+                    - loc:
+                      - input
+                      - NAMA_LGKAP
+                      msg: NAMA_LGKAP is not an input element of this endpoint
+                      type: extra_forbidden
                     status: 422
-                    title: Validasi gagal
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
+                    title: Unprocessable Entity
         '429':
           description: Kuota periode habis atau limiter penolakan aktif; dengan Retry-After
           headers:
@@ -143,28 +200,28 @@ paths:
                 type: integer
                 format: int64
                 minimum: 1
-              description: 'Detik bulat (minimal 1) hingga percobaan berikutnya. `kuota_habis` mengikuti jendela kuota: sisa waktu sampai ember tertua keluar dari jendela (`bergulir_24j`) atau sampai `reset_kuota` berikutnya (`kalender`); `porsi_sync_habis` dan `penolakan_berlebih` mengikuti token limiter berikutnya'
+              description: 'Detik bulat (minimal 1) hingga percobaan berikutnya. `quota_exhausted` mengikuti jendela kuota: sisa waktu sampai ember tertua keluar dari jendela (`bergulir_24j`) atau sampai `reset_kuota` berikutnya (`kalender`); `sync_share_exhausted` dan `too_many_rejections` mengikuti token limiter berikutnya'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                kuota_habis:
+                quota_exhausted:
                   summary: Kuota periode upstream pool habis
                   value:
-                    kode: kuota_habis
+                    code: quota_exhausted
+                    detail: The period quota is exhausted; retry after the interval in the Retry-After header.
                     status: 429
-                    title: Kuota habis
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#kuota_habis
-                penolakan_berlebih:
+                    title: Too Many Requests
+                too_many_rejections:
                   summary: Limiter penolakan client aktif; body hanya empat field
                   value:
-                    kode: penolakan_berlebih
+                    code: too_many_rejections
+                    detail: Too many rejected requests; retry after the interval in the Retry-After header.
                     status: 429
-                    title: Penolakan berlebih
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#penolakan_berlebih
+                    title: Too Many Requests
         '503':
-          description: 'Pool/provider nonaktif (objek_nonaktif, tanpa Retry-After) atau Redis fail-closed (layanan_tidak_tersedia, Retry-After: 5)'
+          description: 'Pool/provider nonaktif (object_inactive, tanpa Retry-After) atau Redis fail-closed (service_unavailable, Retry-After: 5)'
           headers:
             Cache-Control:
               schema:
@@ -175,38 +232,38 @@ paths:
                 type: integer
                 format: int64
                 minimum: 1
-              description: Hanya ada pada layanan_tidak_tersedia, selalu 5 detik; tidak ada pada objek_nonaktif
+              description: Hanya ada pada service_unavailable, selalu 5 detik; tidak ada pada object_inactive
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                layanan_tidak_tersedia:
-                  summary: Redis tidak siap (fail-closed)
-                  value:
-                    kode: layanan_tidak_tersedia
-                    status: 503
-                    title: Layanan tidak tersedia
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#layanan_tidak_tersedia
-                objek_nonaktif:
+                object_inactive:
                   summary: Upstream pool atau provider dinonaktifkan
                   value:
-                    jenis_objek: provider
-                    kode: objek_nonaktif
+                    code: object_inactive
+                    detail: The requested object is inactive.
+                    object_kind: provider
                     status: 503
-                    title: Objek nonaktif
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#objek_nonaktif
+                    title: Service Unavailable
+                service_unavailable:
+                  summary: Redis tidak siap (fail-closed)
+                  value:
+                    code: service_unavailable
+                    detail: The service is temporarily unavailable; retry after the interval in the Retry-After header.
+                    status: 503
+                    title: Service Unavailable
       security:
       - oauth2: []
       - apiKey: []
-  /v1/endpoints/{endpoint_id}/kontrak:
+  /v1/endpoints/{endpoint_id}/contract:
     get:
       tags:
       - downstream
       summary: |-
         Kontrak satu endpoint: field input, field metadata, dan pola pemanggilan yang
         diizinkan.
-      operationId: getEndpointKontrak
+      operationId: getEndpointContract
       parameters:
       - name: endpoint_id
         in: path
@@ -226,9 +283,28 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EndpointKontrak'
+                $ref: '#/components/schemas/EndpointContract'
+              example:
+                endpoint_config_version: 1
+                endpoint_id: 0193b8a2-7c4e-7d10-8a3f-5e6b7c8d9e10
+                input_fields:
+                - name: NIK
+                  required: true
+                  type: string
+                - name: NAMA_LGKP
+                  required: true
+                  type: string
+                metadata_fields:
+                - allowed_values:
+                  - sesuai
+                  - tidak_sesuai
+                  description: Status penerima manfaat
+                  name: status_penerima_manfaat
+                  required: true
+                  type: enum
+                  version: 1
         '401':
-          $ref: '#/components/responses/Problem401Down'
+          $ref: '#/components/responses/Problem401'
         '404':
           description: Endpoint tidak dikenal atau bukan milik client (tidak dibedakan)
           headers:
@@ -241,15 +317,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                tidak_ditemukan:
+                not_found:
                   summary: Bukan milik client atau tidak ada
                   value:
-                    kode: tidak_ditemukan
+                    code: not_found
+                    detail: The resource was not found.
                     status: 404
-                    title: Tidak ditemukan
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_ditemukan
+                    title: Not Found
         '503':
-          $ref: '#/components/responses/Problem503Layanan'
+          $ref: '#/components/responses/Problem503ServiceUnavailable'
       security:
       - oauth2: []
       - apiKey: []
@@ -258,9 +334,13 @@ paths:
       tags:
       - downstream
       summary: |-
-        Pengiriman sinkron: hasil provider dikembalikan pada respons yang sama.
+        Pengiriman sinkron: respons HTTP provider (status HTTP, `Content-Type`, dan
+        body dengan secret disamarkan) diteruskan apa adanya dengan header
+        `X-PoolRouter-Request-Id` dan `X-PoolRouter-Source: provider`. Penolakan
+        gerbang atau kegagalan transport tanpa respons HTTP menjawab
+        `application/problem+json` dengan `X-PoolRouter-Source: gateway`.
         `Idempotency-Key` tidak boleh dikirim; bila ada, jawabannya 400
-        `idempotency_key_tidak_didukung`.
+        `idempotency_key_unsupported`.
       operationId: submitSync
       parameters:
       - name: endpoint_id
@@ -279,34 +359,31 @@ paths:
             example:
               input:
                 NAMA_LGKP: Budi Santoso
-                NIK: '3201234567890001'
+                NIK: '0000000000000001'
               metadata:
                 status_penerima_manfaat: sesuai
         required: true
       responses:
         '200':
-          description: Jawaban provider lengkap (status done)
+          description: Respons passthrough langsung dari provider (status HTTP, Content-Type, dan body mentah diteruskan apa adanya; mencakup juga 2xx atau non-2xx bila provider menjawab HTTP)
           headers:
             Cache-Control:
               schema:
                 type: string
               description: Selalu `no-store`; respons tidak boleh disimpan cache
+            X-PoolRouter-Request-Id:
+              schema:
+                type: string
+              description: UUID request PoolRouter
+            X-PoolRouter-Source:
+              schema:
+                type: string
+              description: '`provider` bila diteruskan dari upstream, `gateway` bila ditolak gerbang atau gagal transport'
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/SyncResult'
-              examples:
-                done:
-                  summary: Semua elemen sesuai
-                  value:
-                    hasil:
-                      NAMA_LGKP:
-                        skor: 90
-                        status: sesuai
-                    request_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
-                    status: done
+              schema: {}
         '400':
-          description: JSON tidak valid/kunci ganda (validasi_gagal) atau Idempotency-Key pada sync (idempotency_key_tidak_didukung)
+          description: JSON tidak valid/kunci ganda (validation_error) atau Idempotency-Key pada sync (idempotency_key_unsupported)
           headers:
             Cache-Control:
               schema:
@@ -317,23 +394,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                idempotency_key_tidak_didukung:
+                idempotency_key_unsupported:
                   summary: Header Idempotency-Key dikirim ke path sync
                   value:
-                    kode: idempotency_key_tidak_didukung
+                    code: idempotency_key_unsupported
+                    detail: The Idempotency-Key header is not supported on the sync path.
                     status: 400
-                    title: Idempotency key tidak didukung
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#idempotency_key_tidak_didukung
-                validasi_gagal:
+                    title: Bad Request
+                validation_error:
                   summary: Body bukan JSON yang sah
                   value:
-                    detail: Body bukan JSON yang sah.
-                    kode: validasi_gagal
+                    code: validation_error
+                    detail: The request failed validation.
                     status: 400
-                    title: Validasi gagal
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
+                    title: Bad Request
         '401':
-          $ref: '#/components/responses/Problem401Down'
+          $ref: '#/components/responses/Problem401'
         '403':
           description: Endpoint nonaktif (penugasan menentukan akses)
           headers:
@@ -346,16 +422,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                objek_nonaktif:
+                object_inactive:
                   summary: Endpoint dinonaktifkan
                   value:
-                    jenis_objek: endpoint
-                    kode: objek_nonaktif
+                    code: object_inactive
+                    detail: The requested object is inactive.
+                    object_kind: endpoint
                     status: 403
-                    title: Objek nonaktif
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#objek_nonaktif
+                    title: Forbidden
         '404':
-          $ref: '#/components/responses/Problem404Down'
+          $ref: '#/components/responses/Problem404'
         '422':
           description: Field input/metadata tidak sesuai aturan; nilai yang ditolak tidak dikembalikan
           headers:
@@ -368,28 +444,78 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                metadata_tidak_valid:
+                invalid_metadata:
                   summary: Kunci metadata tidak ada di kontrak endpoint
                   value:
+                    code: invalid_metadata
+                    detail: The request has 1 validation error.
                     errors:
-                    - field: status_penerima_manfaat
-                      kode: field_tak_dikenal
-                    kode: metadata_tidak_valid
+                    - loc:
+                      - metadata
+                      - status_penerima_manfaat
+                      msg: status_penerima_manfaat is not a metadata field of this endpoint
+                      type: extra_forbidden
                     status: 422
-                    title: Metadata tidak valid
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#metadata_tidak_valid
-                validasi_gagal:
+                    title: Unprocessable Entity
+                rule_violation:
+                  summary: Nilai melanggar aturan elemen input; tiap item memuat message tanpa nilai yang dikirim
+                  value:
+                    code: validation_error
+                    detail: The request has 5 validation errors.
+                    errors:
+                    - loc:
+                      - input
+                      - NIK
+                      msg: NIK does not match the required format
+                      type: string_pattern_mismatch
+                    - ctx:
+                        expected:
+                        - LAKI-LAKI
+                        - PEREMPUAN
+                      loc:
+                      - input
+                      - JENIS_KLMIN
+                      msg: 'JENIS_KLMIN must be one of: LAKI-LAKI, PEREMPUAN'
+                      type: enum
+                    - ctx:
+                        min_length: 3
+                      loc:
+                      - input
+                      - NAMA_LGKP
+                      msg: NAMA_LGKP must be at least 3 characters
+                      type: string_too_short
+                    - ctx:
+                        format: dd/MM/yyyy
+                      loc:
+                      - input
+                      - TGL_LHR
+                      msg: TGL_LHR must be a date in format dd/MM/yyyy
+                      type: date_format
+                    - loc:
+                      - input
+                      - JUMLAH
+                      msg: JUMLAH is required
+                      type: missing
+                    status: 422
+                    title: Unprocessable Entity
+                validation_error:
                   summary: Field input tak dikenal (termasuk TRESHOLD, USER_ID, PASSWORD, IP_USER, transactionId)
                   value:
+                    code: validation_error
+                    detail: The request has 2 validation errors.
                     errors:
-                    - field: TRESHOLD
-                      kode: field_tak_dikenal
-                    - field: NAMA_LGKAP
-                      kode: field_tak_dikenal
-                    kode: validasi_gagal
+                    - loc:
+                      - input
+                      - TRESHOLD
+                      msg: TRESHOLD is not an input element of this endpoint
+                      type: extra_forbidden
+                    - loc:
+                      - input
+                      - NAMA_LGKAP
+                      msg: NAMA_LGKAP is not an input element of this endpoint
+                      type: extra_forbidden
                     status: 422
-                    title: Validasi gagal
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
+                    title: Unprocessable Entity
         '429':
           description: Kuota periode habis, porsi sync/jam berjalan penuh, atau limiter penolakan aktif; semua dengan Retry-After
           headers:
@@ -402,35 +528,35 @@ paths:
                 type: integer
                 format: int64
                 minimum: 1
-              description: 'Detik bulat (minimal 1) hingga percobaan berikutnya. `kuota_habis` mengikuti jendela kuota: sisa waktu sampai ember tertua keluar dari jendela (`bergulir_24j`) atau sampai `reset_kuota` berikutnya (`kalender`); `porsi_sync_habis` dan `penolakan_berlebih` mengikuti token limiter berikutnya'
+              description: 'Detik bulat (minimal 1) hingga percobaan berikutnya. `quota_exhausted` mengikuti jendela kuota: sisa waktu sampai ember tertua keluar dari jendela (`bergulir_24j`) atau sampai `reset_kuota` berikutnya (`kalender`); `sync_share_exhausted` dan `too_many_rejections` mengikuti token limiter berikutnya'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                kuota_habis:
+                quota_exhausted:
                   summary: Kuota periode upstream pool habis
                   value:
-                    kode: kuota_habis
+                    code: quota_exhausted
+                    detail: The period quota is exhausted; retry after the interval in the Retry-After header.
                     status: 429
-                    title: Kuota habis
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#kuota_habis
-                penolakan_berlebih:
-                  summary: Limiter penolakan client aktif; body hanya empat field
-                  value:
-                    kode: penolakan_berlebih
-                    status: 429
-                    title: Penolakan berlebih
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#penolakan_berlebih
-                porsi_sync_habis:
+                    title: Too Many Requests
+                sync_share_exhausted:
                   summary: Porsi sync atau rate limit jam berjalan penuh (satu kode)
                   value:
-                    kode: porsi_sync_habis
+                    code: sync_share_exhausted
+                    detail: The sync share is exhausted; retry after the interval in the Retry-After header.
                     status: 429
-                    title: Porsi sync habis
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#porsi_sync_habis
+                    title: Too Many Requests
+                too_many_rejections:
+                  summary: Limiter penolakan client aktif; body hanya empat field
+                  value:
+                    code: too_many_rejections
+                    detail: Too many rejected requests; retry after the interval in the Retry-After header.
+                    status: 429
+                    title: Too Many Requests
         '502':
-          description: retry_habis atau provider_error_permanen, dengan request_id, tanpa Retry-After
+          description: retries_exhausted atau provider_error, dengan request_id, tanpa Retry-After
           headers:
             Cache-Control:
               schema:
@@ -441,24 +567,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                provider_error_permanen:
+                provider_error:
                   summary: Kelas kegagalan tidak diulang (auth/kuota provider/kode tak dipetakan/respons invalid/TLS)
                   value:
-                    kode: provider_error_permanen
+                    code: provider_error
+                    detail: The provider call failed and will not be retried.
                     request_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: 502
-                    title: Kesalahan provider permanen
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#provider_error_permanen
-                retry_habis:
+                    title: Bad Gateway
+                retries_exhausted:
                   summary: Jendela retry habis (saat ini hanya ada satu percobaan efektif)
                   value:
-                    kode: retry_habis
+                    code: retries_exhausted
+                    detail: The provider call failed and the retry window is exhausted.
                     request_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: 502
-                    title: Retry habis
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#retry_habis
+                    title: Bad Gateway
         '503':
-          description: 'Pool/provider nonaktif (objek_nonaktif, tanpa Retry-After) atau Redis fail-closed (layanan_tidak_tersedia, Retry-After: 5)'
+          description: 'Pool/provider nonaktif (object_inactive, tanpa Retry-After), Redis fail-closed (service_unavailable, Retry-After: 5), atau semua akun downstream pool tidak sehat (service_unavailable, Retry-After waktu pulih tercepat)'
           headers:
             Cache-Control:
               schema:
@@ -469,27 +595,27 @@ paths:
                 type: integer
                 format: int64
                 minimum: 1
-              description: Hanya ada pada layanan_tidak_tersedia, selalu 5 detik; tidak ada pada objek_nonaktif
+              description: 'Hanya ada pada service_unavailable: 5 detik untuk Redis fail-closed; waktu pulih tercepat (detik bulat, minimal 1) bila semua akun downstream pool sedang istirahat atau terbuka; tidak ada pada object_inactive'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                layanan_tidak_tersedia:
-                  summary: Redis tidak siap (fail-closed)
-                  value:
-                    kode: layanan_tidak_tersedia
-                    status: 503
-                    title: Layanan tidak tersedia
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#layanan_tidak_tersedia
-                objek_nonaktif:
+                object_inactive:
                   summary: Upstream pool atau provider dinonaktifkan
                   value:
-                    jenis_objek: provider
-                    kode: objek_nonaktif
+                    code: object_inactive
+                    detail: The requested object is inactive.
+                    object_kind: provider
                     status: 503
-                    title: Objek nonaktif
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#objek_nonaktif
+                    title: Service Unavailable
+                service_unavailable:
+                  summary: Redis tidak siap (fail-closed)
+                  value:
+                    code: service_unavailable
+                    detail: The service is temporarily unavailable; retry after the interval in the Retry-After header.
+                    status: 503
+                    title: Service Unavailable
         '504':
           description: Panggilan sync tidak selesai dalam batas waktu
           headers:
@@ -502,14 +628,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                timeout_sync:
+                sync_timeout:
                   summary: Waktu tunggu provider habis
                   value:
-                    kode: timeout_sync
+                    code: sync_timeout
+                    detail: The provider did not answer within the time limit.
                     request_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: 504
-                    title: Timeout sync
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#timeout_sync
+                    title: Gateway Timeout
       security:
       - oauth2: []
       - apiKey: []
@@ -529,7 +655,7 @@ paths:
             schema:
               $ref: '#/components/schemas/TokenRequest'
             example:
-              client_id: bgn-mpm
+              client_id: 0193b8a2-7c4e-7d10-8a3f-5e6b7c8d9e0f
               client_secret: <secret>
               grant_type: client_credentials
         required: true
@@ -564,14 +690,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                validasi_gagal:
+                validation_error:
                   summary: grant tidak didukung
                   value:
+                    code: validation_error
+                    detail: The request failed validation.
                     error: unsupported_grant_type
-                    kode: validasi_gagal
                     status: 400
-                    title: Validasi gagal
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
+                    title: Bad Request
         '401':
           description: Kredensial salah; penyebab tidak dibedakan
           headers:
@@ -588,14 +714,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                tidak_terautentikasi:
+                unauthenticated:
                   summary: client_id/client_secret salah
                   value:
+                    code: unauthenticated
+                    detail: Authentication failed or was not provided.
                     error: invalid_client
-                    kode: tidak_terautentikasi
                     status: 401
-                    title: Tidak terautentikasi
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_terautentikasi
+                    title: Unauthorized
         '429':
           description: Limiter GCRA per client_id (60/menit, burst 10) atau per IP (120/menit) habis
           headers:
@@ -614,13 +740,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                token_dibatasi:
+                token_rate_limited:
                   summary: Limiter token habis; tanpa field error
                   value:
-                    kode: token_dibatasi
+                    code: token_rate_limited
+                    detail: Too many token requests; retry after the interval in the Retry-After header.
                     status: 429
-                    title: Token dibatasi
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#token_dibatasi
+                    title: Too Many Requests
       security:
       - {}
   /v1/requests/{queue_id}:
@@ -655,16 +781,18 @@ paths:
                 cancelled:
                   summary: Dibatalkan client; memuat cancel_reason
                   value:
-                    cancel_reason: dibatalkan_client
+                    cancel_reason: cancelled_by_client
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: cancelled
                 done:
-                  summary: Request selesai; memuat hasil
+                  summary: Request selesai; memuat provider_response
                   value:
-                    hasil:
-                      NAMA_LGKP:
-                        skor: 40
-                        status: tidak_sesuai
+                    provider_response:
+                      body:
+                        content:
+                        - NAMA_LGKP: Sesuai
+                      content_type: application/json
+                      http_status: 200
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: done
                 expired:
@@ -673,9 +801,14 @@ paths:
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: expired
                 failed:
-                  summary: Gagal setelah provider menjawab; memuat failure_reason
+                  summary: Gagal setelah provider menjawab; memuat failure_reason dan opsional provider_response
                   value:
-                    failure_reason: provider_error_permanen
+                    failure_reason: provider_error
+                    provider_response:
+                      body:
+                        error: invalid_request
+                      content_type: application/json
+                      http_status: 400
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: failed
                 processing:
@@ -689,11 +822,11 @@ paths:
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: queued
         '401':
-          $ref: '#/components/responses/Problem401Down'
+          $ref: '#/components/responses/Problem401'
         '404':
-          $ref: '#/components/responses/Problem404Down'
+          $ref: '#/components/responses/Problem404'
         '503':
-          $ref: '#/components/responses/Problem503Layanan'
+          $ref: '#/components/responses/Problem503ServiceUnavailable'
       security:
       - oauth2: []
       - apiKey: []
@@ -703,7 +836,7 @@ paths:
       - downstream
       summary: |-
         Membatalkan permintaan yang masih `queued`. Permintaan berstatus `processing`
-        atau status akhir dijawab 409 `tidak_bisa_dibatalkan` dengan status terkini di
+        atau status akhir dijawab 409 `cannot_cancel` dengan status terkini di
         body.
       operationId: cancelRequest
       parameters:
@@ -730,13 +863,13 @@ paths:
                 cancelled:
                   summary: Dibatalkan sebelum diproses
                   value:
-                    cancel_reason: dibatalkan_client
+                    cancel_reason: cancelled_by_client
                     queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                     status: cancelled
         '401':
-          $ref: '#/components/responses/Problem401Down'
+          $ref: '#/components/responses/Problem401'
         '404':
-          $ref: '#/components/responses/Problem404Down'
+          $ref: '#/components/responses/Problem404'
         '409':
           description: Request sedang `processing` atau sudah terminal (`done`/`failed`/`expired`/`cancelled`); body memuat status API saat ini
           headers:
@@ -749,16 +882,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
               examples:
-                tidak_bisa_dibatalkan:
+                cannot_cancel:
                   summary: Status processing atau sudah done/failed/expired/cancelled
                   value:
-                    kode: tidak_bisa_dibatalkan
+                    code: cannot_cancel
+                    current_status: done
+                    detail: The request can no longer be cancelled.
                     status: 409
-                    status_api: done
-                    title: Tidak bisa dibatalkan
-                    type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_bisa_dibatalkan
+                    title: Conflict
         '503':
-          $ref: '#/components/responses/Problem503Layanan'
+          $ref: '#/components/responses/Problem503ServiceUnavailable'
       security:
       - oauth2: []
       - apiKey: []
@@ -769,8 +902,9 @@ webhooks:
       - downstream
       summary: |-
         Handler tujuan webhook yang didaftarkan klien.
-        Body memakai bentuk yang sama dengan `RequestStatus`, jadi `status`, `hasil`,
-        `failure_reason`, dan `cancel_reason` dibaca dengan cara yang sama.
+        Body memakai bentuk yang sama dengan `RequestStatus`, jadi `status`,
+        `provider_response`, `failure_reason`, dan `cancel_reason` dibaca dengan cara
+        yang sama.
       operationId: requestTerminal
       parameters:
       - name: webhook-id
@@ -794,7 +928,7 @@ webhooks:
         schema:
           type: string
         example: v1,K5x1s0Y2b3Q4c5D6e7F8g9H0i1J2k3L4m5N6o7P8q9R=
-      - name: poolrouter-secret-versi
+      - name: poolrouter-secret-version
         in: header
         description: secret_versi yang dipakai; informatif, tidak ikut ditandatangani
         required: true
@@ -803,7 +937,7 @@ webhooks:
           format: int64
         example: 3
       requestBody:
-        description: Status terminal. Untuk `done` memuat `hasil` (bentuk sama dengan polling); tanpa data input dan tanpa NIK
+        description: Status terminal. Memuat `provider_response` untuk `done` (dan `failed` bila provider menjawab HTTP); tanpa data input dan tanpa NIK
         content:
           application/json:
             schema:
@@ -812,18 +946,29 @@ webhooks:
               cancelled:
                 summary: Dibatalkan client; memuat cancel_reason
                 value:
-                  cancel_reason: dibatalkan_client
+                  cancel_reason: cancelled_by_client
                   queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                   status: cancelled
               done:
-                summary: Request selesai; memuat hasil
+                summary: Request selesai; memuat provider_response
                 value:
-                  hasil:
-                    NAMA_LGKP:
-                      skor: 90
-                      status: sesuai
+                  provider_response:
+                    body:
+                      content:
+                      - NAMA_LGKP: Sesuai
+                    content_type: application/json
+                    http_status: 200
                   queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
                   status: done
+              failed:
+                summary: Gagal; memuat failure_reason dan opsional provider_response
+                value:
+                  failure_reason: provider_error
+                  provider_response:
+                    body: bad gateway
+                    http_status: 502
+                  queue_id: 0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f
+                  status: failed
         required: true
       responses:
         '200':
@@ -853,23 +998,23 @@ components:
       type: string
       description: |-
         `cancel_reason` sebuah permintaan berstatus `cancelled`. Satu nilai untuk tiap
-        jenis objek; kedua jenis pool memakai `pool_nonaktif`.
+        jenis objek; kedua jenis pool memakai `pool_inactive`.
       enum:
-      - dibatalkan_client
-      - client_nonaktif
-      - kredensial_nonaktif
-      - endpoint_nonaktif
-      - pool_nonaktif
-      - provider_nonaktif
-    EndpointKontrak:
+      - cancelled_by_client
+      - client_inactive
+      - credential_inactive
+      - endpoint_inactive
+      - pool_inactive
+      - provider_inactive
+    EndpointContract:
       type: object
       description: |-
-        Respons `getEndpointKontrak`. Path yang menentukan sinkron atau asinkron, jadi
+        Respons `getEndpointContract`. Path yang menentukan sinkron atau asinkron, jadi
         tidak ada field mode yang dikirim.
       required:
       - endpoint_id
-      - field_input
-      - field_metadata
+      - input_fields
+      - metadata_fields
       - endpoint_config_version
       properties:
         endpoint_config_version:
@@ -879,14 +1024,14 @@ components:
         endpoint_id:
           type: string
           format: uuid
-        field_input:
+        input_fields:
           type: array
           items:
-            $ref: '#/components/schemas/FieldInput'
-        field_metadata:
+            $ref: '#/components/schemas/InputField'
+        metadata_fields:
           type: array
           items:
-            $ref: '#/components/schemas/FieldMetadata'
+            $ref: '#/components/schemas/MetadataField'
       additionalProperties: false
     EnqueueResponse:
       type: object
@@ -909,115 +1054,102 @@ components:
       type: string
       description: |-
         `failure_reason` sebuah permintaan berstatus `failed`. Daftar nilai tertutup
-        dan tampil ke klien; `kode` pada body 502/504 sinkron sama dengan nilai ini.
-        `timeout_sync` hanya muncul pada permintaan sinkron; permintaan asinkron yang
-        gagal sementara, termasuk karena batas waktu, berakhir `retry_habis`.
+        dan tampil ke klien; `code` pada body 502/504 sinkron sama dengan nilai ini.
+        `sync_timeout` hanya muncul pada permintaan sinkron; permintaan asinkron yang
+        gagal sementara, termasuk karena batas waktu, berakhir `retries_exhausted`.
       enum:
-      - retry_habis
-      - provider_error_permanen
-      - timeout_sync
-      - objek_nonaktif
-    FieldInput:
+      - retries_exhausted
+      - provider_error
+      - sync_timeout
+      - object_inactive
+    InputField:
       type: object
       description: Satu field input pada kontrak endpoint.
       required:
-      - nama
-      - tipe
-      - wajib
+      - name
+      - type
+      - required
       properties:
-        nama:
+        name:
           type: string
-        tipe:
+        required:
+          type: boolean
+        type:
           type: string
           description: Tipe logis field, misalnya `string` atau `number`.
-        wajib:
-          type: boolean
       additionalProperties: false
-    FieldMetadata:
+    LocSegment:
+      oneOf:
+      - type: string
+      - type: integer
+        format: int32
+        minimum: 0
+      description: 'One element of `loc`: a member name or an array index.'
+    MetadataField:
       type: object
       description: Satu field metadata pada kontrak endpoint.
       required:
-      - nama_field
-      - tipe
-      - wajib
-      - deskripsi
-      - versi
+      - name
+      - type
+      - required
+      - description
+      - version
       properties:
-        deskripsi:
-          type: string
-        nama_field:
-          type: string
-        nilai_diizinkan:
+        allowed_values:
           type:
           - array
           - 'null'
           items:
             type: string
           description: Daftar nilai tertutup bila field dibatasi.
-        tipe:
+        description:
           type: string
-        versi:
+        name:
+          type: string
+        required:
+          type: boolean
+        type:
+          type: string
+        version:
           type: integer
           format: int64
           description: Versi kontrak field metadata ini.
           example: 1
-        wajib:
-          type: boolean
       additionalProperties: false
-    HasilElemen:
-      type: object
-      description: Hasil untuk satu elemen yang diperiksa.
-      required:
-      - status
-      properties:
-        skor:
-          type:
-          - integer
-          - 'null'
-          format: int64
-          description: 0..=100, atau `null` bila provider tidak memberi skor.
-          maximum: 100
-          minimum: 0
-        status:
-          $ref: '#/components/schemas/StatusHasil'
-      additionalProperties: false
-    JenisObjek:
+    ObjectKind:
       type: string
       description: |-
-        Jenis objek yang bisa dinonaktifkan. Dikirim di `jenis_objek` pada 403/503
-        `objek_nonaktif`.
+        Jenis objek yang bisa dinonaktifkan. Dikirim di `object_kind` pada 403/503
+        `object_inactive`.
       enum:
       - endpoint
       - downstream_pool
       - upstream_pool
       - provider
-    JumlahNamaTidakCocok:
-      type: integer
-      format: int32
-      description: |-
-        Count of failing names that are withheld instead of echoed (D6). A count of
-        zero is never emitted: the field is absent when no name was withheld.
-      minimum: 1
     Problem:
       type: object
       description: |-
-        Body problem RFC 9457 untuk API downstream. `detail` tidak pernah memuat nilai
-        input, NIK, atau secret. Nama field memakai bahasa Indonesia, kecuali anggota
-        tetap yang ditetapkan RFC.
-
-        Body ini juga dipakai sebagai dasar body admin: keduanya membawa `type`,
-        `title`, `status`, `kode`, `detail`, dan `errors`.
+        Body problem RFC 9457 untuk API downstream: `status`, `title`, `code`,
+        `detail` (kalimat ringkasan berbahasa Inggris tanpa nilai input, NIK, atau
+        secret), dan anggota ekstensi bila relevan. Tidak ada anggota `type`: tiadanya
+        berarti `about:blank` (RFC 9457).
       required:
-      - type
-      - title
       - status
-      - kode
+      - title
+      - code
+      - detail
       properties:
+        code:
+          $ref: '#/components/schemas/ProblemCode'
+          description: Pengenal mesin masalah ini, dari daftar tertutup.
+        current_status:
+          oneOf:
+          - $ref: '#/components/schemas/ApiStatus'
+            description: Status API terkini; hanya pada 409 `cannot_cancel`.
+          - type: 'null'
         detail:
-          type:
-          - string
-          - 'null'
-          description: Penjelasan untuk manusia tanpa nilai sensitif; tidak ada bila tidak perlu.
+          type: string
+          description: English sentence summarising the problem; never an input value.
         error:
           type:
           - string
@@ -1028,23 +1160,14 @@ components:
         errors:
           type: array
           items:
-            $ref: '#/components/schemas/ValidasiErrorDown'
+            $ref: '#/components/schemas/ValidationErrorItem'
           description: |-
-            Field yang gagal validasi; hanya pada body 422 `validasi_gagal` dan
-            `metadata_tidak_valid`. Isinya nama field seperti yang dikirim, tidak pernah
-            nilainya. Tidak ada bila tidak ada field yang gagal; tidak pernah `null`.
-        jenis_objek:
-          $ref: '#/components/schemas/JenisObjek'
-          description: Jenis objek yang nonaktif; hanya pada `objek_nonaktif`, tidak pernah `null`.
-        jumlah_nama_tidak_cocok:
-          $ref: '#/components/schemas/JumlahNamaTidakCocok'
-          description: |-
-            Jumlah nama yang gagal validasi karena tidak cocok dengan
-            `^[A-Za-z0-9_]{1,64}$`, sehingga hanya dihitung dan tidak dikembalikan. Field
-            ini ada hanya bila sedikitnya satu nama seperti itu ditolak; tidak pernah
-            `null`.
-        kode:
-          $ref: '#/components/schemas/ProblemKodeDown'
+            Elemen yang gagal validasi; hanya pada body 422 `validation_error` dan
+            `invalid_metadata`. Isinya lokasi dan jenis galat, tidak pernah nilai yang
+            dikirim. Tidak ada bila tidak ada elemen yang gagal; tidak pernah `null`.
+        object_kind:
+          $ref: '#/components/schemas/ObjectKind'
+          description: Jenis objek yang nonaktif; hanya pada `object_inactive`, tidak pernah `null`.
         request_id:
           type:
           - string
@@ -1057,45 +1180,71 @@ components:
           description: HTTP status, 400..=599.
           maximum: 599
           minimum: 400
-        status_api:
-          oneOf:
-          - $ref: '#/components/schemas/ApiStatus'
-            description: Status API terkini; hanya pada 409 `tidak_bisa_dibatalkan`.
-          - type: 'null'
         title:
           type: string
-        type:
-          type: string
-          description: Stable anchor `https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#<kode>`.
-    ProblemKodeDown:
+          description: HTTP reason phrase of `status`, for example `Not Found`.
+        withheld_name_count:
+          $ref: '#/components/schemas/WithheldNameCount'
+          description: |-
+            Jumlah nama yang gagal validasi karena tidak cocok dengan
+            `^[A-Za-z0-9_]{1,64}$`, sehingga hanya dihitung dan tidak dikembalikan. Field
+            ini ada hanya bila sedikitnya satu nama seperti itu ditolak; tidak pernah
+            `null`.
+    ProblemCode:
       type: string
       description: |-
         Kode untuk klien downstream. Daftar kode bersifat tertutup: klien tidak boleh
         menganggap kode lain mungkin muncul, dan kode baru hanya dikirim bersama versi
         API baru.
       enum:
-      - tidak_terautentikasi
-      - token_dibatasi
-      - validasi_gagal
-      - metadata_tidak_valid
-      - idempotency_key_tidak_didukung
-      - idempotency_key_konflik
-      - kuota_habis
-      - porsi_sync_habis
-      - penolakan_berlebih
-      - objek_nonaktif
-      - tidak_bisa_dibatalkan
-      - layanan_tidak_tersedia
-      - retry_habis
-      - provider_error_permanen
-      - timeout_sync
-      - tidak_ditemukan
+      - unauthenticated
+      - token_rate_limited
+      - validation_error
+      - invalid_metadata
+      - idempotency_key_unsupported
+      - idempotency_key_conflict
+      - quota_exhausted
+      - sync_share_exhausted
+      - too_many_rejections
+      - object_inactive
+      - cannot_cancel
+      - service_unavailable
+      - retries_exhausted
+      - provider_error
+      - sync_timeout
+      - not_found
+    ProviderResponse:
+      type: object
+      description: |-
+        Respons mentah dari provider dalam mode passthrough (dipakai oleh polling
+        dan webhook `RequestStatus`).
+      required:
+      - http_status
+      - body
+      properties:
+        body:
+          description: |-
+            Body respons provider (JSON terurai bila valid JSON, atau string UTF-8),
+            dengan secret upstream disamarkan.
+        content_type:
+          type:
+          - string
+          - 'null'
+          description: '`Content-Type` provider yang sudah disanitasi, bila ada.'
+        http_status:
+          type: integer
+          format: int32
+          description: Status HTTP yang dikembalikan provider (mis. 200, 400, 502).
+          minimum: 0
+      additionalProperties: false
     RequestStatus:
       type: object
       description: |-
-        Respons polling dan body webhook. Status tidak pernah mundur; `hasil` hanya
-        saat `done`, `failure_reason` hanya saat `failed`, `cancel_reason` hanya saat
-        `cancelled`.
+        Respons polling dan body webhook. Status tidak pernah mundur;
+        `provider_response` tersedia untuk `done` dan `failed` bila percobaan
+        terakhir menerima respons HTTP dari provider (hilang setelah masa retensi
+        payload berakhir);
+        `failure_reason` hanya saat `failed`, `cancel_reason` hanya saat `cancelled`.
       required:
       - queue_id
       - status
@@ -1108,26 +1257,16 @@ components:
           oneOf:
           - $ref: '#/components/schemas/FailureReason'
           - type: 'null'
-        hasil:
-          type:
-          - object
-          - 'null'
-          additionalProperties:
-            $ref: '#/components/schemas/HasilElemen'
-          propertyNames:
-            type: string
+        provider_response:
+          oneOf:
+          - $ref: '#/components/schemas/ProviderResponse'
+          - type: 'null'
         queue_id:
           type: string
           format: uuid
         status:
           $ref: '#/components/schemas/ApiStatus'
       additionalProperties: false
-    StatusHasil:
-      type: string
-      description: Status per elemen pada `hasil`.
-      enum:
-      - sesuai
-      - tidak_sesuai
     SubmitRequest:
       type: object
       description: |-
@@ -1147,33 +1286,6 @@ components:
           type: object
           description: Metadata sesuai kontrak endpoint; kunci yang tidak dikenal ditolak 422.
       additionalProperties: false
-    SyncResult:
-      type: object
-      description: 'Respons sinkron: jawaban provider sudah lengkap. `Cache-Control: no-store`.'
-      required:
-      - request_id
-      - status
-      - hasil
-      properties:
-        hasil:
-          type: object
-          description: Hanya elemen yang dikirim klien, dengan nama elemen sebagai kunci.
-          additionalProperties:
-            $ref: '#/components/schemas/HasilElemen'
-          propertyNames:
-            type: string
-        request_id:
-          type: string
-          format: uuid
-        status:
-          $ref: '#/components/schemas/ApiStatus'
-          description: Selalu `done` pada 200.
-      additionalProperties: false
-    TipeToken:
-      type: string
-      description: Nilai `token_type` tertutup; satu-satunya anggota adalah `Bearer`.
-      enum:
-      - Bearer
     TokenRequest:
       type: object
       description: |-
@@ -1196,9 +1308,12 @@ components:
           type:
           - string
           - 'null'
+          description: Secret of the client. Alternative to HTTP Basic; never place it in a URL.
+          example: <client-secret>
         grant_type:
           type: string
           description: Nilai tetap `client_credentials`.
+          example: client_credentials
       additionalProperties: false
     TokenResponse:
       type: object
@@ -1221,38 +1336,70 @@ components:
           description: Masa berlaku dalam detik; selalu 900.
           example: 900
         token_type:
-          $ref: '#/components/schemas/TipeToken'
+          $ref: '#/components/schemas/TokenType'
           description: Selalu `Bearer`; prefiks ini ada di sini, tidak pernah di `access_token`.
       additionalProperties: false
-    ValidasiErrorDown:
+    TokenType:
+      type: string
+      description: Nilai `token_type` tertutup; satu-satunya anggota adalah `Bearer`.
+      enum:
+      - Bearer
+    ValidationErrorItem:
       type: object
       description: |
-        Satu field input yang gagal validasi pada API downstream. `kode` adalah kode
-        validasi per field; `batas` hanya membawa parameter angka dari aturan yang
-        dilanggar (tidak pernah nilai yang ditolak). Tidak ada `posisi`: error
-        template hanya ada di API admin.
+        One failing element of a downstream 422 `errors` array, in the shape of a
+        Pydantic v2 error without `input`: where (`loc`), what kind (`type`), a
+        sentence (`msg`) and safe configuration values (`ctx`). The submitted value is
+        never returned.
       required:
-      - field
-      - kode
+      - loc
+      - type
+      - msg
       properties:
-        batas:
-          type: number
-          format: double
+        ctx:
+          type: object
           description: |-
-            Parameter angka aturan yang dilanggar, bila ada. Opsional: tidak ada bila
-            aturan tidak punya parameter angka (misalnya `wajib` atau aturan yang tidak
-            dikenal). Bila ada, nilainya selalu angka, tidak pernah `null`.
-        field:
+            Safe configuration values of the violated rule, if any: `min_length`,
+            `max_length`, `expected` (the allowed values) or `format` (the date
+            layout). Never the rejected value.
+          additionalProperties: {}
+          propertyNames:
+            type: string
+        loc:
+          type: array
+          items:
+            $ref: '#/components/schemas/LocSegment'
+          description: |-
+            Path of the failing element: `["input", "NIK"]`, `["metadata", "tujuan"]`,
+            `["body"]` or `["header", "Client-Reference"]`. A name that does not match
+            `^[A-Za-z0-9_]{1,64}$` is never returned; it is only counted in
+            `withheld_name_count`.
+        msg:
           type: string
           description: |-
-            Nama field yang ditolak, persis seperti dikirim (`TRESHOLD`, `NAMA_LGKAP`,
-            atau kunci metadata). Nama yang tidak cocok dengan `^[A-Za-z0-9_]{1,64}$`
-            tidak pernah dikembalikan; nama seperti itu hanya dihitung di
-            `jumlah_nama_tidak_cocok`.
-        kode:
+            English sentence for a person, for example `NIK is required`. Built from
+            the element name, the type and the endpoint configuration (or the message
+            an administrator set on the rule). It never contains the submitted value or
+            a regex pattern. Match on `type`, not on this text.
+        type:
           type: string
+          description: |-
+            Error type: `missing` (required element absent, `null` or blank),
+            `extra_forbidden` (not an element of this endpoint), `string_type` or
+            another `*_type` (wrong JSON type), and for a present value
+            `string_pattern_mismatch` (regex rule), `date_format` (date layout),
+            `enum` (not an allowed value), `string_too_short`, `string_too_long`
+            (length in characters) and `value_error` (any other refusal). An absent,
+            `null` or blank optional element is never refused.
+    WithheldNameCount:
+      type: integer
+      format: int32
+      description: |-
+        Count of failing names that are withheld instead of echoed (D6). A count of
+        zero is never emitted: the field is absent when no name was withheld.
+      minimum: 1
   responses:
-    Problem400Down:
+    Problem400:
       description: Body bukan JSON yang sah
       headers:
         Cache-Control:
@@ -1264,14 +1411,14 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
           examples:
-            validasi_gagal:
+            validation_error:
               summary: JSON tidak dapat diurai
               value:
-                kode: validasi_gagal
+                code: validation_error
+                detail: The request failed validation.
                 status: 400
-                title: Validasi gagal
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#validasi_gagal
-    Problem401Down:
+                title: Bad Request
+    Problem401:
       description: Token atau API key tidak valid atau kedaluwarsa; tidak disimpan
       headers:
         Cache-Control:
@@ -1287,14 +1434,14 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
           examples:
-            tidak_terautentikasi:
+            unauthenticated:
               summary: Token kedaluwarsa atau salah
               value:
-                kode: tidak_terautentikasi
+                code: unauthenticated
+                detail: Authentication failed or was not provided.
                 status: 401
-                title: Tidak terautentikasi
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_terautentikasi
-    Problem403ObjekNonaktif:
+                title: Unauthorized
+    Problem403ObjectInactive:
       description: Endpoint nonaktif
       headers:
         Cache-Control:
@@ -1306,15 +1453,15 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
           examples:
-            objek_nonaktif:
+            object_inactive:
               summary: Endpoint dinonaktifkan
               value:
-                jenis_objek: endpoint
-                kode: objek_nonaktif
+                code: object_inactive
+                detail: The requested object is inactive.
+                object_kind: endpoint
                 status: 403
-                title: Objek nonaktif
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#objek_nonaktif
-    Problem404Down:
+                title: Forbidden
+    Problem404:
       description: Tidak ditemukan atau bukan milik client (tidak dibedakan)
       headers:
         Cache-Control:
@@ -1326,14 +1473,14 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
           examples:
-            tidak_ditemukan:
+            not_found:
               summary: queue_id/endpoint_id tidak dikenal
               value:
-                kode: tidak_ditemukan
+                code: not_found
+                detail: The resource was not found.
                 status: 404
-                title: Tidak ditemukan
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#tidak_ditemukan
-    Problem503Layanan:
+                title: Not Found
+    Problem503ServiceUnavailable:
       description: Redis fail-closed atau komponen tidak siap
       headers:
         Cache-Control:
@@ -1351,13 +1498,13 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
           examples:
-            layanan_tidak_tersedia:
+            service_unavailable:
               summary: Redis tidak siap
               value:
-                kode: layanan_tidak_tersedia
+                code: service_unavailable
+                detail: The service is temporarily unavailable; retry after the interval in the Retry-After header.
                 status: 503
-                title: Layanan tidak tersedia
-                type: https://github.com/faisalcayunda/PoolRouter/blob/main/docs/masalah.md#layanan_tidak_tersedia
+                title: Service Unavailable
   securitySchemes:
     apiKey:
       type: apiKey

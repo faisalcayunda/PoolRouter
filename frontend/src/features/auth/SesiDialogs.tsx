@@ -44,6 +44,7 @@ export function SesiDialogs({ sesi }: { sesi: SesiState }) {
         title={t('sesi.idle_dialog.title')}
         description={t('sesi.idle_dialog.body', { jam: 0.5, detik: sesi.detikIdle })}
         closeLabel={t('common.close')}
+        scrollLabel={t('common.dialog_body')}
         footer={
           <>
             <Button isDisabled={mengirim} onPress={() => void perpanjang()}>
@@ -68,6 +69,7 @@ export function SesiDialogs({ sesi }: { sesi: SesiState }) {
         title={t('sesi.absolute_dialog.title')}
         description={t('sesi.absolute_dialog.body', { waktu: absolutJam })}
         closeLabel={t('common.close')}
+        scrollLabel={t('common.dialog_body')}
         onOpenChange={(open) => {
           if (!open) setDibacaUntuk(sesi.sesi?.absolut_berakhir_pada ?? null);
         }}

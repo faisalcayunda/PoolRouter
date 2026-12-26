@@ -1,21 +1,21 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Card } from '../../components/m3/Card';
 import { TextField } from '../../components/m3/TextField';
 import { Button } from '../../components/m3/Button';
 import { InlineAlert } from '../../components/m3/InlineAlert';
+import { AuthCard, CODE_INPUT_CLASS } from './AuthShell';
 
 export interface MfaCodeScreenProps {
   username?: string;
   onSubmit?: (code: string) => void | Promise<void>;
   onBack?: () => void;
   loading?: boolean;
-  error?: string | null;
+  error?: ReactNode;
 }
 
 type Mode = 'totp' | 'recovery';
 
-/** S17 — kode authenticator (6 digit) atau, dalam mode pemulihan, kode 10 karakter. */
+/** S17: kode authenticator (6 digit) atau, dalam mode pemulihan, kode 10 karakter. */
 export function MfaCodeScreen({
   username,
   onSubmit,
@@ -35,18 +35,25 @@ export function MfaCodeScreen({
     setMode(mode === 'totp' ? 'recovery' : 'totp');
     setCode('');
   };
+  const kirim = (event: FormEvent) => {
+    event.preventDefault();
+    if (loading || !valid) return;
+    void onSubmit?.(normalized);
+  };
 
   return (
-    <section className="flex min-h-screen items-center justify-center bg-[var(--md-sys-color-surface)] p-4">
-      <Card variant="container" className="w-full max-w-[428px] p-6 min-[480px]:p-9">
-        <h1 className="typescale-title-large">
-          {t(mode === 'totp' ? 'auth.mfa.code.title' : 'auth.mfa.code.recovery_title')}
-        </h1>
-        <p className="typescale-body-medium text-[var(--md-sys-color-on-surface-variant)]">
-          {mode === 'totp'
-            ? t('auth.mfa.code.subtitle', { username: username ?? '' })
-            : t('auth.mfa.code.recovery_subtitle')}
-        </p>
+    <AuthCard
+      focusKey={mode}
+      title={t(mode === 'totp' ? 'auth.mfa.code.title' : 'auth.mfa.code.recovery_title')}
+      description={
+        mode === 'totp'
+          ? username
+            ? t('auth.mfa.code.subtitle', { username })
+            : t('auth.mfa.code.subtitle_anonim')
+          : t('auth.mfa.code.recovery_subtitle')
+      }
+    >
+      <form onSubmit={kirim} className="flex flex-col gap-6">
         <TextField
           label={t(
             mode === 'totp' ? 'auth.mfa.code.field_label' : 'auth.mfa.code.recovery_field_label',
@@ -56,26 +63,33 @@ export function MfaCodeScreen({
           maxLength={mode === 'totp' ? 6 : 12}
           pattern={mode === 'totp' ? '[0-9]{6}' : undefined}
           spellCheck="false"
+          inputClassName={CODE_INPUT_CLASS}
           value={code}
           onChange={(value) => setCode(value)}
         />
-        {error ? <InlineAlert tone="error">{error}</InlineAlert> : null}
-        <Button
-          variant="filled"
-          className="w-full"
-          isDisabled={loading || !valid}
-          onClick={() => onSubmit?.(normalized)}
-        >
-          {loading ? t('auth.mfa.code.verifying') : t('auth.mfa.code.submit')}
-        </Button>
-        <Button variant="text" onClick={switchMode}>
-          {t(mode === 'totp' ? 'auth.mfa.code.use_recovery' : 'auth.mfa.code.use_totp')}
-        </Button>
-        <Button variant="text" onClick={onBack}>
-          {t('auth.mfa.code.back_to_login')}
-        </Button>
-      </Card>
-    </section>
+        {error ? (
+          <InlineAlert tone="error" live="assertive" className="auth-muncul">
+            {error}
+          </InlineAlert>
+        ) : null}
+        <div className="flex flex-col gap-2">
+          <Button
+            type="submit"
+            variant="filled"
+            className="auth-tekan h-12! w-full"
+            isDisabled={loading || !valid}
+          >
+            {loading ? t('auth.mfa.code.verifying') : t('auth.mfa.code.submit')}
+          </Button>
+          <Button variant="outlined" className="auth-tekan w-full" onPress={switchMode}>
+            {t(mode === 'totp' ? 'auth.mfa.code.use_recovery' : 'auth.mfa.code.use_totp')}
+          </Button>
+          <Button variant="text" className="auth-tekan w-full" onPress={onBack}>
+            {t('auth.mfa.code.back_to_login')}
+          </Button>
+        </div>
+      </form>
+    </AuthCard>
   );
 }
 

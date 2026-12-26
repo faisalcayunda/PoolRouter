@@ -1,6 +1,10 @@
 //! The storage port and its two implementations (AC-19, DA21).
 //!
-//! [`PenyimpanArsip`] has exactly three operations — `put`, `get_range`, `head`.
+//! [`PembacaArsip`] has the two read operations (`get_range`, `head`), and [`PenyimpanArsip`] adds `put` on top of it.
+//! The restore lane is built on the read trait alone, so it cannot call `put` even by mistake (it also holds a
+//! bucket credential that may only read, ADR-0006 amendment).
+//!
+//! Between them there are exactly three operations: `put`, `get_range`, `head`.
 //! There is deliberately **no delete**: the retention requirement this module
 //! exists for is undone by one `delete`, so the port cannot express it. Erasing
 //! an object at end of retention is T7's job with a bucket-side lifecycle rule,
@@ -48,20 +52,11 @@ pub struct RingkasanObjek {
     pub kunci_hmac_versi: super::VersiKunciHmac,
 }
 
-/// The three operations the archive job needs from storage.
+/// The read side of the storage port: what the restore lane and every reader needs.
 ///
-/// Returns boxed futures rather than `async fn` because the port is used as
-/// `&dyn PenyimpanArsip`: the format code must not know the storage type, and an
-/// `async fn` in a trait is not dyn-compatible.
-pub trait PenyimpanArsip: Send + Sync {
-    /// Write the object. Writing the same key twice leaves the **last** object
-    /// (AC-19): a retried job must not need a delete first.
-    fn put<'a>(
-        &'a self,
-        kunci: &'a KunciObjek,
-        isi: Vec<u8>,
-    ) -> BoxFuture<'a, Result<(), GalatArsip>>;
-
+/// Returns boxed futures rather than `async fn` because the port is used as `&dyn PembacaArsip`: the format code must
+/// not know the storage type, and an `async fn` in a trait is not dyn-compatible.
+pub trait PembacaArsip: Send + Sync {
     /// Read `range` bytes. The reader uses this for the footer and for each row
     /// group's column chunks, so the ranges it asks for are the reads the job
     /// actually performs.
@@ -74,6 +69,19 @@ pub trait PenyimpanArsip: Send + Sync {
     /// Size and existence of the object, without reading it. `None` when the
     /// object is not there.
     fn head<'a>(&'a self, kunci: &'a KunciObjek) -> BoxFuture<'a, Result<Option<u64>, GalatArsip>>;
+}
+
+/// The three operations the archive job needs from storage: the reads of [`PembacaArsip`] plus `put`.
+pub trait PenyimpanArsip: PembacaArsip {
+    /// Write the object **if nothing is stored under the key**. A second `put` to the same key fails with
+    /// [`GalatArsip::ObjekSudahAda`] and leaves the first object untouched (AC-19). The port has no delete, so a retry
+    /// after a failed check writes under a new key (the job puts an attempt id in it) instead of replacing the old
+    /// object, and a worker that lost its lock can never overwrite the only copy of rows that left the online table.
+    fn put<'a>(
+        &'a self,
+        kunci: &'a KunciObjek,
+        isi: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), GalatArsip>>;
 }
 
 /// One `get_range` call the in-memory store served: object name and byte range.
@@ -131,6 +139,25 @@ impl Memori {
     pub fn jumlah_objek(&self) -> usize {
         self.isi.lock().expect("mutex memori").len()
     }
+
+    /// Replace an object, which the port itself never does. For tests that simulate damage in the bucket (a flipped
+    /// byte, a truncated upload) and for nothing else.
+    pub fn timpa_untuk_uji(&self, kunci: &KunciObjek, isi: Vec<u8>) {
+        self.isi
+            .lock()
+            .expect("mutex memori")
+            .insert(kunci.as_str().to_owned(), isi);
+    }
+
+    /// Every key held, sorted. For tests that count the objects of a unit.
+    pub fn daftar_kunci(&self) -> Vec<String> {
+        self.isi
+            .lock()
+            .expect("mutex memori")
+            .keys()
+            .cloned()
+            .collect()
+    }
 }
 
 impl PenyimpanArsip for Memori {
@@ -140,16 +167,19 @@ impl PenyimpanArsip for Memori {
         isi: Vec<u8>,
     ) -> BoxFuture<'a, Result<(), GalatArsip>> {
         async move {
-            // Insert overwrites, which is the idempotent-last-writer rule of AC-19.
-            self.isi
-                .lock()
-                .expect("mutex memori")
-                .insert(kunci.as_str().to_owned(), isi);
+            // Create-only, like `PutMode::Create` on S3 (AC-19): the first object stays.
+            let mut peta = self.isi.lock().expect("mutex memori");
+            if peta.contains_key(kunci.as_str()) {
+                return Err(GalatArsip::ObjekSudahAda);
+            }
+            peta.insert(kunci.as_str().to_owned(), isi);
             Ok(())
         }
         .boxed()
     }
+}
 
+impl PembacaArsip for Memori {
     fn get_range<'a>(
         &'a self,
         kunci: &'a KunciObjek,
@@ -240,6 +270,33 @@ impl S3 {
         Ok(Self::baru(Arc::new(toko), label))
     }
 
+    /// Build from explicit settings, the shape the worker reads from its configuration (`ArsipConfig`): nothing is
+    /// taken from the environment here, so a stray `AWS_*` variable cannot change which bucket the job writes to.
+    /// A custom `endpoint` (MinIO, OBS Huawei) is addressed path-style; `allow_http` is for the dev lane only.
+    pub fn dari_pengaturan(
+        bucket: &str,
+        endpoint: Option<&str>,
+        region: &str,
+        allow_http: bool,
+        access_key_id: &str,
+        secret_access_key: &str,
+        label: impl Into<String>,
+    ) -> Result<Self, GalatArsip> {
+        use object_store::aws::AmazonS3Builder;
+        let mut b = AmazonS3Builder::new()
+            .with_bucket_name(bucket)
+            .with_region(region)
+            .with_access_key_id(access_key_id)
+            .with_secret_access_key(secret_access_key);
+        if let Some(e) = endpoint {
+            b = b.with_endpoint(e).with_allow_http(allow_http);
+        }
+        let toko = b
+            .build()
+            .map_err(|e| GalatArsip::Penyimpanan(format!("S3 tidak siap: {e}")))?;
+        Ok(Self::baru(Arc::new(toko), label))
+    }
+
     fn path(kunci: &KunciObjek) -> object_store::path::Path {
         object_store::path::Path::from(kunci.as_str())
     }
@@ -251,17 +308,31 @@ impl PenyimpanArsip for S3 {
         kunci: &'a KunciObjek,
         isi: Vec<u8>,
     ) -> BoxFuture<'a, Result<(), GalatArsip>> {
-        use object_store::ObjectStoreExt;
+        use object_store::{PutMode, PutOptions};
         async move {
-            self.toko
-                .put(&Self::path(kunci), isi.into())
+            // `If-None-Match: *`: the store refuses to replace an object (object_store's default
+            // `S3ConditionalPut::ETagMatch`). A store that ignores the header would overwrite silently; the job's
+            // attempt id in the key is what makes that harmless, and `suite_kontrak` run against the dev bucket is what
+            // shows which kind of store this is.
+            let opsi = PutOptions {
+                mode: PutMode::Create,
+                ..PutOptions::default()
+            };
+            match self
+                .toko
+                .put_opts(&Self::path(kunci), isi.into(), opsi)
                 .await
-                .map(|_| ())
-                .map_err(|e| GalatArsip::Penyimpanan(e.to_string()))
+            {
+                Ok(_) => Ok(()),
+                Err(object_store::Error::AlreadyExists { .. }) => Err(GalatArsip::ObjekSudahAda),
+                Err(e) => Err(GalatArsip::Penyimpanan(e.to_string())),
+            }
         }
         .boxed()
     }
+}
 
+impl PembacaArsip for S3 {
     fn get_range<'a>(
         &'a self,
         kunci: &'a KunciObjek,
@@ -296,14 +367,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn memori_idempoten_penulis_terakhir_menang() {
+    async fn memori_put_tidak_menimpa_objek_pertama_tetap() {
         let m = Memori::baru();
         let k = KunciObjek::baru("t", "p", "2026-11-05", "00-06").unwrap();
         m.put(&k, b"satu".to_vec()).await.unwrap();
-        m.put(&k, b"dua".to_vec()).await.unwrap();
+        assert_eq!(
+            m.put(&k, b"dua".to_vec()).await.unwrap_err(),
+            GalatArsip::ObjekSudahAda
+        );
         assert_eq!(m.jumlah_objek(), 1);
-        assert_eq!(m.bytes_mentah(&k).unwrap(), b"dua");
-        assert_eq!(m.head(&k).await.unwrap(), Some(3));
+        assert_eq!(m.bytes_mentah(&k).unwrap(), b"satu");
+        assert_eq!(m.head(&k).await.unwrap(), Some(4));
     }
 
     #[tokio::test]

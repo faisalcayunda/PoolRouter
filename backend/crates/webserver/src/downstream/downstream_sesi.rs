@@ -1,5 +1,5 @@
 //! Downstream request lifecycle, read side: the store behind `GET /v1/endpoints/
-//! {endpoint_id}/kontrak` (ARC-187, AC-9 of `downstream-api.yaml`).
+//! {endpoint_id}/contract` (ARC-187, AC-9 of `downstream-api.yaml`).
 //!
 //! Only the `pr_api` pool is reachable from here; the admin pool never enters
 //! the downstream router (ADR-0001 7.2). Error text is fixed by
@@ -115,7 +115,7 @@ impl PgSessionDownstream {
             return Err(GalatDownstream::EndpointTidakDikenal);
         }
         let baris = sqlx::query(
-            "SELECT e.config_versi_aktif, pcv.dokumen->>'body_template' AS body_template \
+            "SELECT e.config_versi_aktif, pcv.dokumen AS provider_dokumen \
                FROM downstream_endpoint e \
                JOIN provider p ON p.provider_id = e.provider_id \
                LEFT JOIN provider_config_versi pcv \
@@ -133,11 +133,16 @@ impl PgSessionDownstream {
         // No active config version means the endpoint is not fully provisioned
         // yet; report it as a store problem rather than fabricating version 0.
         let versi = versi.ok_or(GalatDownstream::Layanan)?;
-        let template: Option<String> = baris
-            .try_get("body_template")
-            .map_err(|_| GalatDownstream::Layanan)?;
-        let field_input =
-            super::permintaan::field_input_dari_template(template.as_deref().unwrap_or_default());
+        let dokumen = baris
+            .try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>("provider_dokumen")
+            .map_err(|_| GalatDownstream::Layanan)?
+            .map(|j| j.0)
+            .unwrap_or_default();
+        let field_input = super::permintaan::field_input_dari_dokumen(&dokumen).map_err(|e| {
+            tracing::error!(endpoint_id = %endpoint, error = %e,
+                    "downstream: aturan parameter provider tidak bisa dipakai");
+            GalatDownstream::Layanan
+        })?;
         let input = sqlx::query(
             "SELECT nama_field, tipe, wajib, nilai_diizinkan, aturan_validasi, klasifikasi, \
                     kirim_ke_data_balikan, deskripsi, versi \

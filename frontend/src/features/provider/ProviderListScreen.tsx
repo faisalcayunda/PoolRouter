@@ -15,8 +15,8 @@ export interface ProviderListScreenProps {
   client?: ApiClient;
 }
 
-const TH = 'border-b border-outline-variant px-4 py-3 font-medium';
-const TD = 'typescale-body-medium px-4 py-3 align-middle';
+const TH = 'border-b border-outline-variant px-4 py-1.5 font-semibold';
+const TD = 'typescale-body-medium px-4 py-1.5 align-middle';
 
 /**
  * S02 daftar provider (ARC-101). Hanya platform admin; peran lain yang sudah diketahui melihat
@@ -81,7 +81,7 @@ export function ProviderListScreen({ client = api }: ProviderListScreenProps): R
               <table className="w-full border-collapse text-left">
                 <caption className="sr-only">{t('provider.page.title')}</caption>
                 <thead>
-                  <tr className="typescale-title-small text-on-surface-variant">
+                  <tr className="typescale-label-large bg-surface-container-low text-brand-navy">
                     <th scope="col" className={TH}>
                       {t('provider.list.col.name')}
                     </th>

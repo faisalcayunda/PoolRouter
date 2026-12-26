@@ -10,6 +10,7 @@ import { renderWithI18n } from './render';
 const LOG: LogPage = {
   baris: [
     {
+      provider_id: '123e4567-e89b-12d3-a456-426614174000',
       kode_transaksi: 'TRX-2026-0001',
       client_id: 'c1',
       queue_id: '0b19c3b4-7c5f-4e2f-9b3a-1a2b3c4d5e6f',
@@ -17,6 +18,13 @@ const LOG: LogPage = {
       client_nama: 'Dukcapil Jabar',
       nik: '••••••••••••0001',
       status_akses: 'ok',
+      upstream_pool_id: 'up-1',
+      upstream_pool_nama: 'dukcapil-utama',
+      provider_http_status: 200,
+      error_class: null,
+      duration_ms: 140,
+      attempt_no: 1,
+      sumber: 'online',
     },
   ],
   kursor: null,
@@ -26,6 +34,10 @@ const LOG: LogPage = {
 function stubClient(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
     cariLog: vi.fn().mockResolvedValue(LOG),
+    eksporLogOperasional: vi.fn().mockResolvedValue({
+      blob: new Blob(['header\n'], { type: 'text/csv' }),
+      filename: 'transaction-log.csv',
+    }),
     cariLogNik: vi.fn().mockResolvedValue(LOG),
     bukaPayload: vi.fn(),
     eksporLog: vi.fn(),
@@ -39,7 +51,7 @@ function stubClient(overrides: Partial<ApiClient> = {}): ApiClient {
 const DETAIL = 'Detail transaksi TRX-2026-0001';
 
 describe('S11 log transaksi', () => {
-  it('follows the Penpot frame: header, KPI placeholders, one toolbar, table, footer', async () => {
+  it('follows the Penpot frame: header, one toolbar, table first, footer', async () => {
     renderWithI18n(<LogPageScreen client={stubClient()} />);
     const detail = await screen.findByRole('link', { name: DETAIL });
 
@@ -53,12 +65,9 @@ describe('S11 log transaksi', () => {
       ),
     ).toBeInTheDocument();
 
-    // The API has no daily aggregates yet, so every KPI card is a placeholder, not a made-up number.
-    const kpi = within(screen.getByRole('list'));
-    for (const title of ['Transaksi hari ini', 'Berhasil', 'Gagal', 'Rata-rata respons']) {
-      expect(kpi.getByText(title)).toBeInTheDocument();
-    }
-    expect(kpi.getAllByText('Menunggu API')).toHaveLength(4);
+    // The API has no daily aggregates, so no KPI cards or "Menunggu API" placeholders are drawn.
+    expect(screen.queryByText('Menunggu API')).not.toBeInTheDocument();
+    expect(screen.queryByText('Transaksi hari ini')).not.toBeInTheDocument();
 
     // One search box, one client select, one date range, "Hapus filter" — and no "Cari" button.
     expect(screen.getByRole('textbox', { name: 'Cari' })).toHaveAttribute(
@@ -79,6 +88,10 @@ describe('S11 log transaksi', () => {
       'Client',
       'NIK',
       'Status akses',
+      'Upstream pool',
+      'HTTP',
+      'Error class',
+      'Latensi',
       'Detail',
     ]);
     const cells = table.getAllByRole('cell').map((cell) => cell.textContent);
@@ -92,7 +105,7 @@ describe('S11 log transaksi', () => {
 
     // Footer: range text and two text buttons.
     const footer = within(screen.getByRole('navigation', { name: 'Halaman 1 dari 1' }));
-    expect(footer.getByText('1–1 dari 1')).toBeInTheDocument();
+    expect(footer.getByText('1 sampai 1 dari 1')).toBeInTheDocument();
     expect(footer.getByRole('button', { name: 'Sebelumnya' })).toBeDisabled();
     expect(footer.getByRole('button', { name: 'Berikutnya' })).toBeDisabled();
   });
@@ -274,7 +287,7 @@ describe('S11 log transaksi', () => {
     const client = stubClient({
       cariLog: vi
         .fn()
-        .mockRejectedValue(new ApiError(403, { status: 403, kode: 'pencarian_nik_dilarang' })),
+        .mockRejectedValue(new ApiError(403, { status: 403, code: 'nik_search_forbidden' })),
     });
     renderWithI18n(<LogPageScreen client={client} />);
 
@@ -318,5 +331,36 @@ describe('S11 log transaksi', () => {
     const table = within(screen.getByRole('table'));
     expect(table.getAllByRole('columnheader', { name: 'Waktu' })).toHaveLength(1);
     expect(table.queryByRole('columnheader', { name: 'Diminta pada' })).not.toBeInTheDocument();
+  });
+
+  it('exports operational CSV via eksporLogOperasional and shows inline error on export_too_large', async () => {
+    const user = userEvent.setup();
+    const createUrl = vi.fn(() => 'blob:mock-csv');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { ...URL, createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+
+    const eksporOk = vi.fn().mockResolvedValue({
+      blob: new Blob(['header\n'], { type: 'text/csv' }),
+      filename: 'transaction-log.csv',
+    });
+    renderWithI18n(<LogPageScreen client={stubClient({ eksporLogOperasional: eksporOk })} />);
+    await screen.findByRole('link', { name: DETAIL });
+
+    await user.click(screen.getByRole('button', { name: 'Ekspor CSV' }));
+    await waitFor(() => expect(eksporOk).toHaveBeenCalledTimes(1));
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(revokeUrl).toHaveBeenCalledWith('blob:mock-csv'), { timeout: 2500 });
+
+    const eksporTooLarge = vi
+      .fn()
+      .mockRejectedValue(new ApiError(422, { status: 422, code: 'export_too_large' }));
+    renderWithI18n(<LogPageScreen client={stubClient({ eksporLogOperasional: eksporTooLarge })} />);
+    const buttons = screen.getAllByRole('button', { name: 'Ekspor CSV' });
+    await user.click(buttons[buttons.length - 1]!);
+    expect(
+      await screen.findByText(/Hasil melebihi batas maksimal 100.000 baris atau rentang 31 hari/),
+    ).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
   });
 });

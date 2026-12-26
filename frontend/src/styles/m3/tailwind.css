@@ -1,6 +1,6 @@
 /* Tailwind 4 theme: maps utilities onto the M3 tokens only (ADR-0003 3.5). Default colour, radius and breakpoint scales are removed. */
 @import 'tailwindcss';
-/* Hanken Grotesk (brand) dan Inter (plain), SIL OFL 1.1, dari npm lewat Vite: dilayani dari origin sendiri (font-src 'self'). */
+/* Hanken Grotesk (judul, label) dan Inter (teks, data), SIL OFL 1.1, dari npm lewat Vite: dilayani dari origin sendiri (font-src 'self'). */
 @import '@fontsource-variable/hanken-grotesk/wght.css';
 @import '@fontsource-variable/inter/wght.css';
 @import '@fontsource/jetbrains-mono/400.css';
@@ -9,7 +9,25 @@
 @import './components.css';
 @import './tables.css';
 
+/* Semua :hover dan [data-hovered] hanya berlaku untuk penunjuk halus yang bisa hover (DESIGN.md, aturan gerak). */
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+@custom-variant hovered {
+  @media (hover: hover) and (pointer: fine) {
+    &[data-hovered] {
+      @slot;
+    }
+  }
+}
+
 @theme inline {
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
   --color-*: initial;
   --breakpoint-*: initial;
   --radius-*: initial;
@@ -24,15 +42,10 @@
   --color-on-primary: var(--md-sys-color-on-primary);
   --color-primary-container: var(--md-sys-color-primary-container);
   --color-on-primary-container: var(--md-sys-color-on-primary-container);
-  --color-primary-text: var(--md-sys-color-primary-text);
   --color-secondary: var(--md-sys-color-secondary);
   --color-on-secondary: var(--md-sys-color-on-secondary);
   --color-secondary-container: var(--md-sys-color-secondary-container);
   --color-on-secondary-container: var(--md-sys-color-on-secondary-container);
-  --color-tertiary: var(--md-sys-color-tertiary);
-  --color-on-tertiary: var(--md-sys-color-on-tertiary);
-  --color-tertiary-container: var(--md-sys-color-tertiary-container);
-  --color-on-tertiary-container: var(--md-sys-color-on-tertiary-container);
   --color-error: var(--md-sys-color-error);
   --color-on-error: var(--md-sys-color-on-error);
   --color-error-container: var(--md-sys-color-error-container);
@@ -54,7 +67,11 @@
   --color-outline-variant: var(--md-sys-color-outline-variant);
   --color-outline-soft: var(--md-sys-color-outline-soft);
   --color-accent: var(--md-sys-color-accent);
+  --color-accent-hover: var(--md-sys-color-accent-hover);
+  --color-accent-pressed: var(--md-sys-color-accent-pressed);
   --color-accent-container: var(--md-sys-color-accent-container);
+  --color-brand-navy: var(--md-sys-color-brand-navy);
+  --color-placeholder: var(--md-sys-color-placeholder);
   --color-scrim: var(--md-sys-color-scrim);
   --color-shadow: var(--md-sys-color-shadow);
   --color-success: var(--md-sys-color-success);
@@ -191,7 +208,26 @@
     color: var(--md-sys-color-on-surface);
   }
   :focus-visible {
-    outline: var(--md-sys-state-focus-indicator-thickness) solid var(--md-sys-color-secondary);
+    outline: var(--md-sys-state-focus-indicator-thickness) solid var(--md-sys-color-accent);
     outline-offset: var(--md-sys-state-focus-indicator-outer-offset);
+  }
+  ::selection {
+    background: var(--md-sys-color-accent-container);
+    color: var(--md-sys-color-brand-navy);
+  }
+  /* Judul adalah navy (DESIGN.md): satu aturan dasar, komponen tidak mengulang warna. */
+  h1,
+  h2,
+  h3,
+  h4 {
+    color: var(--md-sys-color-brand-navy);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--md-sys-color-placeholder);
+  }
+  .tabular,
+  table {
+    font-variant-numeric: tabular-nums;
   }
 }

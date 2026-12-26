@@ -46,6 +46,9 @@ pub enum GalatArsip {
     HmacTidakCocok,
     /// The object was written with a key version this reader does not have.
     KunciHmacTidakTersedia(i32),
+    /// `put` found an object under that key. The port never overwrites: the object may be the only copy of rows that
+    /// no longer exist online, so a writer that lost track of the state must fail, not replace it.
+    ObjekSudahAda,
 }
 
 impl fmt::Display for GalatArsip {
@@ -62,6 +65,7 @@ impl fmt::Display for GalatArsip {
             Self::SkemaKosong => f.write_str("objek arsip butuh minimal satu kolom"),
             Self::HmacTidakCocok => f.write_str("nik_hmac tidak cocok dengan nik baris"),
             Self::KunciHmacTidakTersedia(v) => write!(f, "kunci HMAC versi {v} tidak tersedia"),
+            Self::ObjekSudahAda => f.write_str("objek arsip sudah ada; tidak ditimpa"),
         }
     }
 }
@@ -86,9 +90,13 @@ impl From<arrow::error::ArrowError> for GalatArsip {
 /// different: a storage error is worth retrying, a mismatched digest is not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GalatVerifikasi {
-    /// The object is not there. AC-18 requires this to be a failure, not a
-    /// silent pass: an object that vanished is not a verified object.
+    /// The object is not there (the store said so: `head` answered "not found"). AC-18 requires this to be a failure,
+    /// not a silent pass: an object that vanished is not a verified object. A store that could not be asked at all is
+    /// [`Self::Penyimpanan`], never this.
     ObjekHilang,
+    /// The store could not be reached or answered with an error (timeout, 5xx, credentials). Nothing is known about the
+    /// object, so this is not a verdict on it: a caller retries and must not mark the unit failed.
+    Penyimpanan(String),
     /// The recomputed SHA-256 does not match the summary.
     IntisariBeda {
         /// Digest recorded in the summary.
@@ -132,6 +140,7 @@ impl fmt::Display for GalatVerifikasi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ObjekHilang => f.write_str("objek arsip tidak ditemukan"),
+            Self::Penyimpanan(s) => write!(f, "penyimpanan arsip tidak menjawab: {s}"),
             Self::IntisariBeda {
                 diharapkan,
                 didapat,
@@ -174,8 +183,19 @@ impl fmt::Display for GalatVerifikasi {
 
 impl std::error::Error for GalatVerifikasi {}
 
+impl GalatVerifikasi {
+    /// `true` when the failure says nothing about the object (the store did not answer), so the unit stays as it is and
+    /// the check is repeated later.
+    pub fn sementara(&self) -> bool {
+        matches!(self, Self::Penyimpanan(_))
+    }
+}
+
 impl From<GalatArsip> for GalatVerifikasi {
     fn from(e: GalatArsip) -> Self {
-        Self::TidakTerbaca(e.to_string())
+        match e {
+            GalatArsip::Penyimpanan(s) => Self::Penyimpanan(s),
+            e => Self::TidakTerbaca(e.to_string()),
+        }
     }
 }

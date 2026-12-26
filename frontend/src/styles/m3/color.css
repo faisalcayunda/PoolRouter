@@ -1,21 +1,15 @@
-/* Skema terang UI v3 (ARC-366): nilai dari spec ui-v3-figma §3 dan design/tokens.json (Figma "Admin Dashboard"). Nama token M3 tetap; `primary-text` role baru. */
+/* Skema terang admin UI (DESIGN.md, "The Guarded Ledger"): navy BGN untuk identitas, biru interaksi SIPGN untuk yang bisa diklik. Nama token M3 tetap; peran `brand-navy`, `placeholder`, `accent-hover` dan `accent-pressed` ditambahkan. Tema gelap bukan target putaran ini: nama peran dibiarkan netral supaya blok `[data-theme='dark']` bisa ditambah tanpa menyentuh komponen. */
 :root {
-  /* Aksi utama: lime Figma `#a7c513`, hanya fill di balik `on-primary` (1,97:1 di surface). Teks dan penanda seleksi memakai `primary-text`. */
-  --md-sys-color-primary: #a7c513;
-  --md-sys-color-on-primary: #101928;
-  --md-sys-color-primary-container: #eff9be;
-  --md-sys-color-on-primary-container: #101928;
-  --md-sys-color-primary-text: #5a6b0a;
-  /* Secondary biru: tautan, fokus, dan seleksi teks. */
-  --md-sys-color-secondary: #0d5eba;
+  /* Aksi utama dan interaksi: biru `#0968f6` (4,86:1 di putih, label putih di atasnya 4,86:1). */
+  --md-sys-color-primary: #0968f6;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #e7efff;
+  --md-sys-color-on-primary-container: #071e49;
+  /* Secondary = interaksi yang sama: tautan, fokus, seleksi. Teks di atas container selalu navy. */
+  --md-sys-color-secondary: #0968f6;
   --md-sys-color-on-secondary: #ffffff;
-  --md-sys-color-secondary-container: #ebf8ab;
-  --md-sys-color-on-secondary-container: #101928;
-  /* Tertiary. */
-  --md-sys-color-tertiary: #802f00;
-  --md-sys-color-on-tertiary: #ffffff;
-  --md-sys-color-tertiary-container: #a74000;
-  --md-sys-color-on-tertiary-container: #ffd3c1;
+  --md-sys-color-secondary-container: #e7efff;
+  --md-sys-color-on-secondary-container: #071e49;
   /* Status. */
   --md-sys-color-error: #cb1a14;
   --md-sys-color-on-error: #ffffff;
@@ -29,15 +23,15 @@
   --md-sys-color-on-warning: #ffffff;
   --md-sys-color-warning-container: #f5b546;
   --md-sys-color-on-warning-container: #101928;
-  --md-sys-color-info: #0d5eba;
+  --md-sys-color-info: #0968f6;
   --md-sys-color-on-info: #ffffff;
-  --md-sys-color-info-container: #ebeef5;
-  --md-sys-color-on-info-container: #052243;
-  /* Surface Grey Figma. */
+  --md-sys-color-info-container: #e7efff;
+  --md-sys-color-on-info-container: #071e49;
+  /* Permukaan. `surface-container-low` #f5f7fb adalah kanvas halaman dan latar header tabel. */
   --md-sys-color-surface: #ffffff;
   --md-sys-color-surface-bright: #ffffff;
   --md-sys-color-surface-container-lowest: #ffffff;
-  --md-sys-color-surface-container-low: #f9fafb;
+  --md-sys-color-surface-container-low: #f5f7fb;
   --md-sys-color-surface-container: #f0f2f5;
   --md-sys-color-surface-container-high: #e4e7ec;
   --md-sys-color-surface-container-highest: #d0d5dd;
@@ -45,15 +39,21 @@
   --md-sys-color-on-surface: #101928;
   --md-sys-color-on-surface-variant: #475367;
   --md-sys-color-inverse-surface: #101928;
-  --md-sys-color-inverse-on-surface: #f9fafb;
-  --md-sys-color-inverse-primary: #d0ee3c;
-  /* Outline: `outline` lebih gelap dari Figma `#bbd2ec` supaya batas kontrol >= 3:1 (spec §3). */
+  --md-sys-color-inverse-on-surface: #f5f7fb;
+  --md-sys-color-inverse-primary: #3a86f8;
+  /* Outline: batas kontrol >= 3:1 di putih (3,58:1). `outline-variant` hanya pemisah dekoratif. */
   --md-sys-color-outline: #7e8899;
   --md-sys-color-outline-variant: #e4e7ec;
   --md-sys-color-outline-soft: #d0d5dd;
   --md-sys-color-scrim: #101928;
   --md-sys-color-shadow: #101928;
-  /* Ekstensi: `accent` untuk bar progress, `accent-container` hanya latar chip terpilih dan avatar. */
-  --md-sys-color-accent: #5a6b0a;
-  --md-sys-color-accent-container: #eff9be;
+  /* Ekstensi: `accent` untuk bar progress dan tautan, `accent-container` untuk baris terpilih, item nav aktif, chip terpilih. */
+  --md-sys-color-accent: #0968f6;
+  --md-sys-color-accent-hover: #085cd8;
+  --md-sys-color-accent-pressed: #074eb8;
+  --md-sys-color-accent-container: #e7efff;
+  /* Identitas: judul, nama merek, label header tabel, panel merek di halaman masuk. */
+  --md-sys-color-brand-navy: #071e49;
+  /* Placeholder input (4,97:1 di putih). */
+  --md-sys-color-placeholder: #667085;
 }

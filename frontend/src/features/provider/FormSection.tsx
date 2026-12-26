@@ -25,7 +25,7 @@ export function FormSection({
     >
       <div className="flex flex-col gap-1">
         <h2 className="typescale-title-small text-on-surface">{title}</h2>
-        {help ? <p className="typescale-body-medium text-on-surface-variant">{help}</p> : null}
+        {help ? <p className="typescale-body-small text-on-surface-variant">{help}</p> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-4">{children}</div>
     </section>

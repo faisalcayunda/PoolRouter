@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CONTRAST_CLAIMS, CONTRAST_PAIRS } from './figmaSpec';
 
 /**
- * Tabel kontras spec ui-v3-figma §3.1 (WCAG 2.2: teks >= 4,5:1, kontrol dan fokus >= 3:1), dihitung
+ * Tabel kontras DESIGN.md (tabel kontras) (WCAG 2.2: teks >= 4,5:1, kontrol dan fokus >= 3:1), dihitung
  * dari nilai di `color.css`, bukan dari salinan spec: mengubah token tanpa memeriksa pasangan
  * gagal di sini.
  */
@@ -27,7 +27,7 @@ function ratio(a: string, b: string): number {
   return (hi! + 0.05) / (lo! + 0.05);
 }
 
-describe('kontras pasangan spec §3.1', () => {
+describe('kontras pasangan DESIGN.md', () => {
   it.each(CONTRAST_PAIRS)('%s di %s >= %s', (fg, bg, min) => {
     expect(ratio(role(fg), role(bg))).toBeGreaterThanOrEqual(min);
   });
@@ -42,7 +42,8 @@ describe('kontras pasangan spec §3.1', () => {
     expect([...pairs].sort()).toEqual(Object.keys(CONTRAST_CLAIMS).sort());
   });
 
-  it('lime primary on surface fails 3:1, so it is only a fill behind on-primary', () => {
-    expect(ratio(role('primary'), role('surface'))).toBeLessThan(3);
+  it('blue text on accent-container and on surface-container is never used as text', () => {
+    expect(ratio(role('accent'), role('accent-container'))).toBeLessThan(4.5);
+    expect(ratio(role('accent'), role('surface-container'))).toBeLessThan(4.5);
   });
 });

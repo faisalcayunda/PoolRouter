@@ -1,18 +1,19 @@
 {
   "status": {
     "ignoreKeys": [
+      "arsip.col.nik",
+      "arsip.col.provider",
+      "arsip.col.status",
+      "arsip.form.provider",
+      "arsip.list.filter",
       "client.col.client",
       "client.col.id",
       "client.col.status",
-      "client.form.pool",
       "client.type.api_key",
       "client.type.oauth",
       "common.app.name",
       "common.datetime.wib",
-      "downstream.col.mode",
       "downstream.col.upstream",
-      "downstream.mode.async",
-      "downstream.mode.sync",
       "endpoint.form.pool",
       "endpoint.form.provider",
       "endpoint.list.col.metadata",
@@ -53,7 +54,23 @@
       "log.payload.input",
       "log.payload.metadata",
       "log.filter.queue",
-      "secret.masked"
+      "secret.masked",
+      "allowlist.col.domain",
+      "allowlist.col.status",
+      "allowlist.add.field",
+      "dashboard.queue.dispatched",
+      "dashboard.queue.in_flight",
+      "dashboard.queue.queued",
+      "nav.drawer.dashboard",
+      "title.page.dashboard",
+      "dashboard.pools.col.pool",
+      "pengguna.col.mfa",
+      "pengguna.col.sso",
+      "pengguna.col.status",
+      "pengguna.col.client",
+      "pengguna.status.heading",
+      "pengguna.buat.username",
+      "pengguna.reset_mfa.submit"
     ]
   }
 }

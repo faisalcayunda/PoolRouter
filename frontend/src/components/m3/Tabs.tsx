@@ -17,7 +17,7 @@ export function Tabs({
   return <RacTabs {...props} className={cx('flex flex-col gap-2', className)} />;
 }
 
-/** Primary tabs: full-width items with the active indicator under the label. */
+/** Tab teks: label large, aktif navy di atas `accent-container` dengan radius 8, tanpa indikator yang bergeser; berpindah tab seketika. */
 export function TabList({
   className,
   ...props
@@ -26,7 +26,7 @@ export function TabList({
     <RacTabList
       {...props}
       className={cx(
-        'flex items-stretch gap-2 overflow-x-auto border-b border-outline-variant',
+        'flex items-stretch gap-1 overflow-x-auto border-b border-outline-variant pb-2',
         className,
       )}
     />
@@ -38,10 +38,8 @@ export function Tab({ className, ...props }: Omit<TabProps, 'className'> & { cla
     <RacTab
       {...props}
       className={cx(
-        'm3-state m3-focus typescale-label-large relative cursor-pointer px-4 pt-1 pb-2.5 text-on-surface-variant outline-none select-none',
-        'data-[selected]:text-on-surface',
-        'after:absolute after:inset-x-4 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent',
-        'data-[selected]:after:bg-primary-text',
+        'm3-state m3-focus typescale-label-large relative cursor-pointer rounded-small px-4 py-2 text-on-surface-variant outline-none select-none',
+        'data-[selected]:bg-accent-container data-[selected]:text-brand-navy',
         className,
       )}
     />

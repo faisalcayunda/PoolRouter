@@ -7,7 +7,7 @@
 - **Status:** final (rev 3), 2026-11-04. Difinalkan Shu sebagai leader Engineering sesuai arahan owner SHAA-180 dan `shaal-playbook` bagian 3; Luca menegaskan di SHAA-295 bahwa ADR project tidak diputuskan Luca. Jalur review: review keamanan D7 oleh Hauser (B1 dan B2 tertutup di rev 2, tanpa temuan blocking baru) dan quality gate Ridley (approve, tiga catatan non-blocking). Rev 3 memasukkan ketiga catatan Ridley (§3 butir 2 dan 6, uji wajib §3, §9 butir 6, §12). Nilai berlabel [asumsi] tetap berlaku sampai owner/BGN menjawab D-08, D-10, dan Q-02 (§14); perubahan nilai default tidak membuka ulang keputusan ini.
 - **Issue:** SHAA-295 (induk SHAA-290)
 - **Difinalkan oleh:** Shu
-- **Lokasi akhir:** `docs/adr/0006-delta-arsitektur-f1.md` di repo `faisalcayunda/PoolRouter`, di-commit pelaksana saat hand-off F1. Sampai saat itu, lampiran di SHAA-295 adalah salinan resmi.
+- **Lokasi akhir:** `docs/adr/0006-delta-arsitektur-f1.md` di repo `digital/data-products/internal-projects/poolrouter-api-middleware-service`, di-commit pelaksana saat hand-off F1. Sampai saat itu, lampiran di SHAA-295 adalah salinan resmi.
 - **Hubungan dengan ADR lain:** melengkapi ADR-0001 rev 15, ADR-0002 rev 5, ADR-0003 rev 4, dan ADR-0004 rev 4. Satu butir ADR-0001 diganti, yaitu lokasi job F1: ADR-0001 §2 dan §7.2 menyebut "job F1 di controller"; ADR ini memindahkannya ke worker (D4, D6). Butir lain ADR-0001 tetap berlaku. ADR-0005 (ekstensi F2, SHAA-298) ditulis lebih dulu dan meminta ADR F1 menyebut penyesuaian di titik "filter alokasi"; penyesuaiannya ada di §4 butir 13. Nomor ADR-0005 sudah dipakai F2, jadi ADR F1 memakai ADR-0006.
 
 ## 1. Konteks
@@ -24,7 +24,7 @@ Batasan yang mengikat:
 | M-02, R-01 | 0 percobaan di atas `kuota_efektif` per 24 jam | Alokasi tidak boleh melonggarkan cek global F0 |
 | K-17, ADR-0001 §2 | Broker hanya membawa id; controller tidak membaca NIK | Job F1 yang membaca NIK dijalankan di worker; pesan hanya membawa id |
 | ADR-0002 D4 | Egress ke provider hanya dari webserver dan worker (IP tetap) | Pengiriman data balikan ke Dukcapil lewat worker |
-| K-37 | MFA TOTP wajib untuk auditor dan platform admin sebelum produksi | D7 |
+| K-37 | MFA TOTP wajib untuk auditor dan platform admin sebelum produksi | D7. Digantikan keputusan owner 2026-11-17: MFA tidak lagi wajib, lihat ADR-0011 |
 | D-08 (terbuka) | Format, transport, dan ack API Data Balikan Dukcapil belum diketahui | D4 membangun mesin dan port tanpa mengarang format kabel |
 | D-10, Q-02 (terbuka) | Default aging; retensi online dan arsip | Nilai di ADR ini **default yang dapat dikonfigurasi** dan ditandai [asumsi] |
 | K-22 | ±11,6 percobaan/s, 1 juta/hari | Semua mekanisme berskala kecil; tidak ada komponen baru demi performa |
@@ -85,6 +85,8 @@ flowchart LR
 **Uji wajib:** property test urutan pilih (tingkat lebih tinggi selalu lebih dulu bila token ada); uji kelaparan dengan jam palsu (AC US-05A butir 7); uji statistik pengacakan dalam satu tingkat dengan N seed berbeda (catatan non-blocking Ridley di SHAA-294), bukan uji "tidak identik"; N dan ambang statistiknya dipilih pelaksana agar uji tidak flaky, dan nilainya dicatat di PR (catatan Ridley 3, SHAA-295).
 
 ## 4. D2 — Alokasi exact/persentase, reserved/shareable (K-13, US-05B)
+
+Catatan: alokasi pada downstream pool dengan dua rute atau lebih ditunda, lihat ADR-0014 D12.
 
 **Model.** Satu upstream pool dilayani beberapa downstream pool lewat baris `downstream_pool_rute` (A-F1-04; strategi multi rute tetap F2). Kapasitas `kuota_efektif` (Q) satu upstream pool dibagi menjadi **anggaran**:
 - setiap rute yang punya alokasi: anggaran `a_i` = angka tetap, atau `floor(persen_i × Q)` yang dihitung ulang saat Q berubah;
@@ -206,22 +208,24 @@ Atribut alokasi disimpan **per baris `downstream_pool_rute`** (pasangan downstre
 
 ## 9. D7 — MFA TOTP wajib untuk auditor dan platform admin (K-37, US-24, OQ-F1-07)
 
+> Diubah oleh ADR-0011 (`docs/adr/0011-mfa-opsional-dan-sso-admin.md`) (keputusan owner 2026-11-17): MFA tidak lagi wajib untuk peran apa pun, sehingga butir 3 (cabang `daftar_mfa`), 3a, 3b, 4, dan 5 tidak berlaku lagi, dan butir 6 tidak lagi menerbitkan kode pendaftaran. Butir lain tidak berubah. Teks di bawah dibiarkan sebagai catatan keputusan sebelumnya.
+
 Teknologi sudah diputuskan di K-37 dan ADR-0003 §3.6: TOTP RFC 6238, secret dienkripsi seperti secret provider, 10 kode pemulihan, dan reset disetujui platform admin lain. ADR ini menetapkan alur dan penegakannya.
 
 1. **Parameter TOTP:** HMAC-SHA1, 6 digit, langkah 30 detik (kompatibel dengan aplikasi authenticator umum), toleransi ±1 langkah. Secret 160 bit dari CSPRNG, disimpan dengan envelope encryption AES-256-GCM dan AAD = `pengguna_id` (pola ADR-0001 §7). **Anti-replay (atomik):** langkah waktu terakhir yang diterima disimpan per pengguna. Kode diterima hanya bila `UPDATE pengguna_mfa SET langkah_terakhir = $n WHERE pengguna_id = $id AND langkah_terakhir < $n` mengubah tepat satu baris, sehingga dua permintaan paralel dengan kode yang sama tidak bisa lolos bersamaan. Implementasi memakai HMAC dari `aws-lc-rs` (sudah ada), divalidasi dengan vektor uji RFC 6238 Lampiran B, tanpa crate TOTP. Base32 untuk URI `otpauth://` boleh memakai crate kecil lewat aturan ADR-0004 §3.
 2. **Kode pemulihan:** 10 kode, masing-masing 10 karakter base32 (50 bit), di-hash argon2id seperti password. Ditampilkan sekali dengan pola dialog satu-kali ADR-0003 §3.6a. Setiap kode sekali pakai; pemakaiannya juga atomik (`UPDATE … SET dipakai_at = now() WHERE dipakai_at IS NULL`). Setiap pemakaian ditulis ke `audit_akses` (`aksi = pakai_kode_pemulihan`, nilai baru) dan menaikkan `poolrouter_mfa_kode_pemulihan_total`, yang memicu notifikasi ke kanal keamanan (D5). Sisa kode ditampilkan ke pengguna.
 3. **Login dua langkah (`admin-api.yaml`).**
    - `POST /admin/v1/auth/login`: untuk pengguna tanpa peran wajib-MFA, perilakunya tetap seperti F0 (204 + cookie sesi). Untuk pengguna dengan peran auditor atau platform admin: 200 `{ "langkah": "mfa" }` atau `{ "langkah": "daftar_mfa" }`, ditambah cookie `__Host-pr_mfa` (token pra-sesi 256 bit, `HttpOnly`, `Secure`, `SameSite=Strict`, umur 5 menit, sekali pakai, terikat ke pengguna). Belum ada sesi.
-   - `POST /admin/v1/auth/mfa`: menerima kode TOTP atau kode pemulihan; berhasil → 204 + cookie sesi F0 dengan `mfa_terverifikasi_at`. Token pra-sesi hangus setelah 5 kegagalan.
+   - `POST /admin/v1/auth/mfa`: menerima kode TOTP atau kode pemulihan; berhasil → 204 + cookie sesi F0 dengan `mfa_terverifikasi_at`. Token pra-sesi hangus setelah 5 kegagalan (catatan 2026-11-17: pencacah per token ini masih ada di `backend/crates/core/src/admin/pra_sesi.rs`, tetapi bucket username yang dibagi dengan login mengunci lebih dulu karena login memakai satu slot, sehingga pemeriksaan kode kelima sudah 429 sebelum token hangus; lihat ADR-0011 butir 4).
    - `POST /admin/v1/auth/mfa/daftar` dan `…/daftar/konfirmasi`: hanya dengan token pra-sesi berstatus `daftar_mfa` **dan** kode pendaftaran yang sah (butir 3a). Langkah pertama memeriksa kode pendaftaran, lalu mengembalikan URI `otpauth://` sekali (QR dirender di frontend tanpa layanan eksternal). Langkah kedua mengonfirmasi dengan satu kode TOTP, lalu menampilkan kode pemulihan sekali. Kode pendaftaran baru dinyatakan terpakai saat konfirmasi berhasil.
-   - Pembatas login F0 (5 kegagalan per username per 15 menit) mencakup kegagalan password dan kegagalan kode. Pesan kegagalan kode bersifat generik dan tidak menyebut apakah kode TOTP atau kode pemulihan yang salah. **Catatan untuk Fitcher:** dengan alur dua langkah, mencapai langkah kode berarti password benar. Ini praktik umum, dan dengan pembatas login serta password 15 karakter risikonya diterima. AC US-24 butir 3 dibaca untuk langkah kode.
+   - Pembatas login F0 (5 kegagalan per username per 15 menit) mencakup kegagalan password dan kegagalan kode (catatan 2026-11-17: semantiknya sekarang slot yang dicadangkan sebelum pemeriksaan dan hanya keberhasilan penuh yang mengosongkan, lihat ADR-0011 butir 4). Pesan kegagalan kode bersifat generik dan tidak menyebut apakah kode TOTP atau kode pemulihan yang salah. **Catatan untuk Fitcher:** dengan alur dua langkah, mencapai langkah kode berarti password benar. Ini praktik umum, dan dengan pembatas login serta password 15 karakter risikonya diterima. AC US-24 butir 3 dibaca untuk langkah kode.
 3a. **Kode pendaftaran di luar kanal login (rev 2, temuan B1 Hauser).** Password saja tidak cukup untuk mendaftarkan authenticator. Kalau cukup, penyerang yang memegang password auditor atau platform admin bisa mendaftarkan authenticator miliknya dan mengunci pemilik sah. Celah itu terbuka di tiga titik: aktivasi F1, sesudah reset MFA, dan saat peran wajib-MFA diberikan.
    - **Penerbit:** platform admin lain (≠ target) yang identitasnya terverifikasi menurut butir 6a, lewat CLI `terbit-kode-daftar --untuk <username>`. Penerbitan wajib di ketiga titik di atas: perintah beri peran auditor atau platform admin dan perintah reset MFA langsung menerbitkan kode untuk target.
    - **Bentuk:** 128 bit acak (CSPRNG), ditampilkan sekali di TTY penerbit, dan diserahkan ke target lewat kanal di luar sistem (tatap muka atau kanal yang ditetapkan SPTJM). Server hanya menyimpan SHA-256-nya, karena entropinya tinggi seperti API key (ADR-0001 §7). Kode terikat ke `pengguna_id` target, berumur 24 jam, sekali pakai, dan gugur setelah 5 percobaan salah. Hanya satu kode aktif per pengguna; penerbitan baru menggugurkan yang lama.
    - **Jejak:** `audit_akses` mencatat `terbit_kode_daftar` (penerbit, target, alasan) dan `daftar_mfa` (target, berhasil atau gagal). Nilai kode tidak pernah dicatat.
    - **Akibat untuk penyerang:** password yang bocor tidak cukup. Penyerang juga butuh kode yang hanya dipegang target, dan kodenya berumur pendek.
 3b. **Bootstrap (rev 2, B1).** Ada dua keadaan ketika belum ada platform admin ber-MFA yang bisa menerbitkan kode:
-   - **Lingkungan baru:** perintah bootstrap F0 (tabel pengguna kosong, ADR-0003 §3.6c) membuat platform admin pertama **dan** mendaftarkan TOTP-nya langsung di TTY CLI, tanpa lewat admin API. Secret ditampilkan di TTY, lalu dikonfirmasi dengan satu kode.
+   - **Lingkungan baru:** perintah bootstrap F0 (tabel pengguna kosong, ADR-0003 §3.6c) membuat platform admin pertama **dan** mendaftarkan TOTP-nya langsung di TTY CLI, tanpa lewat admin API. Secret ditampilkan di TTY, lalu dikonfirmasi dengan satu kode. (Catatan 2026-11-18: ADR-0013 menambah jalur platform admin pertama dari environment lewat job `migrate`.)
    - **Aktivasi F1 di lingkungan yang sudah berjalan:** perintah `bootstrap-mfa --oleh <username>` hanya bisa dijalankan bila jumlah platform admin ber-MFA = 0. Perintah ini memverifikasi password pelaku (TTY, tanpa echo), lalu mendaftarkan TOTP pelaku di TTY.
    - **Batas kepercayaan:** pada keduanya, kepercayaan bertumpu pada akses `exec` ke container ditambah password, dua hal yang di luar kanal login web. Setiap pemakaian ditulis ke `audit_akses` (`aksi = bootstrap_mfa`, nilai baru) dan memicu alert ke kanal keamanan. Begitu ada satu platform admin ber-MFA, perintah bootstrap menolak berjalan. Admin pertama itu lalu menerbitkan kode pendaftaran untuk pengguna lain (butir 3a).
    - Selama jumlah platform admin ber-MFA masih kurang dari 2 setelah bootstrap, alert §9 butir 6 tetap menyala sampai admin kedua terdaftar.
@@ -235,7 +239,7 @@ Teknologi sudah diputuskan di K-37 dan ADR-0003 §3.6: TOTP RFC 6238, secret die
 6a. **Verifikasi identitas pelaku CLI (rev 2, temuan B2 Hauser).** ADR-0003 §3.6c (F0) menerima `--oleh` sebagai pernyataan, tidak dibuktikan, dan menyebut risiko itu ditutup di F1. ADR ini menutupnya. Di `POOLROUTER_ENV` `poc` dan `prod`, **setiap** perintah CLI yang mengubah pengguna, peran, atau MFA memverifikasi `--oleh` sebelum menulis apa pun:
    - Verifikasi memakai password pelaku dan kode TOTP pelaku, dibaca dari TTY tanpa echo dan tidak pernah dari argumen.
    - Pelaku wajib platform admin aktif yang ber-MFA.
-   - Pembatas login (5 kegagalan per username per 15 menit, Redis) dan anti-replay atomik butir 1 sama dengan jalur web, sehingga satu kode TOTP tidak bisa dipakai dua kali lintas web dan CLI.
+   - Pembatas login (5 kegagalan per username per 15 menit, Redis; semantik slot sekarang di ADR-0011 butir 4) dan anti-replay atomik butir 1 sama dengan jalur web, sehingga satu kode TOTP tidak bisa dipakai dua kali lintas web dan CLI.
    - Kegagalan verifikasi dicatat di audit seperti login gagal, dan perintah berhenti tanpa perubahan.
    - Pengecualiannya hanya perintah bootstrap (butir 3b) dan `reset-mfa-darurat` (butir 6), masing-masing dengan syaratnya sendiri.
    - Di `dev` dan `ci`, perilaku F0 tetap berlaku untuk seed dan uji.
@@ -280,21 +284,29 @@ Rekomendasi tidak mengikat untuk Flik: pertahankan struktur skrip "cek global �
 
 ## 11. Metrik baru (aditif ke ADR-0001 §5a.9)
 
-| Metrik | Jenis | Label | Untuk |
-|---|---|---|---|
-| `poolrouter_anggaran_terpakai`, `poolrouter_anggaran_efektif` | gauge | `upstream_pool_id`, `sumber_anggaran` | US-05B, quota tracker, alert |
-| `poolrouter_pinjaman_total` | counter | `upstream_pool_id`, `downstream_pool_id`, `sumber_anggaran` | Pinjaman masuk/keluar |
-| `poolrouter_aging_total` | counter | `upstream_pool_id` | US-05A |
-| `poolrouter_webhook_menunggu` | gauge | — | Backlog retry |
-| `poolrouter_webhook_total` | counter (F0) | `hasil` (nilai F1 masuk himpunan yang sama) | US-06B |
-| `poolrouter_data_balikan_batch_total` | counter | `hasil` | US-13, M-05 |
-| `poolrouter_data_balikan_tertunda` | gauge | — | DQ-20 |
-| `poolrouter_arsip_job_total` | counter | `hasil` | US-14B |
-| `poolrouter_arsip_tertunda_hari` | gauge | — | Arsip tertinggal |
-| `poolrouter_restore_total` | counter | `hasil` | US-14B |
-| `poolrouter_admin_mfa_aktif` | gauge | — | Alert < 2 (D7) |
-| `poolrouter_mfa_kode_pemulihan_total` | counter | — | Notifikasi pemakaian kode pemulihan (D7) |
-| `poolrouter_ambang_alert` | gauge | `nama` (himpunan tertutup) | D5 butir 3 |
+Tabel ini adalah katalog kebutuhan, bukan daftar metrik yang sudah ada di kode. Kolom "Status emisi" menunjukkan keadaan pada 17 November 2026: "sudah" berarti kode mengeluarkan metrik itu, "belum" berarti kebutuhannya tetap berlaku tetapi tidak ada emisi di kode, sehingga aturan atau panel yang bergantung padanya tidak akan menemukan seri.
+
+| Metrik | Jenis | Label | Untuk | Status emisi |
+|---|---|---|---|---|
+| `poolrouter_anggaran_terpakai`, `poolrouter_anggaran_efektif` | gauge | `upstream_pool_id`, `sumber_anggaran` | US-05B, quota tracker, alert | Belum. Yang ada hanya `poolrouter_kuota_terpakai` dan `poolrouter_kuota_efektif` per `upstream_pool_id` (`backend/crates/core/src/kuota/metrik.rs`), tanpa `sumber_anggaran`. |
+| `poolrouter_pinjaman_total` | counter | `upstream_pool_id`, `downstream_pool_id`, `sumber_anggaran` | Pinjaman masuk/keluar | Sudah (`backend/crates/core/src/kuota/store.rs`, memanggil `pinjaman_total`). |
+| `poolrouter_aging_total` | counter | `upstream_pool_id` | US-05A | Belum. |
+| `poolrouter_webhook_menunggu` | gauge | - | Backlog retry | Belum. |
+| `poolrouter_webhook_total` | counter | `hasil` (nilai F1 masuk himpunan yang sama) | US-06B | Sudah, mulai F1. Controller menaikkannya sekali per percobaan kirim yang sudah menulis baris `webhook_log`, setelah commit (`backend/crates/controller/src/webhook.rs`, `backend/crates/core/src/webhook/metrik.rs`). Lima nilai `hasil`: `terkirim`, `gagal_http`, `gagal_jaringan`, `ditolak_allowlist`, `gagal_internal`. Sebelum itu katalog ADR-0001 menyebutnya tetapi kode belum mengeluarkannya. |
+| `poolrouter_data_balikan_batch_total` | counter | `hasil` | US-13, M-05 | Sudah (`backend/crates/core/src/data_balikan/pengirim_handler.rs`). |
+| `poolrouter_data_balikan_tertunda` | gauge | - | DQ-20 | Sudah (`backend/crates/core/src/data_balikan/penyusun.rs`). |
+| `poolrouter_arsip_job_total` | counter | `hasil` (`selesai`, `dilewati`, `gagal`) | US-14B | Sudah (18 November 2026). Worker menaikkannya sekali per unit arsip, di `JobArsip::jalankan_unit` (`backend/crates/worker/src/arsip.rs`, nama dan label di `backend/crates/core/src/arsip/metrik.rs`). |
+| `poolrouter_arsip_tertunda_hari` | gauge | - | Arsip tertinggal | Sudah. Controller leader mengisinya tiap siklus penjadwal arsip (15 menit): umur dalam hari unit jatuh tempo tertua yang belum selesai, 0 bila tidak ada (`backend/crates/controller/src/arsip_jadwal.rs`). Dibaca lewat join leader seperti gauge job lain; alert `PoolRouterArsipTertunda`. |
+| `poolrouter_restore_total` | counter | `hasil` (`siap`, `gagal`, `kedaluwarsa`) | US-14B | Sudah. Worker restore menaikkan `siap` dan `gagal` per permintaan dan `kedaluwarsa` per restore yang dikedaluwarsakan; controller menaikkan `kedaluwarsa` untuk yang dikedaluwarsakannya. |
+| `poolrouter_admin_mfa_aktif` | gauge | - | Alert < 2 (D7) | Sudah, diisi job `metrik_platform` di controller leader (`backend/crates/controller/src/metrik_platform.rs`). |
+| `poolrouter_mfa_kode_pemulihan_total` | counter | - | Notifikasi pemakaian kode pemulihan (D7) | Sudah (`backend/crates/core/src/admin/mfa/mod.rs`). |
+| `poolrouter_ambang_alert` | gauge | `nama` (himpunan tertutup) | D5 butir 3 | Sudah, diisi job `metrik_platform` di controller leader. |
+| `poolrouter_kredensial_sisa_hari` | gauge | `client_id` | Kredensial kedaluwarsa (D5 butir 4) | Sudah, diisi job `metrik_platform` di controller leader. |
+| `poolrouter_controller_leader` | gauge | - | Menandai controller yang menjadi sumber gauge job | Sudah, diisi penjadwal setiap siklus (`backend/crates/controller/src/jadwal.rs`, `backend/crates/core/src/platform_metrik.rs`). |
+
+`poolrouter_controller_leader` bernilai 1 pada proses yang memegang advisory lock dan menjalankan job pada siklus itu, dan 0 pada proses yang kehilangan lock. Gauge job controller (`poolrouter_dlq_pesan`, `poolrouter_antrean_kedalaman`, `poolrouter_antrean_umur_tertua_seconds`, `poolrouter_kredensial_sisa_hari`, `poolrouter_admin_mfa_aktif`, `poolrouter_ambang_alert`) hanya sah dari controller leader. Controller yang kehilangan lock menimpa gauge itu dengan `NaN`, dan aturan alert serta kueri dasbor membacanya lewat `* on(instance) group_left() (poolrouter_controller_leader == 1)` supaya leader lama tidak menutupi ambang atau menampilkan angka antrean yang beku (`deploy/compose/monitoring/aturan.yml`, `backend/crates/webserver/src/admin/dasbor.rs`).
+
+Tiga metrik di katalog ADR-0001 §5a.9 juga belum dikeluarkan kode: `poolrouter_upstream_duration_seconds`, `poolrouter_reconciler_pulih_total`, dan `poolrouter_audit_akses_total`. `poolrouter_upstream_attempts_total` sudah dikeluarkan (`backend/crates/core/src/upstream_metrik.rs`, dipanggil worker dan jalur sinkron webserver).
 
 ## 12. Delta threat model (masukan untuk revisi TM-0001)
 
@@ -309,6 +321,8 @@ Rekomendasi tidak mengikat untuk Flik: pertahankan struktur skrip "cek global �
 | Alert | Data pribadi di notifikasi | Hanya label yang diizinkan | — |
 
 TM-0001 direvisi Shu bersama hand-off F1, mengikuti aturan ADR-0001 §7.3: ditinjau ulang setiap ada alur atau batas kepercayaan baru.
+
+Catatan 2026-11-17: baris MFA di tabel ini memuat kontrol kode pendaftaran di luar kanal login (§9 butir 3a). Kontrol itu tidak dipakai lagi, dan risiko pendaftaran authenticator oleh pemegang kata sandi dinilai ulang di ADR-0011 (`docs/adr/0011-mfa-opsional-dan-sso-admin.md`) bagian 4 dan 7.
 
 ## 13. Konsekuensi
 
@@ -329,6 +343,20 @@ TM-0001 direvisi Shu bersama hand-off F1, mengikuti aturan ADR-0001 §7.3: ditin
 | F1-T5 | Kanal dan penerima alert (OQ-F1-05) | Platform & SRE bersama BGN | Alert tidak terkirim ke siapa pun |
 | F1-T6 | Urutan R-24 (enkripsi NIK tingkat aplikasi) terhadap go-live arsip | Fitcher bersama Klaus | Objek arsip awal berisi NIK yang hanya dilindungi enkripsi bucket; bila R-24 menyusul, perlu arsip ulang atau penerimaan risiko |
 
+## Amandemen 2026-11-18: dua kredensial bucket untuk arsip (mengubah §8 butir 5)
+
+**Status:** diputuskan owner (rekomendasi disetujui), diterapkan di BE-4. Menggantikan kalimat tentang kredensial di §8 butir 5; butir lain §8 tetap.
+
+**Konteks.** §8 butir 5 menyebut kredensial job arsip dan kredensial restore sebagai dua hal, tetapi implementasi BE-4 memberi worker satu pasang kunci akses bucket untuk dua jalur. Jalur restore hanya membaca; dengan satu pasang kunci yang boleh `PutObject`, bug atau pengambilalihan di jalur restore bisa menulis ke satu-satunya salinan baris yang sudah hilang dari tabel online. Rancangan yang lebih kuat (job arsip tidak bisa membaca, hanya restore yang bisa; kunci publik untuk menyegel dan kunci privat untuk membuka, di dua deployment) bergantung pada pemisahan proses yang belum dibangun.
+
+**Keputusan.**
+1. **Satu proses worker.** Job arsip dan loop restore tetap berjalan di satu proses worker, dengan pool database sendiri-sendiri (`pr_job_arsip`, `pr_restore`) seperti §8 butir 1.
+2. **Dua kredensial bucket yang berbeda.** Jalur arsip memakai `POOLROUTER_ARSIP_JOB_ACCESS_KEY_ID` dan `POOLROUTER_ARSIP_JOB_SECRET_ACCESS_KEY`: `PutObject`, `GetObject`, `HeadObject` (dan `ListBucket` supaya objek yang tidak ada dijawab 404, bukan 403). Jalur restore memakai `POOLROUTER_ARSIP_RESTORE_ACCESS_KEY_ID` dan `POOLROUTER_ARSIP_RESTORE_SECRET_ACCESS_KEY`: `GetObject` dan `HeadObject` saja. **Tidak satu pun boleh `DeleteObject`.** Worker membangun dua klien S3; kode restore hanya menerima trait baca (`PembacaArsip`: `get_range`, `head`), jadi tidak bisa memanggil `put` di tingkat tipe. Konfigurasi menolak kedua pasang bila access key id-nya sama, menolak keduanya di luar worker, dan tetap semua-atau-tidak-sama-sekali (satu variabel arsip terisi berarti semuanya wajib).
+3. **Satu KEK simetris.** `POOLROUTER_ARSIP_KEK` tetap satu untuk dua jalur. Pemisahan asimetris (job arsip hanya bisa menyegel, restore yang bisa membuka) **ditunda**: ia butuh dua deployment (dua proses dengan dua set rahasia), yang bukan bagian BE-4. Worker mendaftarkan sidik KEK (`kek_id`) di basis data pada start pertama (`arsip_kek_sidik`, satu baris, tidak bisa diubah) dan menolak start bila KEK lain datang kemudian, seperti sidik kunci HMAC NIK (§8, migrasi `20261123000002`).
+4. **Versioning bucket adalah jalur pemulihan.** Kebijakan IAM menutup `DeleteObject`, tetapi satu-satunya hal yang membuat objek yang tertimpa atau terhapus lewat jalan lain (kredensial administrator, salah konfigurasi lifecycle) bisa dikembalikan adalah versioning bucket. Maka bagi produksi **gerbang sebelum jalur arsip dinyalakan** adalah: versioning ON, tidak ada `DeleteObject` untuk kedua kredensial (diperiksa dengan kredensial itu sendiri), dan object lock bila platform mendukung (F1-T4). Langkah dan perintah pemeriksaannya ada di `docs/runbook/arsip-log.md`.
+
+**Akibat.** Konfigurasi worker memakai empat variabel kunci akses bucket menggantikan `POOLROUTER_ARSIP_ACCESS_KEY_ID` dan `POOLROUTER_ARSIP_SECRET_ACCESS_KEY` (dihapus; tanpa periode transisi, karena jalur arsip belum pernah dinyalakan di lingkungan bersama). Di dev, `objstore-init` membuat dua pengguna RustFS dengan kebijakan per pengguna lewat API admin RustFS dan memeriksa penegakannya; kunci root RustFS (`POOLROUTER_OBJSTORE_ROOT_*`) hanya dibaca compose. Revisi rancangan asimetris tetap terbuka dan memerlukan ADR sendiri.
+
 ## Rujukan
 
 - PRD v0.4.7 final (SHAA-162), §6, §7, §7a, §9, §11, §12, §13.
@@ -346,5 +374,6 @@ TM-0001 direvisi Shu bersama hand-off F1, mengikuti aturan ADR-0001 §7.3: ditin
 | Rev | Tanggal | Perubahan |
 |---|---|---|
 | 3 | 2026-11-04 | **Final.** Difinalkan Shu sebagai leader Engineering (SHAA-180, `shaal-playbook` bagian 3) setelah konfirmasi Hauser (B1 dan B2 tertutup) dan quality gate Ridley. Catatan non-blocking Ridley dimasukkan: batas kelaparan §3 butir 6 dikoreksi menjadi `(p − 1) × (ambang + 30 detik)` dan intake mengisi `prioritas_diubah_at` awal (§3 butir 2); jendela satu admin sesudah bootstrap dinyatakan eksplisit (§9 butir 6) dan dicatat sebagai risiko sisa (§12); syarat uji statistik tidak flaky ditambahkan ke uji wajib §3. Keputusan D1–D7 tidak berubah |
+| 4 | 2026-12-08 | **Amandemen Dashboard PostgreSQL+Redis & `ekspor_log`:** `getDashboard` membaca agregat lalu lintas, latensi, antrean, webhook, dan data balikan langsung dari PostgreSQL (`v_transaction_log_tersamar`, `v_request_tersamar`, `webhook_log`, `data_balikan_batch`) serta kesehatan akun langsung dari Redis (`pr:sehat:{pool}`) dengan degradasi parsial (`redis_tersedia: false`, tidak lagi 503 bila Prometheus tidak dikonfigurasi). Menambah aksi audit `ekspor_log` pada `audit_akses` (`chk_aksi`, `chk_filter_wajib`) untuk ekspor CSV operasional di `/log` |
 | 2 | 2026-11-04 | Status review, menunggu approve Luca. Review keamanan Hauser: B1, kode pendaftaran di luar kanal login (§9 butir 3a) dan jalur bootstrap eksplisit (butir 3b); B2, verifikasi password + TOTP pelaku untuk semua perintah CLI pengguna/peran/MFA di `poc`/`prod` (butir 6a), dan break-glass dengan dua password admin. Syarat non-blocking dimasukkan: anti-replay atomik, audit dan notifikasi kode pemulihan. Default pemicu data balikan OQ-F1-02c (§6) dan default retensi sementara Luca (§8). Bagian lain tidak berubah |
 | 1 | 2026-11-04 | Versi pertama. D1–D7, dampak ke F0, delta data contract, metrik, delta threat model. Acuan: ADR-0001 rev 15, contract v0.7.10, ADR-0005 F2 (alokasi per rute, skrip F0 tidak diubah, `antre:dp:*` bersama, webhook tetap dikirim saat client nonaktif §3a.5). Final oleh Shu sebagai lead Engineering |

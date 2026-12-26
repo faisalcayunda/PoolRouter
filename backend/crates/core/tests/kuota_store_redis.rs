@@ -12,7 +12,11 @@ use poolrouter_core::kuota::store::{
     HasilToken, ISI_ULANG_PENOLAKAN_MIKRO, KonteksKuota, KuotaRedis, KuotaStore, ModeJendela,
     PermintaanToken,
 };
+use poolrouter_core::rute::sehat::{
+    HasilSehat, KeadaanAkun, KonfigurasiSehat, StatusSehat, TransisiSehat,
+};
 use redis::aio::MultiplexedConnection;
+use std::time::Duration as DurasiStd;
 
 /// The restart phases of `pemulihan_redis` own the Redis between restarts; these
 /// tests flush it, so they only run when no phase is selected.
@@ -581,4 +585,521 @@ async fn metrik_kuota_dicatat_oleh_store() {
     for terlarang in ["req-m", "rt-0"] {
         assert!(!out.contains(terlarang), "label bocor: {terlarang}");
     }
+}
+
+// ---------------------------------------------------------------- kesehatan akun (ADR-0014 D3)
+
+fn transisi(ke: KeadaanAkun, sebab: &'static str) -> Option<TransisiSehat> {
+    Some(TransisiSehat { ke, sebab })
+}
+
+async fn tertutup(store: &KuotaRedis<MultiplexedConnection>, pool: &str) -> StatusSehat {
+    store.baca_sehat(pool).await.unwrap()
+}
+
+/// `catat_sehat` and `baca_sehat` round trip through the real script: the transitions of D3 butir 3 come back typed,
+/// and the state read back is the one the script wrote.
+#[tokio::test]
+#[ignore = "butuh Redis: make -C backend uji-redis"]
+async fn catat_dan_baca_sehat_mengikuti_tabel_d3() {
+    if lewati() {
+        return;
+    }
+    let (mut c, store) = siap().await;
+    let konf = KonfigurasiSehat::bawaan();
+
+    // No key is a closed account with no failures.
+    assert_eq!(
+        tertutup(&store, "akun-a").await,
+        StatusSehat {
+            keadaan: KeadaanAkun::Tertutup,
+            sampai: None,
+            alasan: None,
+            gagal_beruntun: 0
+        }
+    );
+
+    // 429 with Retry-After 7 s: the account rests for 7 s.
+    let sebelum = Utc::now();
+    let t = store
+        .catat_sehat(
+            "akun-a",
+            "r1:1",
+            &HasilSehat::RateLimit {
+                retry_after: Some(DurasiStd::from_secs(7)),
+            },
+            &konf,
+            1000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Istirahat, "rate_limit"));
+    let st = tertutup(&store, "akun-a").await;
+    assert_eq!(st.keadaan, KeadaanAkun::Istirahat);
+    assert_eq!(st.alasan, Some("rate_limit"));
+    let sampai = st.sampai.expect("istirahat has an end");
+    let selisih = (sampai - sebelum).num_milliseconds();
+    assert!(
+        (6_000..=8_500).contains(&selisih),
+        "7 s rest, got {selisih} ms"
+    );
+
+    // A success while resting is a late result: nothing changes and nothing is reported.
+    assert_eq!(
+        store
+            .catat_sehat("akun-a", "r2:1", &HasilSehat::Ok, &konf, 1000)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(tertutup(&store, "akun-a").await, st);
+
+    // hapus_sehat forgets the account (a secret override starts the breaker afresh, D2 butir 9).
+    store.hapus_sehat("akun-a").await.unwrap();
+    assert_eq!(
+        tertutup(&store, "akun-a").await.keadaan,
+        KeadaanAkun::Tertutup
+    );
+    let ada: i64 = redis::cmd("EXISTS")
+        .arg("pr:sehat:{akun-a}")
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(ada, 0);
+    store.hapus_sehat("akun-a").await.unwrap(); // deleting nothing is fine
+
+    // 401 opens at once.
+    let t = store
+        .catat_sehat("akun-b", "r1:1", &HasilSehat::Auth, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Terbuka, "auth"));
+    let st = tertutup(&store, "akun-b").await;
+    assert_eq!(
+        (st.keadaan, st.alasan),
+        (KeadaanAkun::Terbuka, Some("auth"))
+    );
+
+    // Five transient failures: four stay closed and are counted, the fifth opens.
+    for i in 1..=4u32 {
+        let t = store
+            .catat_sehat(
+                "akun-c",
+                &format!("r{i}:1"),
+                &HasilSehat::GagalSementara,
+                &konf,
+                1000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(t, None, "failure {i}");
+        let st = tertutup(&store, "akun-c").await;
+        assert_eq!((st.keadaan, st.gagal_beruntun), (KeadaanAkun::Tertutup, i));
+    }
+    let t = store
+        .catat_sehat("akun-c", "r5:1", &HasilSehat::GagalSementara, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Terbuka, "gagal_beruntun"));
+    let st = tertutup(&store, "akun-c").await;
+    assert_eq!(
+        (st.keadaan, st.alasan, st.gagal_beruntun),
+        (KeadaanAkun::Terbuka, Some("gagal_sementara"), 0)
+    );
+
+    // A success resets the failure count and drops the key.
+    store
+        .catat_sehat("akun-d", "r1:1", &HasilSehat::GagalSementara, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(tertutup(&store, "akun-d").await.gagal_beruntun, 1);
+    store
+        .catat_sehat("akun-d", "r2:1", &HasilSehat::Ok, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(tertutup(&store, "akun-d").await.gagal_beruntun, 0);
+
+    // The provider ran out of quota.
+    let t = store
+        .catat_sehat("akun-e", "r1:1", &HasilSehat::KuotaProvider, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Istirahat, "kuota_provider"));
+    assert_eq!(
+        tertutup(&store, "akun-e").await.alasan,
+        Some("kuota_provider")
+    );
+
+    // A neutral answer changes nothing.
+    assert_eq!(
+        store
+            .catat_sehat("akun-f", "r1:1", &HasilSehat::Netral, &konf, 1000)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+/// The probe of a half-open account: its success closes the breaker, its failure doubles the pause.
+#[tokio::test]
+#[ignore = "butuh Redis: make -C backend uji-redis"]
+async fn probe_setengah_terbuka_menutup_atau_menggandakan() {
+    if lewati() {
+        return;
+    }
+    let (c, store) = siap().await;
+    let konf = KonfigurasiSehat::bawaan();
+    let tanam = |b: u32| {
+        let mut c = c.clone();
+        async move {
+            redis::cmd("DEL")
+                .arg("pr:sehat:{akun-p}")
+                .query_async::<()>(&mut c)
+                .await
+                .unwrap();
+            redis::cmd("HSET")
+                .arg("pr:sehat:{akun-p}")
+                .arg("k")
+                .arg("setengah_terbuka")
+                .arg("s")
+                .arg(1)
+                .arg("g")
+                .arg(0)
+                .arg("b")
+                .arg(b)
+                .arg("a")
+                .arg("gagal_sementara")
+                .arg("p")
+                .arg("probe:1")
+                .query_async::<()>(&mut c)
+                .await
+                .unwrap();
+        }
+    };
+
+    tanam(1).await;
+    assert_eq!(
+        tertutup(&store, "akun-p").await.keadaan,
+        KeadaanAkun::SetengahTerbuka
+    );
+    let t = store
+        .catat_sehat("akun-p", "probe:1", &HasilSehat::Ok, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Tertutup, "probe_berhasil"));
+    assert_eq!(
+        tertutup(&store, "akun-p").await.keadaan,
+        KeadaanAkun::Tertutup
+    );
+
+    tanam(1).await;
+    let sebelum = Utc::now();
+    let t = store
+        .catat_sehat(
+            "akun-p",
+            "probe:1",
+            &HasilSehat::GagalSementara,
+            &konf,
+            1000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Terbuka, "probe_gagal"));
+    let st = tertutup(&store, "akun-p").await;
+    assert_eq!(st.keadaan, KeadaanAkun::Terbuka);
+    let selisih = (st.sampai.unwrap() - sebelum).num_seconds();
+    assert!(
+        (58..=62).contains(&selisih),
+        "second opening is 2 x 30 s, got {selisih} s"
+    );
+
+    // A result of another member is a late one and changes nothing.
+    tanam(1).await;
+    assert_eq!(
+        store
+            .catat_sehat("akun-p", "lain:1", &HasilSehat::GagalSementara, &konf, 1000)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        tertutup(&store, "akun-p").await.keadaan,
+        KeadaanAkun::SetengahTerbuka
+    );
+}
+
+/// Bad arguments never reach Redis, a stale `run_id` is `BelumSiap`, and a state the script could not have written is
+/// an unexpected answer, not a guess.
+#[tokio::test]
+#[ignore = "butuh Redis: make -C backend uji-redis"]
+async fn sehat_menolak_argumen_buruk_dan_state_rusak() {
+    if lewati() {
+        return;
+    }
+    let (mut c, store) = siap().await;
+    let konf = KonfigurasiSehat::bawaan();
+    let sebelum: i64 = redis::cmd("DBSIZE").query_async(&mut c).await.unwrap();
+
+    for jitter in [799, 1201, 0, u32::MAX] {
+        assert!(matches!(
+            store
+                .catat_sehat("akun-x", "r1:1", &HasilSehat::Auth, &konf, jitter)
+                .await,
+            Err(GalatStore::ArgumenTidakSah(_))
+        ));
+    }
+    assert!(matches!(
+        store
+            .catat_sehat("akun{x}", "r1:1", &HasilSehat::Auth, &konf, 1000)
+            .await,
+        Err(GalatStore::ArgumenTidakSah(_))
+    ));
+    assert!(matches!(
+        store
+            .catat_sehat("akun-x", "", &HasilSehat::Auth, &konf, 1000)
+            .await,
+        Err(GalatStore::ArgumenTidakSah(_))
+    ));
+    let nol = KonfigurasiSehat {
+        ambang_gagal_beruntun: 0,
+        ..KonfigurasiSehat::bawaan()
+    };
+    assert!(matches!(
+        store
+            .catat_sehat("akun-x", "r1:1", &HasilSehat::GagalSementara, &nol, 1000)
+            .await,
+        Err(GalatStore::ArgumenTidakSah(_))
+    ));
+    assert!(matches!(
+        store.baca_sehat("akun{x}").await,
+        Err(GalatStore::ArgumenTidakSah(_))
+    ));
+    assert!(matches!(
+        store.hapus_sehat("").await,
+        Err(GalatStore::ArgumenTidakSah(_))
+    ));
+    let sesudah: i64 = redis::cmd("DBSIZE").query_async(&mut c).await.unwrap();
+    assert_eq!(sebelum, sesudah);
+
+    // Not ready: Redis answers `belum_siap`, mapped once like every script.
+    redis::cmd("SET")
+        .arg("pr:siap")
+        .arg("run-id-lain")
+        .query_async::<()>(&mut c)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .catat_sehat("akun-x", "r1:1", &HasilSehat::Auth, &konf, 1000)
+            .await,
+        Err(GalatStore::BelumSiap)
+    ));
+
+    redis::cmd("HSET")
+        .arg("pr:sehat:{akun-y}")
+        .arg("k")
+        .arg("meledak")
+        .query_async::<()>(&mut c)
+        .await
+        .unwrap();
+    // An unknown state is closed (as the Lua gate reads it), never an error; an unknown reason is dropped.
+    let status = store.baca_sehat("akun-y").await.unwrap();
+    assert_eq!(status.keadaan, KeadaanAkun::Tertutup);
+    assert_eq!((status.sampai, status.alasan), (None, None));
+    redis::cmd("HSET")
+        .arg("pr:sehat:{akun-y}")
+        .arg("k")
+        .arg("terbuka")
+        .arg("s")
+        .arg("1793869500000000")
+        .arg("g")
+        .arg("5")
+        .arg("a")
+        .arg("alasan-baru")
+        .query_async::<()>(&mut c)
+        .await
+        .unwrap();
+    let status = store.baca_sehat("akun-y").await.unwrap();
+    assert_eq!(status.keadaan, KeadaanAkun::Terbuka);
+    assert_eq!((status.gagal_beruntun, status.alasan), (5, None));
+    assert!(status.sampai.is_some());
+}
+
+// ---------------------------------------------------------------- skrip _rute (ADR-0014 D4)
+
+/// An account with no health key gets exactly what the F0 scripts give (R-1); an account that rests or is open is refused
+/// with a typed answer and a wait; the first caller after an open period is the one probe.
+#[tokio::test]
+#[ignore = "butuh Redis: make -C backend uji-redis"]
+async fn skrip_rute_menolak_akun_tidak_sehat_dan_meloloskan_satu_probe() {
+    if lewati() {
+        return;
+    }
+    let (mut c, store) = siap().await;
+    let konf = KonfigurasiSehat::bawaan();
+
+    // No key: the same outcome as the F0 scripts, with no probe.
+    let k = ctx("akun-1", 100);
+    let f0 = store
+        .ambil_token(&k, &permintaan("a-1", 10, 60_000_000))
+        .await
+        .unwrap();
+    let rute = store
+        .ambil_token_rute(&ctx("akun-2", 100), &permintaan("a-1", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(f0.diberikan() && rute.hasil.diberikan(), "{f0:?} {rute:?}");
+    assert!(!rute.probe);
+    assert_eq!(
+        store.intake_rute(&k, false, "client-1").await.unwrap(),
+        HasilIntake::Lolos {
+            terpakai: 0,
+            antre: 1
+        }
+    );
+
+    // A rest refuses the token with the time left, and the intake lets the request in.
+    store
+        .catat_sehat(
+            "akun-3",
+            "x:1",
+            &HasilSehat::RateLimit {
+                retry_after: Some(DurasiStd::from_secs(30)),
+            },
+            &konf,
+            1000,
+        )
+        .await
+        .unwrap();
+    let k3 = ctx("akun-3", 100);
+    let h = store
+        .ambil_token_rute(&k3, &permintaan("a-3", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(!h.probe);
+    let HasilToken::AkunIstirahat(st) = &h.hasil else {
+        panic!("expected AkunIstirahat, got {h:?}");
+    };
+    assert!(
+        (25_000_000..=30_000_000).contains(&st.tunggu_mikro),
+        "{st:?}"
+    );
+    assert!(!h.hasil.diberikan());
+    assert_eq!(h.hasil.retry_after_detik(), Some(30));
+    assert_eq!(
+        store.intake_rute(&k3, false, "client-1").await.unwrap(),
+        HasilIntake::Lolos {
+            terpakai: 0,
+            antre: 1
+        },
+        "a rest does not refuse the intake"
+    );
+
+    // An open breaker refuses the token and the intake, and the intake raises no `antre`.
+    store
+        .catat_sehat("akun-4", "x:1", &HasilSehat::Auth, &konf, 1000)
+        .await
+        .unwrap();
+    let k4 = ctx("akun-4", 100);
+    let t = store
+        .ambil_token_rute(&k4, &permintaan("a-4", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(matches!(t.hasil, HasilToken::AkunIstirahat(_)), "{t:?}");
+    for sync in [false, true] {
+        match store.intake_rute(&k4, sync, "client-1").await.unwrap() {
+            HasilIntake::AkunTerbuka { tunggu_mikro } => {
+                assert!(
+                    (290_000_000..=300_000_000).contains(&tunggu_mikro),
+                    "{tunggu_mikro}"
+                )
+            }
+            lain => panic!("expected AkunTerbuka, got {lain:?}"),
+        }
+    }
+    let antre: Option<i64> = redis::cmd("GET")
+        .arg("pr:antre:{akun-4}")
+        .query_async(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(antre, None, "AkunTerbuka leaves antre untouched");
+
+    // Past the open period the first caller is the probe, the next is refused while it runs, and its success closes.
+    redis::cmd("HSET")
+        .arg("pr:sehat:{akun-4}")
+        .arg("s")
+        .arg(1)
+        .query_async::<()>(&mut c)
+        .await
+        .unwrap();
+    let p = store
+        .ambil_token_rute(&k4, &permintaan("a-5", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(p.hasil.diberikan() && p.probe, "{p:?}");
+    assert_eq!(
+        tertutup(&store, "akun-4").await.keadaan,
+        KeadaanAkun::SetengahTerbuka
+    );
+    let q = store
+        .ambil_token_rute(&k4, &permintaan("a-6", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(
+        matches!(q.hasil, HasilToken::AkunIstirahat(_)) && !q.probe,
+        "{q:?}"
+    );
+    let t = store
+        .catat_sehat("akun-4", "a-5:1", &HasilSehat::Ok, &konf, 1000)
+        .await
+        .unwrap();
+    assert_eq!(t, transisi(KeadaanAkun::Tertutup, "probe_berhasil"));
+    let r = store
+        .ambil_token_rute(&k4, &permintaan("a-7", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(r.hasil.diberikan() && !r.probe, "{r:?}");
+}
+
+/// A refusal of the gates of F0 is not turned into a grant by the health state, and a refused candidate probe is not
+/// recorded: health can only refuse (R-2).
+#[tokio::test]
+#[ignore = "butuh Redis: make -C backend uji-redis"]
+async fn skrip_rute_tidak_pernah_memberi_yang_ditolak_gerbang_f0() {
+    if lewati() {
+        return;
+    }
+    let (mut c, store) = siap().await;
+    redis::cmd("HSET")
+        .arg("pr:sehat:{akun-k}")
+        .arg("k")
+        .arg("terbuka")
+        .arg("s")
+        .arg(1)
+        .arg("g")
+        .arg(0)
+        .arg("b")
+        .arg(1)
+        .arg("a")
+        .arg("auth")
+        .query_async::<()>(&mut c)
+        .await
+        .unwrap();
+    let habis = ctx("akun-k", 1);
+    // The one unit of quota is taken by a first call on another route of the same account's quota counters.
+    store
+        .ambil_token(&habis, &permintaan("pertama", 10, 60_000_000))
+        .await
+        .unwrap();
+    let h = store
+        .ambil_token_rute(&habis, &permintaan("kedua", 10, 60_000_000))
+        .await
+        .unwrap();
+    assert!(matches!(h.hasil, HasilToken::KuotaHabis(_)), "{h:?}");
+    assert!(!h.probe);
+    assert_eq!(
+        tertutup(&store, "akun-k").await.keadaan,
+        KeadaanAkun::Terbuka,
+        "no probe was recorded"
+    );
 }

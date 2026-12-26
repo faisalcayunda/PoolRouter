@@ -63,6 +63,25 @@ impl Pekerjaan for PekerjaanHitung {
     }
 }
 
+/// Counts how often the scheduler told it that the lock was lost.
+struct PekerjaanKehilangan {
+    kehilangan: Arc<AtomicUsize>,
+}
+
+impl Pekerjaan for PekerjaanKehilangan {
+    fn nama(&self) -> &'static str {
+        "kehilangan"
+    }
+
+    fn jalankan(&self, _sekarang: DateTime<Utc>) -> KotakFutur<'_, Result<bool, String>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn bukan_leader(&self) {
+        self.kehilangan.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 fn saklar(awal: bool) -> (Arc<AtomicBool>, LeaderSaklar) {
     let memegang = Arc::new(AtomicBool::new(awal));
     (
@@ -111,6 +130,28 @@ async fn bukan_leader_tidak_menjalankan_satu_job_pun() {
     assert!(galat.is_empty());
     // The point of AC-4's second clause: a deposed leader touches nothing.
     assert_eq!(jalan.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn kehilangan_lock_memberi_tahu_setiap_job_dan_leader_tidak() {
+    let (saklar, leader) = saklar(true);
+    let kehilangan = Arc::new(AtomicUsize::new(0));
+    let job = PekerjaanKehilangan {
+        kehilangan: Arc::clone(&kehilangan),
+    };
+
+    let (hasil, _) = satu_siklus(&leader, &[&job], t0()).await;
+    assert_eq!(hasil, HasilSiklus::Jalan);
+    assert_eq!(kehilangan.load(Ordering::SeqCst), 0, "leader tidak ditarik");
+
+    saklar.store(false, Ordering::SeqCst);
+    let (hasil, _) = satu_siklus(&leader, &[&job], t0()).await;
+    assert_eq!(hasil, HasilSiklus::BukanLeader);
+    assert_eq!(
+        kehilangan.load(Ordering::SeqCst),
+        1,
+        "siklus yang kehilangan lock memberi tahu job tepat sekali"
+    );
 }
 
 #[tokio::test]

@@ -11,21 +11,24 @@
 //! mengizinkan SELECT `input_payload` dan `metadata`, jadi tidak ada `RETURNING`
 //! atas dua kolom itu.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use poolrouter_core::retry::ErrorClass;
+use poolrouter_core::rute::StrategiRute;
+use poolrouter_core::rute::sehat::{CacheKonfigurasiSehat, KonfigurasiSehat};
 use poolrouter_core::status_api::StatusInternal;
 use serde_json::Value;
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::aturan::{AturanInput, GalatAturan};
 use super::downstream_sesi::{Fut, GalatDownstream, Hasil, SesiKlien};
 use super::intake::{FieldInputKontrak, FieldMetadataKontrak};
-use crate::api::downstream::HasilElemen;
-use crate::api::enums::JenisObjek;
+use crate::api::admin::ParameterRule;
+use crate::api::enums::ObjectKind;
 
 /// Satu upstream pool rute dari downstream pool endpoint, beserta parameter
 /// kuotanya. Periode dihitung sekali saat rantai dimuat, dari `received_at`
@@ -43,6 +46,9 @@ pub struct PoolRute {
     pub retry_rasio: f64,
     pub retry_min_per_jam: i64,
     pub parameter_dispatch: Value,
+    /// `downstream_pool_rute.prioritas_rute` (1 is tried first under `urutan`) and `bobot` (read under `berbobot`).
+    pub prioritas_rute: i16,
+    pub bobot: i16,
 }
 
 impl PoolRute {
@@ -73,9 +79,11 @@ pub struct RantaiEndpoint {
     pub metadata_rahasia: Vec<String>,
     /// Entitas pertama yang nonaktif, urutan tetap §3a.4: endpoint, downstream
     /// pool, upstream pool (semua rute nonaktif), provider.
-    pub nonaktif: Option<JenisObjek>,
-    /// Upstream pool rute yang aktif, urut `upstream_pool_id`.
+    pub nonaktif: Option<ObjectKind>,
+    /// Upstream pool rute yang aktif (`r.aktif` dan `u.aktif`), urut `upstream_pool_id`.
     pub rute: Vec<PoolRute>,
+    /// `downstream_pool.strategi_rute`: urutan akun bila `rute` lebih dari satu (ADR-0014 D5).
+    pub strategi_rute: StrategiRute,
     pub limiter_burst: i64,
     pub limiter_isi_ulang_mikro: i64,
 }
@@ -134,6 +142,9 @@ pub struct Antrean {
     /// `(idempotency_key, idempotency_fingerprint)`.
     pub idempoten: Option<(String, String)>,
     pub referensi_client: Option<String>,
+    /// Akun yang `antre`-nya sudah dinaikkan intake untuk request ini (`request.antre_upstream_pool_id`, ADR-0014 D7
+    /// butir 1). Dispatcher memindahkannya bila request dikirim lewat akun lain.
+    pub antre_upstream_pool_id: Uuid,
 }
 
 /// Baris yang memegang sebuah `Idempotency-Key`.
@@ -176,7 +187,7 @@ pub enum HasilBatal {
 
 /// Transaksi pertama jalur sync: request `in_flight`, history, dan baris log
 /// dengan `status_akses` NULL, sebelum panggilan upstream (§4).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct MulaiSync {
     pub request_id: Uuid,
     pub kode_transaksi: Uuid,
@@ -192,16 +203,34 @@ pub struct MulaiSync {
     pub request_payload: Option<Value>,
 }
 
-/// Jawaban provider yang sudah dibaca adapter.
+/// Carries the NIK, the whole input and the rendered payload: `Debug` prints the ids only.
+impl std::fmt::Debug for MulaiSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MulaiSync")
+            .field("request_id", &self.request_id)
+            .field("kode_transaksi", &self.kode_transaksi)
+            .field("upstream_pool_id", &self.upstream_pool_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Respons HTTP mentah dari provider beserta bentuk tersimpannya
+/// `{ http_status, content_type?, body }` (mode passthrough).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResponsPassthrough {
+    pub http_status: u16,
+    pub content_type: Option<String>,
+    pub raw_body: Vec<u8>,
+    pub output: Value,
+}
+
+/// Jawaban provider yang sudah dibaca adapter dalam mode passthrough.
 #[derive(Debug, Clone)]
 pub enum HasilPanggilan {
-    Berhasil {
-        http_status: u16,
-        hasil: BTreeMap<String, HasilElemen>,
-    },
+    Berhasil(ResponsPassthrough),
     Gagal {
         kelas: ErrorClass,
-        http_status: Option<u16>,
+        respons: Option<ResponsPassthrough>,
     },
 }
 
@@ -221,7 +250,7 @@ pub struct AkhirSync {
 /// percobaan efektif; kelas lain `provider_error_permanen`.
 pub fn akhir_sync(hasil: &HasilPanggilan) -> AkhirSync {
     match hasil {
-        HasilPanggilan::Berhasil { .. } => AkhirSync {
+        HasilPanggilan::Berhasil(_) => AkhirSync {
             status: StatusInternal::Done,
             failure_reason: None,
             status_akses: "berhasil",
@@ -269,6 +298,36 @@ pub enum TulisSync {
     Kalah(Option<BarisStatus>),
 }
 
+/// Pindah akun sync (ADR-0014 D8 butir 2): percobaan 1 di akun A ditutup dengan hasilnya, percobaan 2 di akun B dibuka, dan
+/// request menunjuk B, dalam satu transaksi.
+#[derive(Clone)]
+pub struct LanjutSync {
+    pub request_id: Uuid,
+    pub kode_lama: Uuid,
+    pub hasil_lama: HasilPanggilan,
+    pub responded_at_lama: DateTime<Utc>,
+    pub duration_ms_lama: i32,
+    pub response_payload_lama: Option<Value>,
+    pub kode_baru: Uuid,
+    pub upstream_pool_id_baru: Uuid,
+    pub requested_at_baru: DateTime<Utc>,
+    pub request_payload_baru: Option<Value>,
+    /// NIK input (16 digit) untuk baris log percobaan 2, seperti `MulaiSync.nik`.
+    pub nik: Option<String>,
+}
+
+/// Carries the NIK and rendered payloads: `Debug` prints the ids only.
+impl std::fmt::Debug for LanjutSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanjutSync")
+            .field("request_id", &self.request_id)
+            .field("kode_lama", &self.kode_lama)
+            .field("kode_baru", &self.kode_baru)
+            .field("upstream_pool_id_baru", &self.upstream_pool_id_baru)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Persistensi operasi downstream. Implementasi produksi: [`PgPermintaan`];
 /// uji router: [`fake::FakePermintaan`].
 pub trait PenyimpanPermintaan: Send + Sync + 'static {
@@ -314,6 +373,23 @@ pub trait PenyimpanPermintaan: Send + Sync + 'static {
     ) -> Fut<'_, Hasil<()>>;
 
     fn selesai_sync(&self, klien: SesiKlien, selesai: SelesaiSync) -> Fut<'_, Hasil<TulisSync>>;
+
+    /// Pindah akun sync, satu transaksi: lengkapi log percobaan 1 (`WHERE status_akses IS NULL`), sisipkan log percobaan 2,
+    /// dan `UPDATE request SET attempt_count = 2, upstream_pool_id = B WHERE status = 'in_flight' AND attempt_count = 1`.
+    /// Semua atau tidak sama sekali: nol baris di salah satu compare-and-set (reconciler menang) membatalkan transaksi dan
+    /// menjawab `Kalah`; slot akun A baru boleh dilepas sesudah `Ditulis`, supaya slot dilepas setelah log lengkap (§5a.1).
+    fn lanjut_sync(
+        &self,
+        klien: SesiKlien,
+        rantai: Arc<RantaiEndpoint>,
+        lanjut: LanjutSync,
+    ) -> Fut<'_, Hasil<TulisSync>>;
+
+    /// Settings of the account health recorder (ADR-0014 D3 butir 4). The default is the seeded defaults, which is what an
+    /// in-memory store has; [`PgPermintaan`] reads `konfigurasi_platform` through a 30 s cache.
+    fn konfigurasi_sehat(&self) -> Fut<'_, KonfigurasiSehat> {
+        Box::pin(async { KonfigurasiSehat::bawaan() })
+    }
 }
 
 fn layanan<E>(_: E) -> GalatDownstream {
@@ -325,10 +401,8 @@ fn status_internal(teks: &str) -> Hasil<StatusInternal> {
         .map_err(|_| GalatDownstream::Layanan)
 }
 
-/// Nama `{{input.NAMA}}` di template body provider: kontrak input endpoint
-/// menurut ADR-0002 rev 5 D6. Parameter `{{endpoint.*}}`, `{{secret.*}}`, dan
-/// `{{system.*}}` bukan bagian kontrak input client.
-pub fn field_input_dari_template(template: &str) -> Vec<FieldInputKontrak> {
+/// Nama `{{input.NAMA}}` di template body provider, urut kemunculan pertama.
+fn nama_input_dari_template(template: &str) -> Vec<String> {
     let mut nama: Vec<String> = Vec::new();
     let mut sisa = template;
     while let Some(i) = sisa.find("{{") {
@@ -343,26 +417,96 @@ pub fn field_input_dari_template(template: &str) -> Vec<FieldInputKontrak> {
         }
         sisa = &sisa[j + 2..];
     }
-    nama.into_iter()
-        .map(|nama| FieldInputKontrak {
-            nama,
-            tipe: "string".to_owned(),
-            // Elemen yang tidak dikirim dihilangkan dari output (ADR-0002 P-1),
-            // jadi tidak ada elemen yang wajib dari sisi kontrak input.
-            wajib: false,
+    nama
+}
+
+/// Kontrak input endpoint menurut ADR-0002 rev 5 D6 (amandemen 2026-11-20):
+/// nama `{{input.NAMA}}` di template body provider, digabung dengan parameter
+/// provider bernama sama. `wajib` dan aturan validasi berasal dari parameter itu;
+/// elemen tanpa parameter (atau tanpa kunci `parameters` pada dokumen lama)
+/// opsional dan tanpa aturan. Parameter `{{endpoint.*}}`, `{{secret.*}}`, dan
+/// `{{system.*}}` bukan bagian kontrak input client.
+///
+/// Aturan yang tidak bisa dikompilasi adalah galat konfigurasi, bukan "tanpa
+/// aturan": pemanggil harus gagal tertutup.
+pub fn field_input_dari_dokumen(dokumen: &Value) -> Result<Vec<FieldInputKontrak>, GalatAturan> {
+    let template = dokumen
+        .get("body_template")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let parameter: Vec<ParameterRule> = match dokumen.get("parameters") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| GalatAturan("dokumen provider: `parameters` tidak terbaca".to_owned()))?,
+    };
+    nama_input_dari_template(template)
+        .into_iter()
+        .map(|nama| {
+            let p = parameter.iter().find(|p| p.nama == nama);
+            let aturan = p
+                .and_then(|p| p.rule.as_ref())
+                .map(|r| AturanInput::dari_rule(&nama, r))
+                .transpose()?;
+            Ok(FieldInputKontrak {
+                nama,
+                tipe: "string".to_owned(),
+                // Elemen yang tidak dikirim dirender "" dan dibuang dari output
+                // (ADR-0002 P-1); hanya parameter bertanda wajib yang harus ada.
+                wajib: p.is_some_and(|p| p.wajib),
+                aturan,
+            })
         })
         .collect()
 }
+
+/// Kontrak input yang sudah dikompilasi per `(provider_id, versi)`. Versi
+/// konfigurasi provider tidak pernah berubah (trigger
+/// `provider_config_versi_immutable`), jadi entri tidak pernah basi.
+type CacheKontrak = Mutex<HashMap<(Uuid, i32), Vec<FieldInputKontrak>>>;
 
 /// PostgreSQL, sebagai `pr_api`.
 #[derive(Clone)]
 pub struct PgPermintaan {
     pool: PgPool,
+    kontrak: Arc<CacheKontrak>,
+    sehat: Arc<CacheKonfigurasiSehat>,
 }
 
 impl PgPermintaan {
     pub fn baru(pool: PgPool) -> Arc<Self> {
-        Arc::new(Self { pool })
+        Arc::new(Self {
+            pool,
+            kontrak: Arc::default(),
+            sehat: Arc::default(),
+        })
+    }
+
+    /// Kontrak input versi provider ini; regex dikompilasi sekali per versi.
+    fn field_input(
+        &self,
+        provider_id: Uuid,
+        versi: i32,
+        dokumen: &Value,
+    ) -> Hasil<Vec<FieldInputKontrak>> {
+        let kunci = (provider_id, versi);
+        if let Some(ada) = self
+            .kontrak
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&kunci)
+        {
+            return Ok(ada.clone());
+        }
+        let field = field_input_dari_dokumen(dokumen).map_err(|e| {
+            tracing::error!(%provider_id, versi, error = %e,
+                "downstream: aturan parameter provider tidak bisa dipakai");
+            GalatDownstream::Layanan
+        })?;
+        self.kontrak
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kunci, field.clone());
+        Ok(field)
     }
 
     async fn muat_rantai_dalam(
@@ -376,7 +520,7 @@ impl PgPermintaan {
                     e.provider_id, p.aktif AS provider_aktif, p.config_versi_aktif AS provider_versi, \
                     p.wajib_log_nik, pcv.dokumen AS provider_dokumen, pcv.log_mode AS provider_log_mode, \
                     ecv.log_mode AS endpoint_log_mode, d.downstream_pool_id, d.aktif AS pool_aktif, \
-                    d.prioritas, d.ttl_antrean_detik, c.limiter_penolakan_burst, \
+                    d.prioritas, d.ttl_antrean_detik, d.strategi_rute, c.limiter_penolakan_burst, \
                     c.limiter_penolakan_isi_ulang_per_detik::float8 AS limiter_isi \
                FROM client_endpoint ce \
                JOIN downstream_endpoint e ON e.downstream_endpoint_id = ce.downstream_endpoint_id \
@@ -426,6 +570,10 @@ impl PgPermintaan {
         let ttl: i32 = b.try_get("ttl_antrean_detik").map_err(layanan)?;
         let burst: i32 = b.try_get("limiter_penolakan_burst").map_err(layanan)?;
         let isi: f64 = b.try_get("limiter_isi").map_err(layanan)?;
+        // The column has a CHECK, so an unknown value is a schema this build does not know: fail closed.
+        let strategi_rute =
+            StrategiRute::dari_kolom(&b.try_get::<String, _>("strategi_rute").map_err(layanan)?)
+                .ok_or(GalatDownstream::Layanan)?;
 
         let meta = sqlx::query(
             "SELECT nama_field, wajib, nilai_diizinkan, klasifikasi \
@@ -460,7 +608,8 @@ impl PgPermintaan {
                     u.porsi_sync_maks::float8 AS porsi_sync_maks, u.retry_rasio::float8 AS retry_rasio, \
                     u.retry_min_per_jam, u.jendela_kuota, u.parameter_dispatch, \
                     u.reset_kuota_jam, u.reset_kuota_zona, u.reset_kuota_berlaku_mulai, \
-                    u.reset_kuota_jam_berikut, u.reset_kuota_zona_berikut \
+                    u.reset_kuota_jam_berikut, u.reset_kuota_zona_berikut, \
+                    r.aktif AS rute_aktif, r.prioritas_rute, r.bobot \
                FROM downstream_pool_rute r \
                JOIN upstream_pool u ON u.upstream_pool_id = r.upstream_pool_id \
               WHERE r.downstream_pool_id = $1 \
@@ -472,7 +621,10 @@ impl PgPermintaan {
         .map_err(layanan)?;
         let mut rute = Vec::new();
         for r in &baris_rute {
-            if !r.try_get::<bool, _>("aktif").map_err(layanan)? {
+            // A route is active when its own switch and its account are both on (ADR-0014 D1 butir 4).
+            if !r.try_get::<bool, _>("aktif").map_err(layanan)?
+                || !r.try_get::<bool, _>("rute_aktif").map_err(layanan)?
+            {
                 continue;
             }
             // Fungsi periode yang sama dengan rebuild dan snapshot, supaya kunci
@@ -496,28 +648,28 @@ impl PgPermintaan {
                     .try_get::<Json<Value>, _>("parameter_dispatch")
                     .map_err(layanan)?
                     .0,
+                prioritas_rute: r.try_get("prioritas_rute").map_err(layanan)?,
+                bobot: r.try_get("bobot").map_err(layanan)?,
             });
         }
 
         let nonaktif = if !endpoint_aktif {
-            Some(JenisObjek::Endpoint)
+            Some(ObjectKind::Endpoint)
         } else if !pool_aktif {
-            Some(JenisObjek::DownstreamPool)
+            Some(ObjectKind::DownstreamPool)
         } else if rute.is_empty() {
-            Some(JenisObjek::UpstreamPool)
+            Some(ObjectKind::UpstreamPool)
         } else if !provider_aktif {
-            Some(JenisObjek::Provider)
+            Some(ObjectKind::Provider)
         } else {
             None
         };
 
-        let template = dokumen
-            .get("body_template")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let provider_id: Uuid = b.try_get("provider_id").map_err(layanan)?;
+        let field_input = self.field_input(provider_id, provider_versi, &dokumen)?;
         Ok(Some(RantaiEndpoint {
             endpoint_id: endpoint,
-            provider_id: b.try_get("provider_id").map_err(layanan)?,
+            provider_id,
             downstream_pool_id,
             prioritas: b.try_get("prioritas").map_err(layanan)?,
             ttl_antrean_detik: i64::from(ttl),
@@ -525,11 +677,12 @@ impl PgPermintaan {
             endpoint_config_version: endpoint_versi,
             log_mode: endpoint_log_mode.unwrap_or(provider_log_mode),
             wajib_log_nik: b.try_get("wajib_log_nik").map_err(layanan)?,
-            field_input: field_input_dari_template(template),
+            field_input,
             field_metadata,
             metadata_rahasia,
             nonaktif,
             rute,
+            strategi_rute,
             limiter_burst: i64::from(burst),
             limiter_isi_ulang_mikro: isi_ulang_mikro(isi),
         }))
@@ -636,9 +789,9 @@ impl PgPermintaan {
                downstream_pool_id, provider_id, provider_config_version, endpoint_config_version, \
                mode, prioritas, prioritas_efektif, status, idempotency_key, idempotency_fingerprint, \
                referensi_client, input_payload, metadata, received_at, ttl_expires_at, dispatch_key, \
-               attempt_count) \
+               antre_upstream_pool_id, attempt_count) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'async', $9, $9, 'queued', $10, $11, $12, $13, \
-                     $14, $15, $16, $17, 0) \
+                     $14, $15, $16, $17, $18, 0) \
              ON CONFLICT (client_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING \
              RETURNING request_id",
         )
@@ -659,6 +812,7 @@ impl PgPermintaan {
         .bind(a.received_at)
         .bind(ttl)
         .bind(a.dispatch_key)
+        .bind(a.antre_upstream_pool_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
@@ -845,43 +999,95 @@ impl PgPermintaan {
         tx.commit().await.map_err(layanan)
     }
 
-    async fn selesai_sync_dalam(&self, klien: SesiKlien, s: SelesaiSync) -> Hasil<TulisSync> {
-        let akhir = akhir_sync(&s.hasil);
-        let (http, output) = match &s.hasil {
-            HasilPanggilan::Berhasil { http_status, hasil } => (
-                Some(i32::from(*http_status)),
-                Some(serde_json::to_value(hasil).map_err(layanan)?),
-            ),
-            // R-07: kegagalan TLS tidak punya respons HTTP.
-            HasilPanggilan::Gagal {
-                kelas: ErrorClass::Tls,
-                ..
-            } => (None, None),
-            HasilPanggilan::Gagal { http_status, .. } => (http_status.map(i32::from), None),
-        };
+    async fn lanjut_sync_dalam(
+        &self,
+        klien: SesiKlien,
+        rantai: &RantaiEndpoint,
+        l: LanjutSync,
+    ) -> Hasil<TulisSync> {
+        let (http, _) = http_dan_output(&l.hasil_lama);
         let mut tx = self.pool.begin().await.map_err(layanan)?;
-        // Log dulu, dengan predikat R-03: respons terlambat tidak menimpa
-        // `tidak_diketahui` dari reconciler.
-        sqlx::query(
-            "UPDATE transaction_log \
-                SET responded_at = $2, duration_ms = $3, status_akses = $4, error_class = $5, \
-                    provider_http_status = $6, response_payload = $7 \
-              WHERE kode_transaksi = $1 AND status_akses IS NULL",
+        let lengkap = lengkapi_log(
+            &mut tx,
+            l.kode_lama,
+            l.responded_at_lama,
+            l.duration_ms_lama,
+            &l.hasil_lama,
+            http,
+            l.response_payload_lama.as_ref(),
         )
-        .bind(s.kode_transaksi)
-        // `chk_tls`/R-07: tanpa respons HTTP, `responded_at` NULL.
-        .bind(http.is_some().then_some(s.responded_at))
-        .bind(s.duration_ms.max(0))
-        .bind(akhir.status_akses)
-        .bind(akhir.error_class)
-        .bind(http)
-        .bind(s.response_payload.clone().map(Json))
+        .await?;
+        if lengkap != 1 {
+            // Reconciler sudah menutup percobaan 1: tidak ada yang ditulis.
+            tx.rollback().await.map_err(layanan)?;
+            return Ok(TulisSync::Kalah(
+                self.status_dalam(klien, l.request_id).await?,
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO transaction_log (kode_transaksi, request_id, attempt_no, provider_id, \
+               upstream_pool_id, client_id, downstream_endpoint_id, provider_config_version, \
+               endpoint_config_version, nik, requested_at, log_mode, request_payload, worker_id) \
+             VALUES ($1, $2, 2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'webserver')",
+        )
+        .bind(l.kode_baru)
+        .bind(l.request_id)
+        .bind(rantai.provider_id)
+        .bind(l.upstream_pool_id_baru)
+        .bind(klien.client_id)
+        .bind(rantai.endpoint_id)
+        .bind(rantai.provider_config_version)
+        .bind(rantai.endpoint_config_version)
+        .bind(l.nik.as_deref())
+        .bind(l.requested_at_baru)
+        .bind(rantai.log_mode.as_str())
+        .bind(l.request_payload_baru.map(Json))
         .execute(&mut *tx)
         .await
         .map_err(|e| {
-            tracing::error!(error = %ringkas(&e), "downstream: log sync gagal dilengkapi");
+            tracing::error!(error = %ringkas(&e), "downstream: insert log percobaan 2 gagal");
             GalatDownstream::Layanan
         })?;
+        let pindah = sqlx::query(
+            "UPDATE request SET attempt_count = 2, upstream_pool_id = $2 \
+              WHERE request_id = $1 AND status = 'in_flight' AND attempt_count = 1",
+        )
+        .bind(l.request_id)
+        .bind(l.upstream_pool_id_baru)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %ringkas(&e), "downstream: request gagal dipindah ke akun kedua");
+            GalatDownstream::Layanan
+        })?
+        .rows_affected();
+        if pindah != 1 {
+            tx.rollback().await.map_err(layanan)?;
+            return Ok(TulisSync::Kalah(
+                self.status_dalam(klien, l.request_id).await?,
+            ));
+        }
+        tx.commit().await.map_err(layanan)?;
+        Ok(TulisSync::Ditulis)
+    }
+
+    async fn selesai_sync_dalam(&self, klien: SesiKlien, s: SelesaiSync) -> Hasil<TulisSync> {
+        let akhir = akhir_sync(&s.hasil);
+        let (http, output) = http_dan_output(&s.hasil);
+        let mut tx = self.pool.begin().await.map_err(layanan)?;
+        // Log dulu, dengan predikat R-03: respons terlambat tidak menimpa
+        // `tidak_diketahui` dari reconciler.
+        lengkapi_log(
+            &mut tx,
+            s.kode_transaksi,
+            s.responded_at,
+            s.duration_ms,
+            &s.hasil,
+            http,
+            s.response_payload.as_ref(),
+        )
+        .await?;
+        let sumber = output_sumber(&akhir, output.is_some());
         let menang: Option<Uuid> = sqlx::query_scalar(
             "UPDATE request \
                 SET status = $2, completed_at = $3, final_kode_transaksi = $4, \
@@ -895,7 +1101,7 @@ impl PgPermintaan {
         .bind(s.kode_transaksi)
         .bind(output.map(Json))
         .bind(akhir.failure_reason)
-        .bind(output_sumber(&akhir))
+        .bind(sumber)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| {
@@ -924,8 +1130,60 @@ impl PgPermintaan {
     }
 }
 
-fn output_sumber(akhir: &AkhirSync) -> Option<&'static str> {
-    (akhir.status == StatusInternal::Done).then_some("provider")
+/// Kode HTTP provider dan `output_payload` passthrough dari satu hasil panggilan.
+fn http_dan_output(hasil: &HasilPanggilan) -> (Option<i32>, Option<Value>) {
+    match hasil {
+        HasilPanggilan::Berhasil(r) => (Some(i32::from(r.http_status)), Some(r.output.clone())),
+        // R-07: kegagalan TLS tidak punya respons HTTP.
+        HasilPanggilan::Gagal {
+            kelas: ErrorClass::Tls,
+            ..
+        }
+        | HasilPanggilan::Gagal { respons: None, .. } => (None, None),
+        HasilPanggilan::Gagal {
+            respons: Some(r), ..
+        } => (Some(i32::from(r.http_status)), Some(r.output.clone())),
+    }
+}
+
+/// Melengkapi baris log satu percobaan sync dengan predikat R-03 (`status_akses IS NULL`). Mengembalikan jumlah baris
+/// yang diubah: nol berarti reconciler sudah menutupnya.
+async fn lengkapi_log(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    kode_transaksi: Uuid,
+    responded_at: DateTime<Utc>,
+    duration_ms: i32,
+    hasil: &HasilPanggilan,
+    http: Option<i32>,
+    response_payload: Option<&Value>,
+) -> Hasil<u64> {
+    let akhir = akhir_sync(hasil);
+    sqlx::query(
+        "UPDATE transaction_log \
+            SET responded_at = $2, duration_ms = $3, status_akses = $4, error_class = $5, \
+                provider_http_status = $6, response_payload = $7, provider_response_code = $8 \
+          WHERE kode_transaksi = $1 AND status_akses IS NULL",
+    )
+    .bind(kode_transaksi)
+    // `chk_tls`/R-07: tanpa respons HTTP, `responded_at` NULL.
+    .bind(http.is_some().then_some(responded_at))
+    .bind(duration_ms.max(0))
+    .bind(akhir.status_akses)
+    .bind(akhir.error_class)
+    .bind(http)
+    .bind(response_payload.cloned().map(Json))
+    .bind(None::<&str>)
+    .execute(&mut **tx)
+    .await
+    .map(|r| r.rows_affected())
+    .map_err(|e| {
+        tracing::error!(error = %ringkas(&e), "downstream: log sync gagal dilengkapi");
+        GalatDownstream::Layanan
+    })
+}
+
+fn output_sumber(akhir: &AkhirSync, ada_output: bool) -> Option<&'static str> {
+    (ada_output || akhir.status == StatusInternal::Done).then_some("provider")
 }
 
 /// Isi ulang limiter penolakan dalam mikrodetik per token, dari kolom
@@ -1003,8 +1261,21 @@ impl PenyimpanPermintaan for PgPermintaan {
         Box::pin(async move { self.mulai_sync_dalam(klien, &rantai, mulai).await })
     }
 
+    fn konfigurasi_sehat(&self) -> Fut<'_, KonfigurasiSehat> {
+        Box::pin(async move { self.sehat.baca(&self.pool).await })
+    }
+
     fn selesai_sync(&self, klien: SesiKlien, selesai: SelesaiSync) -> Fut<'_, Hasil<TulisSync>> {
         Box::pin(async move { self.selesai_sync_dalam(klien, selesai).await })
+    }
+
+    fn lanjut_sync(
+        &self,
+        klien: SesiKlien,
+        rantai: Arc<RantaiEndpoint>,
+        lanjut: LanjutSync,
+    ) -> Fut<'_, Hasil<TulisSync>> {
+        Box::pin(async move { self.lanjut_sync_dalam(klien, &rantai, lanjut).await })
     }
 }
 
@@ -1032,6 +1303,8 @@ pub mod fake {
         pub output: Option<Value>,
         pub history: Vec<StatusInternal>,
         pub log: Vec<(Uuid, Option<&'static str>)>,
+        /// Booking `antre` intake async (`request.antre_upstream_pool_id`).
+        pub antre_upstream_pool_id: Option<Uuid>,
     }
 
     #[derive(Default)]
@@ -1112,6 +1385,7 @@ pub mod fake {
             output: None,
             history: vec![status],
             log: Vec::new(),
+            antre_upstream_pool_id: None,
         }
     }
 
@@ -1205,6 +1479,7 @@ pub mod fake {
                 b.idempoten = a.idempoten;
                 b.input = Some(a.input);
                 b.metadata = a.metadata;
+                b.antre_upstream_pool_id = Some(a.antre_upstream_pool_id);
                 semua.insert(a.request_id, b);
                 Ok(HasilAntre::Baru)
             })
@@ -1272,6 +1547,36 @@ pub mod fake {
             })
         }
 
+        fn lanjut_sync(
+            &self,
+            klien: SesiKlien,
+            _rantai: Arc<RantaiEndpoint>,
+            l: LanjutSync,
+        ) -> Fut<'_, Hasil<TulisSync>> {
+            Box::pin(async move {
+                self.cek()?;
+                let akhir = akhir_sync(&l.hasil_lama);
+                let mut semua = self.baris.lock().unwrap();
+                let Some(b) = semua
+                    .get_mut(&l.request_id)
+                    .filter(|b| b.client_id == klien.client_id)
+                else {
+                    return Ok(TulisSync::Kalah(None));
+                };
+                if b.status != StatusInternal::InFlight || b.attempt_count != 1 {
+                    return Ok(TulisSync::Kalah(Some(Self::status_baris(l.request_id, b))));
+                }
+                for entri in &mut b.log {
+                    if entri.0 == l.kode_lama && entri.1.is_none() {
+                        entri.1 = Some(akhir.status_akses);
+                    }
+                }
+                b.log.push((l.kode_baru, None));
+                b.attempt_count = 2;
+                Ok(TulisSync::Ditulis)
+            })
+        }
+
         fn selesai_sync(&self, klien: SesiKlien, s: SelesaiSync) -> Fut<'_, Hasil<TulisSync>> {
             Box::pin(async move {
                 self.cek()?;
@@ -1293,9 +1598,7 @@ pub mod fake {
                 }
                 b.status = akhir.status;
                 b.failure_reason = akhir.failure_reason.map(str::to_owned);
-                if let HasilPanggilan::Berhasil { hasil, .. } = &s.hasil {
-                    b.output = serde_json::to_value(hasil).ok();
-                }
+                b.output = http_dan_output(&s.hasil).1;
                 b.history.push(akhir.status);
                 Ok(TulisSync::Ditulis)
             })
@@ -1306,24 +1609,107 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn debug_mulai_sync_tidak_memuat_nik_input_atau_payload() {
+        let m = MulaiSync {
+            request_id: Uuid::nil(),
+            kode_transaksi: Uuid::nil(),
+            upstream_pool_id: Uuid::nil(),
+            received_at: Utc::now(),
+            requested_at: Utc::now(),
+            input: serde_json::json!({ "NIK": "0000000000000001" }),
+            metadata: serde_json::json!({ "rahasia": "METADATA-RAHASIA" }),
+            nik: Some("0000000000000001".to_owned()),
+            referensi_client: Some("REF-CLIENT".to_owned()),
+            request_payload: Some(serde_json::json!({ "NIK": "0000000000000001" })),
+        };
+        let teks = format!("{m:?}");
+        for rahasia in ["0000000000000001", "METADATA-RAHASIA", "REF-CLIENT"] {
+            assert!(!teks.contains(rahasia), "{rahasia}: {teks}");
+        }
+    }
 
     #[test]
     fn kontrak_input_hanya_dari_namespace_input() {
         let t = "{\"NIK\":\"{{input.NIK}}\",\"NAMA_LGKP\":\"{{ input.NAMA_LGKP }}\",\
                  \"TRESHOLD\":\"{{endpoint.TRESHOLD}}\",\"USER_ID\":\"{{secret.USER_ID}}\",\
                  \"transactionId\":\"{{system.kode_transaksi}}\",\"x\":\"{{input.NIK}}\"}";
-        let nama: Vec<String> = field_input_dari_template(t)
+        let nama: Vec<String> = field_input_dari_dokumen(&json!({"body_template": t}))
+            .unwrap()
             .into_iter()
             .map(|f| f.nama)
             .collect();
         assert_eq!(nama, vec!["NIK".to_owned(), "NAMA_LGKP".to_owned()]);
     }
 
+    fn dokumen_kontrak(parameters: Value) -> Value {
+        json!({
+            "body_template": "{\"NIK\":\"{{input.NIK}}\",\"NAMA_LGKP\":\"{{input.NAMA_LGKP}}\",\
+                              \"TRESHOLD\":\"{{endpoint.TRESHOLD}}\"}",
+            "parameters": parameters
+        })
+    }
+
+    #[test]
+    fn wajib_kontrak_input_berasal_dari_parameter() {
+        let d = dokumen_kontrak(json!([
+            {"nama": "NIK", "wajib": true},
+            {"nama": "NAMA_LGKP"},
+            {"nama": "TRESHOLD", "wajib": true}
+        ]));
+        let f = field_input_dari_dokumen(&d).unwrap();
+        let ringkas: Vec<(&str, bool)> = f.iter().map(|x| (x.nama.as_str(), x.wajib)).collect();
+        // `TRESHOLD` wajib, tetapi bukan elemen `input.*`, jadi tidak ikut kontrak.
+        assert_eq!(ringkas, [("NIK", true), ("NAMA_LGKP", false)]);
+    }
+
+    #[test]
+    fn dokumen_tanpa_parameter_atau_tanpa_wajib_membaca_opsional() {
+        // Dokumen lama: tanpa kunci `wajib`, atau tanpa kunci `parameters`.
+        // NIK tidak ditandai otomatis (keputusan pemilik): admin yang memilih.
+        for d in [
+            dokumen_kontrak(json!([{"nama": "NIK"}, {"nama": "NAMA_LGKP"}])),
+            dokumen_kontrak(json!([])),
+            dokumen_kontrak(Value::Null),
+            json!({"body_template": "{{input.NIK}} {{input.NAMA_LGKP}}"}),
+        ] {
+            let f = field_input_dari_dokumen(&d).unwrap();
+            assert_eq!(f.len(), 2, "{d}");
+            assert!(f.iter().all(|x| !x.wajib && x.aturan.is_none()), "{d}");
+        }
+    }
+
+    #[test]
+    fn aturan_parameter_dikompilasi_ke_elemen_dan_yang_rusak_menjadi_galat() {
+        let d = dokumen_kontrak(json!([
+            {"nama": "NIK", "wajib": true, "rule": {"jenis": "regex", "pola": "\\d{16}"}},
+            {"nama": "NAMA_LGKP"}
+        ]));
+        let f = field_input_dari_dokumen(&d).unwrap();
+        assert!(f[0].aturan.is_some());
+        assert!(f[1].aturan.is_none());
+
+        let rusak = dokumen_kontrak(json!([
+            {"nama": "NIK", "rule": {"jenis": "regex", "pola": "rahasia("}}
+        ]));
+        let e = field_input_dari_dokumen(&rusak).unwrap_err();
+        assert!(!e.to_string().contains("rahasia"), "{e}");
+        // Aturan pada parameter yang bukan elemen input tidak dikompilasi.
+        let tak_dipakai = dokumen_kontrak(json!([
+            {"nama": "TRESHOLD", "rule": {"jenis": "regex", "pola": "("}}
+        ]));
+        assert!(field_input_dari_dokumen(&tak_dipakai).is_ok());
+        // `parameters` yang bukan daftar parameter juga galat, bukan "kosong".
+        assert!(field_input_dari_dokumen(&dokumen_kontrak(json!("x"))).is_err());
+    }
+
     #[test]
     fn akhir_sync_mengikuti_tabel_adr() {
         let gagal = |kelas| HasilPanggilan::Gagal {
             kelas,
-            http_status: None,
+            respons: None,
         };
         assert_eq!(
             akhir_sync(&gagal(ErrorClass::Timeout)).failure_reason,
@@ -1356,10 +1742,12 @@ mod tests {
             akhir_sync(&gagal(ErrorClass::AuthDitolak)).status_akses,
             "gagal_provider"
         );
-        let ok = akhir_sync(&HasilPanggilan::Berhasil {
+        let ok = akhir_sync(&HasilPanggilan::Berhasil(ResponsPassthrough {
             http_status: 200,
-            hasil: BTreeMap::new(),
-        });
+            content_type: Some("application/json".to_owned()),
+            raw_body: b"{}".to_vec(),
+            output: json!({"http_status": 200, "content_type": "application/json", "body": {}}),
+        }));
         assert_eq!(ok.status, StatusInternal::Done);
         assert_eq!(ok.status_akses, "berhasil");
     }
@@ -1384,6 +1772,8 @@ mod tests {
             retry_rasio: 0.1,
             retry_min_per_jam: 20,
             parameter_dispatch: Value::Null,
+            prioritas_rute: 1,
+            bobot: 1,
         };
         assert_eq!(r.kuota_efektif(), 990);
         r.kuota_harian = 1;

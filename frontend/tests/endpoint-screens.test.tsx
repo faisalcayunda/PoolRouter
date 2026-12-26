@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { i18n } from 'i18next';
 import type { ReactNode } from 'react';
@@ -32,6 +32,7 @@ const POOLS = [{ downstream_pool_id: POOL_ID, nama: 'pool-contoh' }] as unknown 
 
 const ENDPOINT: Endpoint = {
   endpoint_id: '00000000-0000-4000-8000-0000000000c1',
+  nama: 'Verifikasi NIK MPM',
   provider_id: PROVIDER_ID,
   downstream_pool_id: POOL_ID,
   parameter_literal: { TRESHOLD: '90' },
@@ -61,6 +62,7 @@ const ENDPOINT: Endpoint = {
 const INACTIVE: Endpoint = {
   ...ENDPOINT,
   endpoint_id: '00000000-0000-4000-8000-0000000000c2',
+  nama: 'Verifikasi NIK LKS',
   provider_id: PROVIDER_FULL_ID,
   aktif: false,
   endpoint_config_version: 1,
@@ -128,22 +130,25 @@ describe('S04b daftar endpoint', () => {
     asRole('platform_admin', <EndpointListScreen client={client} />);
 
     const table = within(await screen.findByRole('table'));
-    const active = within(table.getByText('provider-metadata').closest('tr')!);
+    const active = within(table.getByText('Verifikasi NIK MPM').closest('tr')!);
+    // nama first, provider name as secondary text under it (DESIGN.md, Endpoint disambiguation).
+    const cell = within(table.getByText('Verifikasi NIK MPM').closest('td')!);
+    expect(cell.getByText('provider-metadata')).toBeInTheDocument();
     expect(active.getByText('pool-contoh')).toBeInTheDocument();
     expect(active.getByText('2 field')).toBeInTheDocument();
     expect(active.getByText('Aktif')).toBeInTheDocument();
-    expect(active.getByRole('link', { name: 'Ubah endpoint provider-metadata' })).toHaveAttribute(
+    expect(active.getByRole('link', { name: 'Ubah endpoint Verifikasi NIK MPM' })).toHaveAttribute(
       'href',
       `/endpoint/${ENDPOINT.endpoint_id}`,
     );
     expect(
-      active.getByRole('button', { name: 'Nonaktifkan endpoint provider-metadata' }),
+      active.getByRole('button', { name: 'Nonaktifkan endpoint Verifikasi NIK MPM' }),
     ).toBeVisible();
     expect(active.queryByRole('button', { name: /^Aktifkan endpoint/ })).toBeNull();
 
-    const off = within(table.getByText('provider-penuh').closest('tr')!);
+    const off = within(table.getByText('Verifikasi NIK LKS').closest('tr')!);
     expect(off.getByText('Nonaktif')).toBeInTheDocument();
-    expect(off.getByRole('button', { name: 'Aktifkan endpoint provider-penuh' })).toBeVisible();
+    expect(off.getByRole('button', { name: 'Aktifkan endpoint Verifikasi NIK LKS' })).toBeVisible();
     expect(off.queryByRole('button', { name: /^Nonaktifkan endpoint/ })).toBeNull();
   });
 
@@ -159,12 +164,12 @@ describe('S04b daftar endpoint', () => {
     );
 
     await user.click(
-      await screen.findByRole('button', { name: 'Aktifkan endpoint provider-penuh' }),
+      await screen.findByRole('button', { name: 'Aktifkan endpoint Verifikasi NIK LKS' }),
     );
 
     await waitFor(() => expect(aktifkanEndpoint).toHaveBeenCalledWith(INACTIVE.endpoint_id));
     expect(
-      await screen.findByRole('button', { name: 'Nonaktifkan endpoint provider-penuh' }),
+      await screen.findByRole('button', { name: 'Nonaktifkan endpoint Verifikasi NIK LKS' }),
     ).toBeVisible();
     expect(listEndpoints).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -184,7 +189,7 @@ describe('S04b daftar endpoint', () => {
     asRole('platform_admin', <EndpointListScreen client={client} />);
 
     await user.click(
-      await screen.findByRole('button', { name: 'Nonaktifkan endpoint provider-metadata' }),
+      await screen.findByRole('button', { name: 'Nonaktifkan endpoint Verifikasi NIK MPM' }),
     );
     const dialog = within(await screen.findByRole('dialog'));
     expect(await dialog.findByText('4 request akan dibatalkan.')).toBeVisible();
@@ -196,7 +201,7 @@ describe('S04b daftar endpoint', () => {
 
     await paste('Alasan penonaktifan', 'pendek', dialog);
     await user.click(dialog.getByRole('button', { name: 'Nonaktifkan endpoint' }));
-    expect(dialog.getByText('Alasan wajib diisi, 10–500 karakter.')).toBeVisible();
+    expect(dialog.getByText('Alasan wajib diisi, 10 sampai 500 karakter.')).toBeVisible();
     expect(nonaktifkanEndpoint).not.toHaveBeenCalled();
 
     await user.click(dialog.getByLabelText('Alasan penonaktifan'));
@@ -209,9 +214,41 @@ describe('S04b daftar endpoint', () => {
         'pendek dan kontrak berakhir.',
       ),
     );
-    expect(await screen.findByText('Endpoint provider-metadata dinonaktifkan.')).toBeVisible();
+    expect(await screen.findByText('Endpoint Verifikasi NIK MPM dinonaktifkan.')).toBeVisible();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(await screen.findByText('Nonaktif')).toBeVisible();
+  });
+
+  it('sends one request when the confirm button is pressed twice before the first one settles', async () => {
+    let selesai: (v: unknown) => void = () => undefined;
+    const nonaktifkanEndpoint = vi.fn().mockReturnValue(
+      new Promise((resolve) => {
+        selesai = resolve;
+      }),
+    );
+    asRole(
+      'platform_admin',
+      <EndpointListScreen
+        client={stubClient({
+          listEndpoints: vi.fn().mockResolvedValue([ENDPOINT]),
+          nonaktifkanEndpoint,
+        })}
+      />,
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Nonaktifkan endpoint Verifikasi NIK MPM' }),
+    );
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByText('4 request akan dibatalkan.');
+    await paste('Alasan penonaktifan', 'Kontrak berakhir bulan ini.', dialog);
+    const tombol = dialog.getByRole('button', { name: 'Nonaktifkan endpoint' });
+    // Two presses in the same tick: React has not re-rendered, so only a ref can stop the second.
+    await act(async () => {
+      tombol.click();
+      tombol.click();
+    });
+    expect(nonaktifkanEndpoint).toHaveBeenCalledTimes(1);
+    selesai({ jumlah_cancelled: 4, jumlah_failed: 2, dilakukan_pada: '2026-11-10T00:00:00Z' });
   });
 
   it('offers no confirm button until the preview has loaded', async () => {
@@ -227,7 +264,7 @@ describe('S04b daftar endpoint', () => {
     );
 
     await user.click(
-      await screen.findByRole('button', { name: 'Nonaktifkan endpoint provider-metadata' }),
+      await screen.findByRole('button', { name: 'Nonaktifkan endpoint Verifikasi NIK MPM' }),
     );
     const dialog = within(await screen.findByRole('dialog'));
     expect(await dialog.findByRole('button', { name: 'Coba lagi' })).toBeVisible();
@@ -242,7 +279,7 @@ describe('S04b daftar endpoint', () => {
     asRole('platform_admin', <EndpointListScreen client={stubClient({ listEndpoints })} />);
 
     await user.click(await screen.findByRole('button', { name: 'Coba lagi' }));
-    expect(await screen.findByText('provider-metadata')).toBeInTheDocument();
+    expect(await screen.findByText('Verifikasi NIK MPM')).toBeInTheDocument();
     expect(listEndpoints).toHaveBeenCalledTimes(2);
   });
 
@@ -269,7 +306,7 @@ describe('S04b daftar endpoint', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Endpoints' })).toBeVisible();
     expect(screen.getByText('1 field')).toBeVisible();
     expect(
-      screen.getByRole('button', { name: 'Deactivate endpoint provider-metadata' }),
+      screen.getByRole('button', { name: 'Deactivate endpoint Verifikasi NIK MPM' }),
     ).toBeVisible();
   });
 });
@@ -283,7 +320,7 @@ describe('S04b + S07b form endpoint', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'provider-metadata' }),
+      await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' }),
     ).toBeVisible();
     const group = within(screen.getByRole('group', { name: 'Field 1' }));
     expect(group.getByLabelText('Field name')).toHaveValue('status_penerima_manfaat');
@@ -297,7 +334,7 @@ describe('S04b + S07b form endpoint', () => {
       <EndpointFormScreen client={stubClient()} endpointId={ENDPOINT.endpoint_id} />,
     );
 
-    await screen.findByRole('heading', { level: 1, name: 'provider-metadata' });
+    await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' });
     // Halaman memuat dua alert (notice platform admin dan catatan metadata); pilih yang memuat judul notice platform admin.
     const alertAdmin = screen
       .getAllByRole('alert')
@@ -360,6 +397,48 @@ describe('S04b + S07b form endpoint', () => {
     expect(screen.getByLabelText('Alasan perubahan')).toBeInTheDocument();
   });
 
+  it('sends an optional trimmed nama and shows 422 sudah_dipakai under the nama field', async () => {
+    const createEndpoint = vi.fn().mockRejectedValue(
+      new ApiError(422, {
+        status: 422,
+        code: 'validation_error',
+        errors: [{ loc: ['nama'], type: 'already_exists', msg: 'nama: already_exists' }],
+      }),
+    );
+    asRole('platform_admin', <EndpointFormScreen client={stubClient({ createEndpoint })} />);
+
+    await screen.findByRole('heading', { level: 1, name: 'Tambah endpoint' });
+    await choose(/Provider/, 'provider-metadata');
+    await choose(/Downstream pool/, 'pool-contoh');
+    await paste('Nama endpoint', '  Verifikasi NIK MPM  ');
+    await user.click(screen.getByRole('button', { name: 'Simpan endpoint' }));
+
+    await waitFor(() => expect(createEndpoint).toHaveBeenCalledTimes(1));
+    expect((createEndpoint.mock.calls[0]![0] as EndpointConfig).nama).toBe('Verifikasi NIK MPM');
+    expect(await screen.findByText('Nama ini sudah dipakai endpoint lain.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Nama endpoint')).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it.each([
+    [400, 'validation_error'],
+    [415, 'validation_error'],
+  ])('shows one generic form error for a %s and does not crash', async (status) => {
+    const createEndpoint = vi
+      .fn()
+      .mockRejectedValue(new ApiError(status, { status, code: 'validation_error' }));
+    asRole('platform_admin', <EndpointFormScreen client={stubClient({ createEndpoint })} />);
+
+    await screen.findByRole('heading', { level: 1, name: 'Tambah endpoint' });
+    await choose(/Provider/, 'provider-metadata');
+    await choose(/Downstream pool/, 'pool-contoh');
+    await user.click(screen.getByRole('button', { name: 'Simpan endpoint' }));
+
+    expect(
+      await screen.findByText('Permintaan tidak valid. Muat ulang halaman, lalu coba lagi.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Simpan endpoint' })).toBeEnabled();
+  });
+
   it('shows the required-field errors and creates nothing', async () => {
     const createEndpoint = vi.fn();
     asRole('platform_admin', <EndpointFormScreen client={stubClient({ createEndpoint })} />);
@@ -382,7 +461,7 @@ describe('S04b + S07b form endpoint', () => {
     );
 
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'provider-metadata' }),
+      await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' }),
     ).toBeVisible();
     expect(screen.getByLabelText('Parameter literal')).toHaveValue('TRESHOLD=90');
     const second = within(screen.getByRole('group', { name: 'Field ke-2' }));
@@ -397,6 +476,7 @@ describe('S04b + S07b form endpoint', () => {
     const [id, body] = updateEndpoint.mock.calls[0]! as [string, EndpointConfig];
     expect(id).toBe(ENDPOINT.endpoint_id);
     expect(body).toEqual({
+      nama: ENDPOINT.nama,
       provider_id: PROVIDER_ID,
       downstream_pool_id: POOL_ID,
       parameter_literal: { TRESHOLD: '90' },
@@ -415,7 +495,7 @@ describe('S04b + S07b form endpoint', () => {
       <EndpointFormScreen client={stubClient()} endpointId={ENDPOINT.endpoint_id} />,
     );
 
-    await screen.findByRole('heading', { level: 1, name: 'provider-metadata' });
+    await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' });
     const first = within(screen.getByRole('group', { name: 'Field ke-1' }));
     expect(first.getByRole('checkbox', { name: 'Kirim ke data balikan' })).toBeChecked();
     // Kedua baris punya select Klasifikasi; ubah yang di baris pertama saja.
@@ -457,13 +537,14 @@ describe('S04b + S07b form endpoint', () => {
   it('shows the M-R1 rejection on the metadata contract', async () => {
     const createEndpoint = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'metadata_wajib_hilang',
+        code: 'required_metadata_missing',
         // Bentuk asli server (endpoint.rs): pointer tanpa garis miring depan, kode sama dengan problem.
         errors: [
           {
-            field: 'metadata_fields',
-            kode: 'metadata_wajib_hilang',
-            nama: 'status_penerima_manfaat',
+            loc: ['metadata_fields'],
+            type: 'required_metadata_missing',
+            msg: 'metadata_fields: required_metadata_missing',
+            ctx: { name: 'status_penerima_manfaat' },
           },
         ],
       }),
@@ -501,8 +582,14 @@ describe('S04b + S07b form endpoint', () => {
   it('shows a server description error on the description of the row it points at', async () => {
     const updateEndpoint = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'validasi_gagal',
-        errors: [{ field: 'metadata_fields/1/deskripsi', kode: 'wajib' }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['metadata_fields', 1, 'deskripsi'],
+            type: 'missing',
+            msg: 'metadata_fields.1.deskripsi: missing',
+          },
+        ],
       }),
     );
     asRole(
@@ -513,7 +600,7 @@ describe('S04b + S07b form endpoint', () => {
       />,
     );
 
-    await screen.findByRole('heading', { level: 1, name: 'provider-metadata' });
+    await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' });
     await paste('Alasan perubahan', 'Perbaikan kontrak metadata.');
     await user.click(screen.getByRole('button', { name: 'Simpan perubahan' }));
 
@@ -527,8 +614,15 @@ describe('S04b + S07b form endpoint', () => {
   it('puts a server field error on the row it points at', async () => {
     const updateEndpoint = vi.fn().mockRejectedValue(
       new ApiError(422, {
-        kode: 'validasi_gagal',
-        errors: [{ field: '/metadata_fields/1/nama_field', kode: 'format', batas: 64 }],
+        code: 'validation_error',
+        errors: [
+          {
+            loc: ['metadata_fields', 1, 'nama_field'],
+            type: 'string_pattern_mismatch',
+            msg: 'metadata_fields.1.nama_field: string_pattern_mismatch',
+            ctx: { limit: 64 },
+          },
+        ],
       }),
     );
     asRole(
@@ -539,7 +633,7 @@ describe('S04b + S07b form endpoint', () => {
       />,
     );
 
-    await screen.findByRole('heading', { level: 1, name: 'provider-metadata' });
+    await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' });
     await paste('Alasan perubahan', 'Perbaikan kontrak metadata.');
     await user.click(screen.getByRole('button', { name: 'Simpan perubahan' }));
 
@@ -562,7 +656,7 @@ describe('S04b + S07b form endpoint', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Coba lagi' }));
     expect(
-      await screen.findByRole('heading', { level: 1, name: 'provider-metadata' }),
+      await screen.findByRole('heading', { level: 1, name: 'Verifikasi NIK MPM' }),
     ).toBeVisible();
   });
 

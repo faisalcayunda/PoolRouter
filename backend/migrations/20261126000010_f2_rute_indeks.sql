@@ -1,0 +1,13 @@
+-- no-transaction
+-- F2: partial index on request (antre_upstream_pool_id) for the intake booking (ADR-0014 D1 butir 7).
+--
+-- Why a file of its own: a plain CREATE INDEX on `request` blocks every write for the length of the build. CREATE INDEX
+-- CONCURRENTLY cannot run inside a transaction block, so this file starts with `-- no-transaction` and holds exactly one
+-- statement (the repo convention of 20261108000002; sqlx honours the marker, backend/db/test/*.sh apply the file outside
+-- `psql -1`). The column and its constraints come from 20261126000001_f2_rute_multi_akun.sql.
+--
+-- The index holds only the queued and dispatched rows that carry a booking, so its size follows the queue, not the history.
+-- If CONCURRENTLY fails half way PostgreSQL leaves an INVALID index: run the rollback file (DROP INDEX CONCURRENTLY IF
+-- EXISTS), then apply again. IF NOT EXISTS makes a re-run after a success a no-op.
+-- Rollback: backend/db/rollback/20261126000010_f2_rute_indeks.down.sql.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS request_antre_upool_idx ON request (antre_upstream_pool_id) WHERE status IN ('queued', 'dispatched');

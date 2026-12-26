@@ -27,12 +27,15 @@ export interface NavGroup {
 /**
  * Isi drawer berurutan. Per peran ini mengikuti frame Penpot
  * `F0 / Shell-platform-admin|operator|auditor` (`.takeover/design/shell-v2-spec.md` bagian 2):
- * - platform_admin: Kuota; Provider, Secret, Upstream pool, Downstream pool; Client dan kredensial.
- * - operator: Log transaksi, Kuota.
- * - auditor: Log transaksi; Audit akses, Pencarian log per NIK.
+ * - platform_admin: Kuota, Dashboard, Ambang alert; Provider, Endpoint, Secret, Upstream pool, Downstream pool, Allowlist webhook;
+ *   Client dan kredensial. Allowlist webhook belum punya frame Penpot: ia dipasang di grup Konfigurasi, setelah Downstream pool.
+ * - operator: Log transaksi, Kuota, Dashboard, Ambang alert.
+ *   Dashboard dan Ambang alert belum punya frame Penpot: keduanya dipasang di grup Pemantauan setelah Kuota,
+ *   jadi `ruteAwal` tidak berubah. Operator hanya membaca ambang; hanya platform admin yang mengubahnya.
+ * - auditor: Log transaksi; Audit akses, Pencarian log per NIK, Restore arsip.
  * `client_owner` tidak punya frame; ia melihat yang diizinkan layarnya (`canViewClients`).
- * Pengaturan tidak ada di sini (ARC-370): pindah ke menu profil di dasar drawer, lihat
- * `AppShell.tsx` (`AccountMenu`).
+ * Bukan item drawer: pilihan bahasa, "Keamanan akun" (`/keamanan`, semua peran) dan Keluar ada di menu profil di dasar drawer
+ * (`AppShell.tsx`, `AccountMenu`). `/keamanan` punya jejak sendiri di `rawCrumbsFor`.
  */
 export const NAV_GROUPS: NavGroup[] = [
   {
@@ -49,6 +52,18 @@ export const NAV_GROUPS: NavGroup[] = [
         href: '/kuota',
         labelKey: 'nav.drawer.quota',
         icon: 'dataUsage',
+        roles: ['platform_admin', 'operator'],
+      },
+      {
+        href: '/dashboard',
+        labelKey: 'nav.drawer.dashboard',
+        icon: 'dashboard',
+        roles: ['platform_admin', 'operator'],
+      },
+      {
+        href: '/alert',
+        labelKey: 'nav.drawer.alert',
+        icon: 'notifications',
         roles: ['platform_admin', 'operator'],
       },
     ],
@@ -82,6 +97,12 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: 'cloudDownload',
         roles: ['platform_admin'],
       },
+      {
+        href: '/webhook-allowlist',
+        labelKey: 'nav.drawer.allowlist',
+        icon: 'domainVerification',
+        roles: ['platform_admin'],
+      },
     ],
   },
   {
@@ -107,12 +128,16 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: 'personSearch',
         roles: ['auditor'],
       },
+      { href: '/arsip', labelKey: 'nav.drawer.arsip', icon: 'inventory2', roles: ['auditor'] },
+      {
+        href: '/pengguna',
+        labelKey: 'nav.drawer.pengguna',
+        icon: 'manageAccounts',
+        roles: ['platform_admin'],
+      },
     ],
   },
 ];
-
-/** Dipakai `AccountMenu` (AppShell) untuk tautan Pengaturan; bukan bagian `NAV_GROUPS` (ARC-370). */
-export const SETTINGS_HREF = '/settings';
 
 /** The item whose `href` is the longest prefix of `pathname` is the active one. */
 export function activeHref(pathname: string): string | undefined {
@@ -141,6 +166,15 @@ export function navGroupsFor(role: AdminRole | null): NavGroup[] {
     ...group,
     items: group.items.filter((item) => role === null || !item.roles || item.roles.includes(role)),
   })).filter((group) => group.items.length > 0);
+}
+
+/**
+ * Rute pertama yang boleh dibuka peran ini: item pertama drawer-nya. `/` adalah log transaksi,
+ * yang hanya operator dan auditor boleh buka; platform admin dan client owner mendarat di layar
+ * pertama menu mereka, bukan di "Akses tidak diizinkan". `null` (peran belum diketahui) tetap di `/`.
+ */
+export function ruteAwal(role: AdminRole | null): string {
+  return navGroupsFor(role)[0]?.items[0]?.href ?? '/';
 }
 
 export interface Crumb {
@@ -172,9 +206,12 @@ const DETAIL_BASE: Record<string, { base: string; hasNew: boolean }> = {
   upstream: { base: '/upstream', hasNew: true },
   downstream: { base: '/downstream', hasNew: true },
   client: { base: '/client', hasNew: false },
+  pengguna: { base: '/pengguna', hasNew: false },
 };
+/** Halaman akun sendiri, di luar `NAV_GROUPS`: dibuka dari menu profil, bukan dari drawer. */
+export const RUTE_KEAMANAN = '/keamanan';
 const DETAIL =
-  /^\/(log|provider|endpoint|upstream|downstream|client)\/([^/]+)(?:\/(kredensial|webhook))?$/;
+  /^\/(log|provider|endpoint|upstream|downstream|client|pengguna)\/([^/]+)(?:\/(kredensial|webhook))?$/;
 
 /** `decodeURIComponent` melempar URIError untuk `%` yang salah; shell memakai teks mentah. */
 function safeDecode(value: string): string {
@@ -217,6 +254,9 @@ function rawCrumbsFor(pathname: string): Crumb[] {
         id === 'baru' && target.hasNew ? { labelKey: 'nav.breadcrumb.new' } : { text: id },
       ]);
     }
+  }
+  if (clean === RUTE_KEAMANAN) {
+    return [{ labelKey: 'nav.group.account' }, { labelKey: 'nav.breadcrumb.security' }];
   }
   const own = crumbsForItem(clean);
   return own.length > 0 ? own : [{ labelKey: 'nav.breadcrumb.not_found' }];

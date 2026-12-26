@@ -40,6 +40,7 @@ function stubClient(overrides: Partial<ApiClient> = {}): ApiClient {
     cariAuditAkses: vi.fn(),
     kuota: vi.fn(),
     upstreamPools: vi.fn().mockResolvedValue([]),
+    listProviders: vi.fn().mockResolvedValue([]),
     ...overrides,
   } as ApiClient;
 }
@@ -54,28 +55,19 @@ describe('S13 audit akses', () => {
     await screen.findByText('budi');
     // Scope to the table: the action filter also renders "Ditolak" as an option.
     const table = within(screen.getByRole('table'));
-    // Frame S13 columns, in order: Waktu, Pengguna, Peran, Aksi, Filter atau kueri, Jumlah record.
+    // Only columns the API supplies: AuditAksesBaris has no role, filter or record count, so the
+    // frame's Peran, Filter atau kueri and Jumlah record columns are not drawn.
     const headers = table.getAllByRole('columnheader').map((th) => th.textContent);
-    expect(headers).toEqual([
-      'Waktu',
-      'Pengguna',
-      'Peran',
-      'Aksi',
-      'Filter atau kueri',
-      'Jumlah record',
-    ]);
+    expect(headers).toEqual(['Waktu', 'Pengguna', 'Aksi']);
     expect(table.getByText('budi')).toBeInTheDocument();
     // The action is a chip from the shared enum group; a refused attempt also reads "Ditolak".
     expect(table.getByText('Lihat payload')).toBeInTheDocument();
     expect(table.getByText('Cari')).toBeInTheDocument();
     expect(table.getByText('Ditolak')).toBeInTheDocument();
-    // Role, filter and record count are not in the API yet: placeholders, one per column and row.
-    expect(table.getAllByText('—')).toHaveLength(6);
+    expect(table.queryByText('—')).not.toBeInTheDocument();
     // The reason is not a column in the frame, so it is not rendered.
     expect(table.queryByText('Cek aduan W-2026-07')).not.toBeInTheDocument();
-    expect(
-      screen.getByText("Kolom 'Filter atau kueri' menampilkan jenis filter, bukan nilai NIK."),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/Kolom 'Filter atau kueri'/)).not.toBeInTheDocument();
 
     const body = vi.mocked(client.cariAuditAkses).mock.calls[0]![0];
     // Default window is today as a whole WIB day, the same as S11: a first visit always has a range.
@@ -141,7 +133,74 @@ describe('S13 audit akses', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('falls back to the raw code for an action the catalog does not know yet', async () => {
+  /**
+   * Himpunan tertutup `audit_akses.aksi`: 21 nilai di deskripsi `AuditCariRequest.aksi` pada yaml
+   * (ADR-0011 menambah lima). `AuditAksesBaris.aksi` di yaml hanya `string`, jadi daftar itu yang diikuti.
+   */
+  const AKSI_LABEL: Record<string, string> = {
+    lihat_log: 'Lihat log',
+    cari_log: 'Cari log',
+    cari_nik: 'Cari',
+    lihat_payload: 'Lihat payload',
+    ekspor: 'Ekspor',
+    lihat_audit: 'Lihat audit',
+    restore_arsip: 'Pulihkan arsip',
+    ubah_peran: 'Ubah peran',
+    akses_ditolak: 'Akses ditolak',
+    pakai_kode_pemulihan: 'Pakai kode pemulihan',
+    daftar_mfa: 'Daftar MFA',
+    terbit_kode_daftar: 'Terbitkan kode pendaftaran',
+    minta_restore: 'Minta pulihkan arsip',
+    bootstrap_mfa: 'Bootstrap MFA',
+    reset_mfa: 'Reset MFA',
+    reset_mfa_darurat: 'Reset MFA darurat',
+    nonaktifkan_mfa: 'Nonaktifkan MFA',
+    ganti_kode_pemulihan: 'Ganti kode pemulihan',
+    verifikasi_mfa: 'Verifikasi MFA',
+    tautkan_sso: 'Tautkan SSO',
+    lepas_sso: 'Lepas SSO',
+  };
+
+  it.each(Object.entries(AKSI_LABEL))(
+    'labels the action %s as "%s", never the raw code',
+    async (aksi, label) => {
+      const client = stubClient({
+        cariAuditAkses: vi.fn().mockResolvedValue({
+          baris: [{ ...AUDIT.baris[0], aksi }],
+          kursor: null,
+        }),
+      });
+      renderWithI18n(<AuditScreen client={client} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Cari' }));
+      const table = within(await screen.findByRole('table'));
+      expect(await table.findByText(label)).toBeInTheDocument();
+      if (aksi.includes('_')) expect(table.queryByText(aksi)).not.toBeInTheDocument();
+    },
+  );
+
+  it('offers every known action in the filter, including terbit_kode_daftar', async () => {
+    const cariAuditAkses = vi.fn().mockResolvedValue(AUDIT);
+    renderWithI18n(<AuditScreen client={stubClient({ cariAuditAkses })} />);
+    await userEvent.click(screen.getByRole('button', { name: /Aksi/ }));
+    for (const label of Object.values(AKSI_LABEL)) {
+      expect(await screen.findByRole('option', { name: label })).toBeInTheDocument();
+    }
+  });
+
+  it('sends terbit_kode_daftar as the action filter', async () => {
+    const cariAuditAkses = vi.fn().mockResolvedValue(AUDIT);
+    renderWithI18n(<AuditScreen client={stubClient({ cariAuditAkses })} />);
+    await userEvent.click(screen.getByRole('button', { name: /Aksi/ }));
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'Terbitkan kode pendaftaran' }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Cari' }));
+    await waitFor(() =>
+      expect(cariAuditAkses.mock.calls.at(-1)![0].aksi).toBe('terbit_kode_daftar'),
+    );
+  });
+
+  it('shows a neutral label, not the raw code, for an action the catalog does not know yet', async () => {
     const client = stubClient({
       cariAuditAkses: vi.fn().mockResolvedValue({
         baris: [{ ...AUDIT.baris[0], aksi: 'aksi_baru' }],
@@ -151,8 +210,43 @@ describe('S13 audit akses', () => {
     renderWithI18n(<AuditScreen client={client} />);
 
     await userEvent.click(screen.getByRole('button', { name: 'Cari' }));
-    expect(await screen.findByText('aksi_baru')).toBeInTheDocument();
+    const table = within(await screen.findByRole('table'));
+    expect(await table.findByText('Aksi tidak dikenal')).toBeInTheDocument();
+    expect(table.queryByText('aksi_baru')).not.toBeInTheDocument();
   });
+
+  it.each(['constructor', '__proto__', ''])(
+    'a hostile or empty action %j also gets the neutral label',
+    async (aksi) => {
+      const client = stubClient({
+        cariAuditAkses: vi
+          .fn()
+          .mockResolvedValue({ baris: [{ ...AUDIT.baris[0], aksi }], kursor: null }),
+      });
+      renderWithI18n(<AuditScreen client={client} />);
+      await userEvent.click(screen.getByRole('button', { name: 'Cari' }));
+      const table = within(await screen.findByRole('table'));
+      expect(await table.findByText('Aksi tidak dikenal')).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ['an empty object', {}],
+    ['null', null],
+    ['no cursor and no rows', { baris: undefined, kursor: undefined }],
+  ])(
+    'a success answer that is %s shows the empty state, no pagination, and does not throw',
+    async (_name, body) => {
+      const client = stubClient({ cariAuditAkses: vi.fn().mockResolvedValue(body) });
+      renderWithI18n(<AuditScreen client={client} />);
+
+      await userEvent.click(screen.getByRole('button', { name: 'Cari' }));
+      expect(await screen.findByText('Tidak ada catatan yang cocok')).toBeInTheDocument();
+      expect(screen.queryByRole('table')).not.toBeInTheDocument();
+      expect(screen.queryByRole('navigation', { name: /Audit akses/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Halaman berikutnya' })).not.toBeInTheDocument();
+    },
+  );
 
   it('sends the cursor of the previous response when turning the page', async () => {
     const cariAuditAkses = vi
@@ -214,7 +308,7 @@ describe('quota tracker', () => {
       (await screen.findByRole('heading', { name: 'Porsi sync' })).parentElement!.parentElement!,
     );
     expect(sync.getByText('Hampir habis')).toBeInTheDocument();
-    expect(sync.getByText(/Sync terpakai 90 dari batas 90%/)).toBeInTheDocument();
+    expect(sync.getByText('Sync terpakai 90 dari batas 100 per jam (90%)')).toBeInTheDocument();
     // Colour is never the only signal: the percentage and remaining count are text.
     const today = within(screen.getByRole('heading', { name: 'Hari ini' }).parentElement!);
     expect(today.getByText('700')).toBeInTheDocument();
@@ -237,6 +331,90 @@ describe('quota tracker', () => {
     expect(chip.className).toContain('text-on-success-container');
   });
 
+  it('treats porsi_sync_maks as an absolute hourly count, not a fraction', async () => {
+    // 6 of 1.800 is 0,3% and healthy; before the fix it read "dari batas 0%" with a green badge.
+    const client = stubClient({
+      kuota: vi
+        .fn()
+        .mockResolvedValue([quota({ porsi_sync_maks: 1800, terpakai_sync_jam_berjalan: 6 })]),
+    });
+    renderWithI18n(<QuotaScreen client={client} />);
+    expect(
+      await screen.findByText('Sync terpakai 6 dari batas 1.800 per jam (0,3%)'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Aman')).toBeInTheDocument();
+  });
+
+  it('marks the sync share exhausted when the hourly limit is reached or is zero', async () => {
+    const full = stubClient({
+      kuota: vi
+        .fn()
+        .mockResolvedValue([quota({ porsi_sync_maks: 100, terpakai_sync_jam_berjalan: 100 })]),
+    });
+    const { unmount } = renderWithI18n(<QuotaScreen client={full} />);
+    expect(await screen.findByText('Habis')).toBeInTheDocument();
+    unmount();
+    const zero = stubClient({
+      kuota: vi
+        .fn()
+        .mockResolvedValue([quota({ porsi_sync_maks: 0, terpakai_sync_jam_berjalan: 4 })]),
+    });
+    renderWithI18n(<QuotaScreen client={zero} />);
+    expect(await screen.findByText('Habis')).toBeInTheDocument();
+  });
+
+  it('derives the current hour from dihitung_pada in Asia/Jakarta, not from the day start', async () => {
+    // 08:30 UTC is 15:30 WIB, so the hour is 15.00-16.00 even though the day began at 00.00.
+    const client = stubClient({
+      kuota: vi.fn().mockResolvedValue([
+        quota({
+          periode_mulai: '2026-11-02T17:00:00Z',
+          periode_selesai: '2026-11-03T17:00:00Z',
+          dihitung_pada: '2026-11-03T08:30:00Z',
+        }),
+      ]),
+    });
+    renderWithI18n(<QuotaScreen client={client} />);
+    const heading = await screen.findByRole('heading', { name: /^Jam berjalan \(/ });
+    expect(heading).toHaveTextContent('Sel, 15.00–16.00');
+    expect(heading).not.toHaveTextContent('00.00');
+  });
+
+  it('names pools by their provider, with the short id as fallback', async () => {
+    const POOL_OK = '0f0f0f0f-1111-2222-3333-444444444444';
+    const POOL_LOST = 'abcdef01-1111-2222-3333-444444444444';
+    const client = stubClient({
+      upstreamPools: vi.fn().mockResolvedValue([
+        { upstream_pool_id: POOL_OK, provider_id: 'p1' },
+        { upstream_pool_id: POOL_LOST, provider_id: 'p-hilang' },
+      ]),
+      listProviders: vi.fn().mockResolvedValue([{ provider_id: 'p1', nama: 'Dukcapil Contoh' }]),
+      kuota: vi.fn().mockResolvedValue([quota({ upstream_pool_id: POOL_OK })]),
+    });
+    renderWithI18n(<QuotaScreen client={client} />);
+
+    expect(await screen.findByText(/^Pool: Dukcapil Contoh · Diperbarui/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Pool/ }));
+    const list = within(await screen.findByRole('listbox'));
+    expect(list.getByRole('option', { name: 'Dukcapil Contoh' })).toBeInTheDocument();
+    expect(list.getByRole('option', { name: 'abcdef01' })).toBeInTheDocument();
+    expect(list.queryByRole('option', { name: '0f0f0f0f' })).toBeNull();
+  });
+
+  it('keeps the quota readable with the short id when the provider list fails', async () => {
+    const client = stubClient({
+      upstreamPools: vi
+        .fn()
+        .mockResolvedValue([
+          { upstream_pool_id: '0f0f0f0f-1111-2222-3333-444444444444', provider_id: 'p1' },
+        ]),
+      listProviders: vi.fn().mockRejectedValue(new ApiError(500, { status: 500 })),
+      kuota: vi.fn().mockResolvedValue([quota()]),
+    });
+    renderWithI18n(<QuotaScreen client={client} />);
+    expect(await screen.findByText(/^Pool: 0f0f0f0f · Diperbarui/)).toBeInTheDocument();
+  });
+
   it('fills the bar and reports the same percentage as the text (0–100 scale)', async () => {
     const client = stubClient({ kuota: vi.fn().mockResolvedValue([quota()]) });
     renderWithI18n(<QuotaScreen client={client} />);
@@ -249,25 +427,21 @@ describe('quota tracker', () => {
     expect(bar).toHaveAttribute('aria-valuemax', '100');
   });
 
-  it('shows the 7-day history as a placeholder until the API provides it', async () => {
+  it('draws no 7-day history panel: the API returns one snapshot per pool, no history', async () => {
     const client = stubClient({ kuota: vi.fn().mockResolvedValue([quota()]) });
     renderWithI18n(<QuotaScreen client={client} />);
 
-    const trend = within(
-      (await screen.findByRole('heading', { name: 'Pemakaian 7 hari' })).parentElement!
-        .parentElement!,
-    );
-    expect(trend.getByText('% dari kuota harian')).toBeInTheDocument();
-    const title = trend.getByText('Menunggu API riwayat kuota');
-    expect(title.parentElement!.className).toContain('border-dashed');
-    expect(trend.getByText('Riwayat pemakaian 7 hari belum tersedia.')).toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Porsi sync' });
+    expect(screen.queryByRole('heading', { name: 'Pemakaian 7 hari' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Menunggu API/)).not.toBeInTheDocument();
   });
 
   it('puts pool and update time under the title and the caveat in the sync card, once', async () => {
     const client = stubClient({ kuota: vi.fn().mockResolvedValue([quota()]) });
     renderWithI18n(<QuotaScreen client={client} />);
 
-    expect(await screen.findByText(/^Pool: Pool upstream · Diperbarui /)).toBeInTheDocument();
+    // No provider list in this stub: the header falls back to the pool's short id.
+    expect(await screen.findByText(/^Pool: 0f0f0f0f · Diperbarui /)).toBeInTheDocument();
     // The h1 is only focused by script, so it never draws a focus frame.
     expect(screen.getByRole('heading', { level: 1 }).className).not.toContain('m3-focus');
     expect(screen.getAllByText(/Angka dihitung dari jumlah percobaan ke Dukcapil/)).toHaveLength(1);

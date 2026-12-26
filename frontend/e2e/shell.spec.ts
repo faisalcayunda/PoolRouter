@@ -1,4 +1,4 @@
-import { expect, expectNoAxeViolations, stubSesi, test } from './fixtures';
+import { expect, expectNoAxeViolations, stubSesi, stubTanpaSesi, test } from './fixtures';
 
 /**
  * Shell smoke test (scope 1): the built SPA on `vite preview` must render the
@@ -113,12 +113,12 @@ test.describe('app shell', () => {
     expect((await item.boundingBox())?.height).toBe(44);
     await expect(page.getByRole('banner').locator('input')).toHaveCount(0);
 
-    // Fokus selalu secondary (spec §3): rgb(13, 94, 186).
+    // Fokus selalu accent 2 px (DESIGN.md): rgb(9, 104, 246).
     await item.focus();
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
     await expect(item).toBeFocused();
-    expect(await item.evaluate((el) => getComputedStyle(el).outlineColor)).toBe('rgb(13, 94, 186)');
+    expect(await item.evaluate((el) => getComputedStyle(el).outlineColor)).toBe('rgb(9, 104, 246)');
     await item.blur();
 
     await page.screenshot({ path: testInfo.outputPath('shell@1440.png'), fullPage: true });
@@ -126,7 +126,7 @@ test.describe('app shell', () => {
     expect(cspViolations).toEqual([]);
   });
 
-  test('ARC-370: Pengaturan hanya di menu profil, tanpa grup akun di sidebar', async ({
+  test('ARC-370: menu profil memuat bahasa dan Keluar, tanpa tautan Pengaturan yang berujung 404', async ({
     page,
     cspViolations,
   }) => {
@@ -139,8 +139,7 @@ test.describe('app shell', () => {
 
     await drawer.getByRole('button', { name: /Menu akun/ }).click();
     const drawerMenu = page.getByRole('menu');
-    const pengaturan = drawerMenu.getByRole('menuitem', { name: 'Pengaturan' });
-    await expect(pengaturan).toHaveAttribute('href', '/settings');
+    await expect(drawerMenu.getByRole('menuitem', { name: 'Pengaturan' })).toHaveCount(0);
     await expect(drawerMenu.getByRole('menuitem', { name: 'Keluar' })).toBeVisible();
     await page.keyboard.press('Escape');
 
@@ -149,10 +148,8 @@ test.describe('app shell', () => {
       .getByRole('button', { name: /Menu akun/ })
       .click();
     const barMenu = page.getByRole('menu');
-    await expect(barMenu.getByRole('menuitem', { name: 'Pengaturan' })).toHaveAttribute(
-      'href',
-      '/settings',
-    );
+    await expect(barMenu.getByRole('menuitem', { name: 'Pengaturan' })).toHaveCount(0);
+    await expect(barMenu.getByRole('menuitem', { name: 'Keluar' })).toBeVisible();
     await page.keyboard.press('Escape');
 
     await expectNoAxeViolations(page);
@@ -200,11 +197,14 @@ test.describe('app shell', () => {
   });
 
   test('ARC-370 AC3: target sentuh komponen Button >= 44 px', async ({ page }) => {
-    // Button.tsx tetap 36 px secara visual; `.m3-state` memakai `::before` untuk state layer
+    // Tombol masuk 48 px secara visual; `.m3-state` memakai `::before` untuk state layer
     // (deklarasi di luar @layer), jadi hit area diperluas lewat `::after` (`-inset-1`).
     // Selain ukuran, titik 3 px di luar sisi atas/bawah harus mengenai tombol itu sendiri.
     await page.setViewportSize({ width: 1440, height: 900 });
+    await stubTanpaSesi(page);
     await page.goto('/login');
+    // The sign-in sheet enters with a short scale; measure the button at rest.
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
     const hasil = await page.locator('form button[type="submit"]').evaluate((el) => {
       const box = el.getBoundingClientRect();
       const after = getComputedStyle(el, '::after');
@@ -218,7 +218,8 @@ test.describe('app shell', () => {
         bawah: document.elementFromPoint(x, box.bottom + 3) === el,
       };
     });
-    expect(hasil.visual, 'tinggi visual tombol tetap 36').toBe(36);
+    // Tombol masuk 48 px (aksi utama lembar masuk, DESIGN.md); hit area tetap >= 44.
+    expect(hasil.visual, 'tinggi visual tombol masuk').toBe(48);
     expect(hasil.height, 'tombol masuk tinggi target').toBeGreaterThanOrEqual(44);
     expect(hasil.width, 'tombol masuk lebar target').toBeGreaterThanOrEqual(44);
     expect(hasil.atas, 'klik 3 px di atas tombol mengenai tombol').toBe(true);

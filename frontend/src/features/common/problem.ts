@@ -1,4 +1,5 @@
 import type { Problem, ValidasiErrorAdmin } from '../../api/client';
+import { batasDari, fieldDari, kodeDari } from '../../api/galat';
 
 export type FieldErrors = Record<string, string>;
 
@@ -7,7 +8,8 @@ function normalizeField(field: string): string {
 }
 
 function jumlahKelebihan(problem: Problem, err?: ValidasiErrorAdmin): number | null {
-  if (typeof err?.batas === 'number') return err.batas;
+  const batas = err ? batasDari(err) : undefined;
+  if (batas !== undefined) return batas;
   if (typeof problem.detail === 'string') {
     const m = problem.detail.match(/(\d+)/);
     if (m) return Number(m[1]);
@@ -20,12 +22,11 @@ export function problemToFieldErrors(problem: Problem | null | undefined): Field
   if (!problem) return errors;
 
   const isKelebihan =
-    problem.kode === 'alokasi_kelebihan' ||
-    (problem.kode ?? '').toLowerCase().includes('kelebihan') ||
+    (problem.errors ?? []).some((e) => kodeDari(e) === 'alokasi_kelebihan') ||
     (problem.title ?? '').toLowerCase().includes('kelebihan');
 
   for (const e of problem.errors ?? []) {
-    const field = normalizeField(e.field);
+    const field = normalizeField(fieldDari(e));
     if (isKelebihan) {
       const jumlah = jumlahKelebihan(problem, e);
       if (jumlah !== null) {
@@ -33,10 +34,10 @@ export function problemToFieldErrors(problem: Problem | null | undefined): Field
       } else if (problem.detail) {
         errors[field] = problem.detail;
       } else {
-        errors[field] = e.kode;
+        errors[field] = kodeDari(e);
       }
     } else {
-      errors[field] = e.kode;
+      errors[field] = kodeDari(e);
     }
   }
   return errors;

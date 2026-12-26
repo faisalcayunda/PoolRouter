@@ -17,13 +17,12 @@ services:
       POOLROUTER_DB_SSLMODE: disable
       POOLROUTER_SEED_SYNTHETIC: "true"
 
-  # Password seed hanya dibaca backend-cli: config menolak POOLROUTER_SEED_PASSWORD_FILE pada komponen
-  # lain, jadi webserver tidak boleh memilikinya.
+  # Password seed hanya dibaca backend-cli: config menolak POOLROUTER_SEED_PASSWORD (dan `_FILE`-nya) pada
+  # komponen lain, jadi webserver tidak boleh memilikinya. Karena itu secret tidak lewat `env_file:`.
   backend-cli:
     environment:
       POOLROUTER_DB_SSLMODE: disable
-      POOLROUTER_SEED_PASSWORD_FILE: /run/secrets/poolrouter_seed_password
-    secrets: [poolrouter_seed_password]
+      POOLROUTER_SEED_PASSWORD: ${POOLROUTER_SEED_PASSWORD:?isi POOLROUTER_SEED_PASSWORD di file env (dev)}
 
   frontend:
     build:
@@ -38,6 +37,111 @@ services:
     environment:
       POOLROUTER_DB_SSLMODE: disable
 
+  # Penyimpanan objek arsip untuk dev dan uji (ADR-0006 bagian 8), profil opt-in `objstore`:
+  # COMPOSE_PROFILES=bundled-infra,objstore. S3-compatible: worker membicarakannya lewat API S3 biasa
+  # (POOLROUTER_ARSIP_ENDPOINT=http://object-storage:9000, ALLOW_HTTP=true), jadi bucket sungguhan (AWS, OBS Huawei)
+  # memakai kode yang sama. Image MinIO resmi tidak bisa ditarik lagi (quay.io/minio/minio dan docker.io/minio/minio
+  # menjawab unauthorized, dicek 2026-11-18), jadi dev memakai RustFS; digest indeks multi-arsitektur diambil dari
+  # registry. Kunci root RustFS (POOLROUTER_OBJSTORE_ROOT_*) hanya dipakai compose untuk menyiapkan bucket dan dua pengguna;
+  # worker tidak pernah memegangnya. Dua kredensial bucket seperti di produksi (ADR-0006 amandemen): JOB boleh PutObject,
+  # GetObject, HeadObject; RESTORE hanya GetObject dan HeadObject; tidak satu pun boleh DeleteObject. RustFS menegakkan
+  # kebijakan per pengguna lewat API admin-nya (dicoba terhadap image yang di-pin di bawah: put dengan kunci RESTORE dan
+  # delete dengan kunci JOB dijawab AccessDenied); `objstore-init` memeriksanya sendiri dan gagal bila tidak. Hanya di dev.
+  object-storage:
+    image: docker.io/rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    profiles: ["objstore"]
+    # Compose menginterpolasi seluruh file walau profil mati, jadi kunci di bawah memakai `:-` (kosong bila arsip MATI) dan
+    # service ini menolak start sendiri bila kosong, bukan jatuh ke kunci bawaan RustFS.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        [ -n "$$RUSTFS_ACCESS_KEY" ] && [ -n "$$RUSTFS_SECRET_KEY" ] || { echo "GAGAL: isi POOLROUTER_OBJSTORE_ROOT_ACCESS_KEY dan POOLROUTER_OBJSTORE_ROOT_SECRET_KEY di file env (dev)" >&2; exit 1; }
+        exec /entrypoint.sh "$$@"
+      - sh
+    command: ["rustfs"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${POOLROUTER_OBJSTORE_ROOT_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${POOLROUTER_OBJSTORE_ROOT_SECRET_KEY:-}
+      RUSTFS_VOLUMES: /data
+    volumes:
+      - objstore_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    read_only: true
+    tmpfs: [/tmp, /logs]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Satu kali, idempoten: membuat bucket arsip (versioning ON), dua kebijakan, dua pengguna dan mengikatnya, lalu memeriksa
+  # bahwa kebijakan itu ditegakkan. API admin RustFS ditandatangani SigV4 dan dipanggil dengan `curl --aws-sigv4`
+  # (aws-cli tidak punya perintah IAM untuk RustFS). ListBucket diberikan supaya objek yang tidak ada dijawab 404, bukan 403:
+  # worker membedakan "objek hilang" dari "tidak boleh". Image aws-cli di-pin dengan digest.
+  objstore-init:
+    image: docker.io/amazon/aws-cli@sha256:d557b3524475d70dd3104cf44d96568ee3188897b73a6ece2b37aa50e1af362f
+    profiles: ["objstore"]
+    depends_on:
+      object-storage:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$$AWS_ACCESS_KEY_ID" ] || [ -z "$$AWS_SECRET_ACCESS_KEY" ] || [ -z "$$JOB_ID" ] || [ -z "$$JOB_SECRET" ] || [ -z "$$RESTORE_ID" ] || [ -z "$$RESTORE_SECRET" ]; then
+          echo "GAGAL: isi POOLROUTER_OBJSTORE_ROOT_ACCESS_KEY, POOLROUTER_OBJSTORE_ROOT_SECRET_KEY, POOLROUTER_ARSIP_JOB_* dan POOLROUTER_ARSIP_RESTORE_* di file env (dev)" >&2; exit 1
+        fi
+        E=http://object-storage:9000
+        B="$${POOLROUTER_ARSIP_BUCKET:-poolrouter-arsip-dev}"
+        s3() { aws --endpoint-url "$$E" "$$@"; }
+        admin() { curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "$$AWS_ACCESS_KEY_ID:$$AWS_SECRET_ACCESS_KEY" "$$@" >/dev/null; }
+        if s3 s3api head-bucket --bucket "$$B" >/dev/null 2>&1; then
+          echo "bucket $$B sudah ada"
+        else
+          s3 s3api create-bucket --bucket "$$B"
+        fi
+        s3 s3api put-bucket-versioning --bucket "$$B" --versioning-configuration Status=Enabled
+        daftar='{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:ListBucket"],"Resource":["arn:aws:s3:::'"$$B"'"]}'
+        kebijakan() { printf '{"Version":"2012-10-17","Statement":[%s,{"Effect":"Allow","Action":[%s],"Resource":["arn:aws:s3:::%s/*"]}]}' "$$daftar" "$$1" "$$B"; }
+        kebijakan '"s3:PutObject","s3:GetObject"' > /tmp/job.json
+        kebijakan '"s3:GetObject"' > /tmp/restore.json
+        admin -X PUT "$$E/rustfs/admin/v3/add-canned-policy?name=arsip-job" --data-binary @/tmp/job.json
+        admin -X PUT "$$E/rustfs/admin/v3/add-canned-policy?name=arsip-restore" --data-binary @/tmp/restore.json
+        pengguna() { # pengguna <access key> <secret> <kebijakan>
+          admin -X PUT "$$E/rustfs/admin/v3/add-user?accessKey=$$1" -H 'Content-Type: application/json' -d '{"secretKey":"'"$$2"'","status":"enabled"}'
+          admin -X PUT "$$E/rustfs/admin/v3/set-user-or-group-policy?policyName=$$3&userOrGroup=$$1&isGroup=false"
+        }
+        pengguna "$$JOB_ID" "$$JOB_SECRET" arsip-job
+        pengguna "$$RESTORE_ID" "$$RESTORE_SECRET" arsip-restore
+        # Penegakan, bukan hanya konfigurasi: kunci RESTORE tidak boleh menulis, kunci mana pun tidak boleh menghapus.
+        sebagai() { AWS_ACCESS_KEY_ID="$$1" AWS_SECRET_ACCESS_KEY="$$2" aws --endpoint-url "$$E" "$$@"; }
+        if sebagai "$$RESTORE_ID" "$$RESTORE_SECRET" s3api put-object --bucket "$$B" --key _periksa/restore-put --body /dev/null >/dev/null 2>&1; then
+          echo "GAGAL: kunci RESTORE bisa PutObject" >&2; exit 1
+        fi
+        for k in "$$JOB_ID:$$JOB_SECRET" "$$RESTORE_ID:$$RESTORE_SECRET"; do
+          if sebagai "$${k%%:*}" "$${k#*:}" s3api delete-object --bucket "$$B" --key _periksa/tidak-ada >/dev/null 2>&1; then
+            echo "GAGAL: satu kunci bisa DeleteObject" >&2; exit 1
+          fi
+        done
+        echo "bucket $$B siap: versioning ON, JOB (Put/Get/Head), RESTORE (Get/Head), tanpa Delete"
+    environment:
+      POOLROUTER_ARSIP_BUCKET: ${POOLROUTER_ARSIP_BUCKET:-poolrouter-arsip-dev}
+      AWS_ACCESS_KEY_ID: ${POOLROUTER_OBJSTORE_ROOT_ACCESS_KEY:-}
+      AWS_SECRET_ACCESS_KEY: ${POOLROUTER_OBJSTORE_ROOT_SECRET_KEY:-}
+      AWS_DEFAULT_REGION: us-east-1
+      JOB_ID: ${POOLROUTER_ARSIP_JOB_ACCESS_KEY_ID:-}
+      JOB_SECRET: ${POOLROUTER_ARSIP_JOB_SECRET_ACCESS_KEY:-}
+      RESTORE_ID: ${POOLROUTER_ARSIP_RESTORE_ACCESS_KEY_ID:-}
+      RESTORE_SECRET: ${POOLROUTER_ARSIP_RESTORE_SECRET_ACCESS_KEY:-}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
   mock-dukcapil:
     image: ${POOLROUTER_MOCK_DUKCAPIL_IMAGE:?isi POOLROUTER_MOCK_DUKCAPIL_IMAGE di file env}
     profiles: ["mock"]
@@ -48,7 +152,24 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-# Secret hanya dev (kontrak §2, POOLROUTER_SEED_PASSWORD_FILE).
-secrets:
-  poolrouter_seed_password:
-    file: ${POOLROUTER_SECRETS_DIR:?isi POOLROUTER_SECRETS_DIR di file env}/poolrouter_seed_password
+  # IdP OIDC tiruan untuk uji SSO lokal (ADR-0011), profil opt-in `sso-mock`: COMPOSE_PROFILES=bundled-infra,sso-mock.
+  # navikt/mock-oauth2-server (dirawat, dirilis 2026-11-16), di-pin dengan digest indeks multi-arsitektur. Layar login-nya
+  # meminta username (menjadi `sub`) dan klaim JSON opsional. Issuer dibentuk dari header Host permintaan, jadi peramban
+  # dan container webserver harus memakai nama yang sama: tambahkan `127.0.0.1 mock-oidc` ke /etc/hosts, lalu
+  # POOLROUTER_OIDC_ISSUER=http://mock-oidc:18082/default (port container sengaja sama dengan port host). Mock tidak
+  # memeriksa secret klien. Hanya di dev: service ini tidak ada di compose.staging.yaml dan compose.prod.yaml.
+  mock-oidc:
+    image: ghcr.io/navikt/mock-oauth2-server:7.0.1@sha256:eb07a0a65007c34c40c7b849592a47e6299128a514a5c6c582a53451cc6e3390
+    profiles: ["sso-mock"]
+    environment:
+      SERVER_PORT: "18082"
+      JSON_CONFIG: '{"interactiveLogin":true,"httpServer":"NettyWrapper"}'
+    ports:
+      - "127.0.0.1:${POOLROUTER_MOCK_OIDC_PORT:-18082}:18082"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  objstore_data: {}

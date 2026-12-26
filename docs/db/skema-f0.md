@@ -5,7 +5,7 @@ Dokumen ini untuk review desain data (Klaus) dan review kode (Ridley). Acuan: da
 ## 1. Cara menjalankan
 
 - `make -C backend db-test` (juga dipanggil oleh `make test`): memulai container PostgreSQL 17 berlabel `arctiva.issue=ARC-193`, menjalankan `backend/db/bootstrap.sh` dua kali (idempoten), menerapkan semua migrasi dari database kosong sebagai `poolrouter_owner`, lalu menjalankan uji SQL. Container dihapus di akhir.
-- Role dibuat oleh `backend/db/bootstrap.sh` (superuser, sekali per cluster), bukan oleh migrasi. Password dibaca dari file secret (`$POOLROUTER_SECRETS_DIR/<nama role>`) lewat psql, tidak lewat argumen. Migrasi hanya memuat skema, fungsi, dan grant, dan berjalan sebagai `poolrouter_owner`.
+- Role dibuat oleh `backend/db/bootstrap.sh` (superuser, sekali per cluster), bukan oleh migrasi. Password dibaca dari variabel environment `POOLROUTER_DB_<ROLE>_PASSWORD` lewat psql (`\getenv`), tidak lewat argumen (ADR-0013); berkas `$POOLROUTER_SECRETS_DIR/<nama role>` hanya cadangan untuk role yang variabelnya kosong. Migrasi hanya memuat skema, fungsi, dan grant, dan berjalan sebagai `poolrouter_owner`.
 - `.sqlx/`: belum ada kueri `query!` di issue ini, jadi belum ada isi untuk di-commit (ADR-0004 §8). Isi `.sqlx/` mulai saat kode akses data ditulis.
 - Biner `migrate` (service `migrate` di `compose.yaml`, ARC-254) menerapkan `backend/migrations/` sebagai `poolrouter_owner` lewat `sqlx::migrate!`, dengan berkas yang disematkan saat build dan tercatat di `_sqlx_migrations`. Role bootstrap (`backend/db/bootstrap.sh`, service `db-bootstrap`) harus sudah jalan sebelum `migrate`. Basis data yang pernah dimigrasi lewat psql tidak punya `_sqlx_migrations`; tandai manual sebelum memakai `migrate`, kalau tidak sqlx mencoba menerapkan ulang semuanya.
 
@@ -48,7 +48,7 @@ Diuji di `backend/db/test/20_constraints.sql`: `validasi_gagal`/400 diterima den
 | §8.2 `audit_akses` | `audit_akses`, `fn_auditor_*`, `fn_ekspor_log_auditor`, `fn_lihat_audit` | Checksum ekspor dihitung di fungsi (E-01, E-02) |
 | ADR-0003 §3.6 audit login admin | `audit_login` (tabel terpisah, keputusan Klaus 2; kelas Terbatas, §6) | Append-only; `pr_admin_api` INSERT saja; login gagal tanpa `pengguna_id`; dilengkapi uji `20_constraints.sql` dan `30_roles.sql` |
 | ADR-0001 §7 audit konfigurasi | `audit_konfigurasi` | `jumlah_cancelled`, `jumlah_failed` (EN-08) |
-| ADR-0003 §8 | `admin_user`, `admin_user_peran`, `admin_session` | `bahasa_ui TEXT NULL CHECK IN ('id','en')` tanpa default (Addendum A §7.2); `admin_user_peran` menegakkan A-02 lewat CHECK |
+| ADR-0003 §8 | `admin_user`, `admin_user_peran`, `admin_session` | `bahasa_ui TEXT NULL CHECK IN ('id','en')` tanpa default (Addendum A §7.2); `admin_user_peran` menegakkan A-02 lewat CHECK (dilonggarkan oleh ADR-0012, lewat migrasi pekerjaan terkait) |
 
 ## 4. Penyimpangan dari contract (untuk disetujui Klaus)
 
@@ -90,7 +90,7 @@ Kelas mengikuti kosakata data contract (Terbatas / Rahasia / Internal). Titik me
 
 | Tabel | Kelas | Kolom |
 |---|---|---|
-| `admin_user` | Internal, dengan satu kolom **Terbatas** dan satu **Rahasia** | Terbatas: `username` (identitas login). Rahasia: `password_hash` (argon2id PHC; tidak pernah dikembalikan API). Internal: `pengguna_id`, `aktif`, `client_id`, `bahasa_ui`, `dibuat_at`, `diubah_at` |
+| `admin_user` | Internal, dengan satu kolom **Terbatas** dan satu **Rahasia** | Terbatas: `username` (identitas login). Rahasia: `password_hash` (argon2id PHC; tidak pernah dikembalikan API). Internal: `pengguna_id`, `aktif`, `client_id`, `bahasa_ui`, `ganti_password_wajib` (migrasi 20261120000001), `dibuat_at`, `diubah_at` |
 | `admin_user_peran` | Internal | Semua kolom (`pengguna_id`, `peran`, `diajukan_oleh`, `disetujui_oleh`, `berlaku_sampai`, `diberikan_at`) |
 | `admin_session` | Internal, dengan satu kolom **Rahasia** | Rahasia: `token_sha256` (hash token sesi; pemegang hash dapat menyamar). Internal: `sesi_id`, `pengguna_id`, `dibuat_at`, `terakhir_aktif_at`, `kedaluwarsa_at`, `user_agent` |
 | `client_endpoint` | Internal | Semua kolom |

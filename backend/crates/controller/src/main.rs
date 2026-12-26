@@ -26,18 +26,20 @@ use secrecy::ExposeSecret;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use tokio_util::sync::CancellationToken;
 
+use poolrouter_controller::arsip_jadwal::{ArsipJadwal, RestoreKedaluwarsa};
 use poolrouter_controller::balikan::Balikan;
 use poolrouter_controller::dispatcher::jalankan_loop_dispatcher;
 use poolrouter_controller::dlq::{DlqMetrik, UkurDlq};
 use poolrouter_controller::jadwal::{INTERVAL_SIKLUS, Pekerjaan, SumberLeader, jalankan_loop};
 use poolrouter_controller::leader::KotakFutur;
 use poolrouter_controller::leader::{Leader, PemegangLeader};
+use poolrouter_controller::metrik_platform::MetrikPlatform;
 use poolrouter_controller::penyapu::Penyapu;
 use poolrouter_controller::rebuild::Rebuild;
 use poolrouter_controller::reconciler::{KonfigurasiReconciler, Reconciler};
 use poolrouter_controller::snapshot::{Snapshot, SumberSnapshotPg};
 use poolrouter_controller::webhook::Webhook;
-use poolrouter_core::config::{Component, Config, DbRole};
+use poolrouter_core::config::{Component, Config, Environment};
 use poolrouter_core::kuota::sumber_pg::SumberPostgres;
 use poolrouter_core::queue::{JobPublisher, QueueError};
 use poolrouter_core::retry::AcakAwsLc;
@@ -67,10 +69,7 @@ async fn main() -> std::process::ExitCode {
         }
     };
 
-    let readiness = match poolrouter_core::runtime::DependencyReadiness::from_config(
-        Component::Controller,
-        &cfg,
-    ) {
+    let readiness = match poolrouter_core::runtime::DependencyReadiness::from_config(&cfg) {
         Ok(readiness) => readiness,
         Err(err) => {
             tracing::error!(component = "controller", error = %err, "readiness setup failed");
@@ -90,6 +89,12 @@ async fn main() -> std::process::ExitCode {
 
 async fn jalankan(cfg: &Config) -> Result<(), String> {
     let pool = pg_pool(cfg)?;
+    poolrouter_core::skema::pastikan_skema(
+        &pool,
+        poolrouter_core::skema::PERCOBAAN_BAWAAN,
+        poolrouter_core::skema::JEDA_BAWAAN,
+    )
+    .await?;
     let redis = redis_client(cfg)?;
 
     let berhenti = CancellationToken::new();
@@ -110,7 +115,7 @@ async fn jalankan(cfg: &Config) -> Result<(), String> {
     let kek = cfg
         .secrets
         .get("POOLROUTER_KEK")
-        .ok_or("POOLROUTER_KEK_FILE missing")?;
+        .ok_or("POOLROUTER_KEK missing")?;
     let brankas = Brankas::dari_isi_kek(kek.expose_secret()).map_err(|e| e.to_string())?;
     let antrean = ApalisQueue::connect(&rabbitmq_uri(cfg)?)
         .await
@@ -137,7 +142,14 @@ async fn jalankan(cfg: &Config) -> Result<(), String> {
         Box::new(Penyapu::baru(pool.clone(), redis.clone())),
         Box::new(Webhook::baru(pg_pool_webhook(cfg)?, brankas)),
         Box::new(Balikan::baru(pool.clone(), publisher.clone())),
+        Box::new(ArsipJadwal::baru(pool.clone(), publisher.clone())),
+        Box::new(RestoreKedaluwarsa::baru(pool.clone())),
         Box::new(DlqMetrik::baru(pool.clone(), publisher.clone())),
+        Box::new(
+            MetrikPlatform::baru(pool.clone())
+                .dengan_redis(redis.clone())
+                .dengan_auditor_batas_wajib(cfg.env == Environment::Poc),
+        ),
     ];
 
     // The first leader was acquired above; the source hands it over once and
@@ -251,24 +263,16 @@ fn ambang_dispatched() -> Duration {
 }
 
 fn pg_pool_webhook(cfg: &Config) -> Result<sqlx::PgPool, String> {
-    pg_pool_role(cfg, DbRole::Webhook)
+    pg_pool(cfg)
 }
 
 fn pg_pool(cfg: &Config) -> Result<sqlx::PgPool, String> {
-    pg_pool_role(cfg, DbRole::Controller)
-}
-
-fn pg_pool_role(cfg: &Config, role: DbRole) -> Result<sqlx::PgPool, String> {
-    let password = cfg
-        .postgres
-        .password(role)
-        .ok_or_else(|| format!("missing password for the {} role", role.role_name()))?;
     let opts = PgConnectOptions::new()
         .host(&cfg.postgres.host)
         .port(cfg.postgres.port)
         .database(&cfg.postgres.name)
-        .username(role.role_name())
-        .password(password)
+        .username(&cfg.postgres.user)
+        .password(cfg.postgres.password())
         .ssl_mode(ssl_mode(&cfg.postgres.sslmode)?);
     Ok(PgPoolOptions::new()
         .max_connections(5)

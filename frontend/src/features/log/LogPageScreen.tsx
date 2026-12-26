@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-aria-components';
 import {
   api,
+  ApiError,
   type ApiClient,
   type LogBaris,
   type LogCariRequest,
@@ -13,6 +14,7 @@ import { Card } from '../../components/m3/Card';
 import { Chip } from '../../components/m3/Chip';
 import { DateRangePicker } from '../../components/m3/DatePicker';
 import { IconButton } from '../../components/m3/IconButton';
+import { InlineAlert } from '../../components/m3/InlineAlert';
 import { Pagination } from '../../components/m3/Pagination';
 import { Select, SelectItem } from '../../components/m3/Select';
 import { Skeleton } from '../../components/m3/Skeleton';
@@ -20,18 +22,16 @@ import { StatusLabel } from '../../components/m3/StatusLabel';
 import { TextField } from '../../components/m3/TextField';
 import { Icon, icons } from '../../icons';
 import { useFormatter } from '../../i18n/useFormatter';
-import { enumLabel } from '../../i18n/enums';
 import { FilterBar } from '../common/layout';
-import { EmptyState, PageHeader, QueryError } from '../common/page';
+import { EmptyState, errorMessage, PageHeader, QueryError } from '../common/page';
 import { useQuery } from '../common/useQuery';
 import { useDocumentTitle, useFocusOnMount } from '../common/a11y';
 import { MaskedNik } from '../common/MaskedNik';
-import { MetricCard } from '../common/MetricCard';
 import { ScrollArea } from '../common/ScrollArea';
 import { useRole } from '../common/RoleContext';
 import { SnackbarRegion, useSnackbar } from '../common/useSnackbar';
 import { dayRangeBounds, todayRange, type DayRange } from '../common/dayRange';
-import { accessTone } from './accessTone';
+import { accessLabel, accessTone } from './accessTone';
 import { PayloadDialog } from './PayloadDialog';
 
 /**
@@ -40,6 +40,45 @@ import { PayloadDialog } from './PayloadDialog';
  * hasilnya digabung; mengirim kedua field dalam satu permintaan tidak akan menemukan apa pun.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isHttpStatusInputValid(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (!/^\d{3}$/.test(trimmed)) return false;
+  const num = Number(trimmed);
+  return num >= 100 && num <= 599;
+}
+
+function mergeClients(prev: ClientOption[], rows: LogBaris[]): ClientOption[] {
+  const additions = rows.filter((r) => !prev.some((c) => c.id === r.client_id));
+  if (additions.length === 0) return prev;
+  const next = [...prev];
+  for (const row of additions) {
+    if (!next.some((c) => c.id === row.client_id)) {
+      next.push({ id: row.client_id, nama: row.client_nama });
+    }
+  }
+  return next;
+}
+
+function mergePools(prev: ClientOption[], rows: LogBaris[]): ClientOption[] {
+  const additions = rows.filter(
+    (r) =>
+      r.upstream_pool_id && r.upstream_pool_nama && !prev.some((p) => p.id === r.upstream_pool_id),
+  );
+  if (additions.length === 0) return prev;
+  const next = [...prev];
+  for (const row of additions) {
+    if (
+      row.upstream_pool_id &&
+      row.upstream_pool_nama &&
+      !next.some((p) => p.id === row.upstream_pool_id)
+    ) {
+      next.push({ id: row.upstream_pool_id, nama: row.upstream_pool_nama });
+    }
+  }
+  return next;
+}
 
 /** Menjalankan pencarian; isian UUID juga dicari sebagai queue_id dan hasilnya digabung per kode. */
 async function cariGabungan(
@@ -67,11 +106,37 @@ async function cariGabungan(
   };
 }
 
-function buildRequest(term: string, clientId: string | null, range: DayRange): LogCariRequest {
+const ERROR_CLASSES = [
+  'timeout',
+  'koneksi',
+  'tls',
+  'respons_tidak_valid',
+  'auth_ditolak',
+  'kuota_provider_habis',
+  'rate_limit_provider',
+  'provider_sementara',
+  'lainnya',
+] as const;
+
+function buildRequest(
+  term: string,
+  clientId: string | null,
+  poolId: string | null,
+  errorClass: string | null,
+  httpStatusText: string,
+  range: DayRange,
+): LogCariRequest {
   const body: LogCariRequest = dayRangeBounds(range);
   const q = term.trim();
   if (q) body.kode_transaksi = q;
   if (clientId) body.client_id = clientId;
+  if (poolId) body.upstream_pool_id = poolId;
+  if (errorClass) body.error_class = errorClass;
+  const httpTrim = httpStatusText.trim();
+  if (/^\d{3}$/.test(httpTrim)) {
+    const num = Number(httpTrim);
+    if (num >= 100 && num <= 599) body.provider_http_status = num;
+  }
   return body;
 }
 
@@ -88,15 +153,6 @@ interface ClientOption {
 
 /** Baris per halaman; frame Penpot tidak punya pilihan ukuran halaman ("1–25 dari ..."). */
 const PAGE_SIZE = 25;
-
-/** Kartu ringkasan di frame; API belum punya agregatnya, jadi nilainya placeholder. */
-const KPI_KEYS = ['today', 'success', 'failed', 'latency'] as const;
-const KPI_ICON = {
-  today: icons.receiptLong,
-  success: icons.checkCircle,
-  failed: icons.error,
-  latency: icons.dataUsage,
-} as const;
 
 export interface LogPageScreenProps {
   client?: ApiClient;
@@ -134,57 +190,67 @@ export function LogPageScreen({
 
   const [term, setTerm] = useState(initialCode);
   const [clientId, setClientId] = useState<string | null>(null);
+  const [poolId, setPoolId] = useState<string | null>(null);
+  const [errorClass, setErrorClass] = useState<string | null>(null);
+  const [httpStatusText, setHttpStatusText] = useState('');
   const [range, setRange] = useState<DayRange>(todayRange);
   const [payloadFor, setPayloadFor] = useState<LogBaris | null>(null);
   const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
-  /**
-   * The submitted filters. Client and range apply at once (a select or a calendar pick is a
-   * deliberate choice); the search text applies on Enter so typing never fires a request per
-   * keystroke. A deep link (`/log/<kode>`) seeds the code as a filter too — filling the field
-   * without filtering would show every client's rows for the day and look like the link did nothing.
-   */
   const [applied, setApplied] = useState<LogCariRequest>(() =>
-    buildRequest(initialCode, null, todayRange()),
+    buildRequest(initialCode, null, null, null, '', todayRange()),
   );
   /** Bumped whenever the operator asks for the same filters again, so Enter re-reads the window. */
   const [run, setRun] = useState(0);
+  const [known, setKnown] = useState<ClientOption[]>([]);
+  const [knownPools, setKnownPools] = useState<ClientOption[]>([]);
+
   const filters = useQuery<LogPage>(
-    (signal) => cariGabungan(client, applied, signal),
+    async (signal) => {
+      const res = await cariGabungan(client, applied, signal);
+      setKnown((prev) => mergeClients(prev, res.baris));
+      setKnownPools((prev) => mergePools(prev, res.baris));
+      return res;
+    },
     `${JSON.stringify(applied)}#${run}`,
   );
 
   const rows = useMemo(() => filters.data?.baris ?? [], [filters.data]);
-
-  /**
-   * Clients seen so far, for the select and its chip. Filtering to one client shrinks the result to
-   * that client, so the list keeps what earlier results showed instead of collapsing to one option.
-   */
-  const [known, setKnown] = useState<ClientOption[]>([]);
-  const missing = rows.filter((r) => !known.some((c) => c.id === r.client_id));
-  if (missing.length > 0) {
-    const next = [...known];
-    for (const row of missing) {
-      if (!next.some((c) => c.id === row.client_id))
-        next.push({ id: row.client_id, nama: row.client_nama });
-    }
-    setKnown(next);
-  }
   const selectedClient = known.find((c) => c.id === clientId) ?? null;
 
   const [rangeError, setRangeError] = useState<string | null>(null);
+  const [httpStatusError, setHttpStatusError] = useState<string | null>(null);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (!isHttpStatusInputValid(httpStatusText)) {
+      setHttpStatusError(t('log.filter.http_status_invalid'));
+      return;
+    }
+    setHttpStatusError(null);
     setPage(1);
-    setApplied(buildRequest(term, clientId, range));
+    setApplied(buildRequest(term, clientId, poolId, errorClass, httpStatusText, range));
     setRun((n) => n + 1);
   }
 
   function changeClient(next: string | null) {
     setClientId(next);
     setPage(1);
-    setApplied(buildRequest(term, next, range));
+    setApplied(buildRequest(term, next, poolId, errorClass, httpStatusText, range));
+  }
+
+  function changePool(next: string | null) {
+    setPoolId(next);
+    setPage(1);
+    setApplied(buildRequest(term, clientId, next, errorClass, httpStatusText, range));
+  }
+
+  function changeErrorClass(next: string | null) {
+    setErrorClass(next);
+    setPage(1);
+    setApplied(buildRequest(term, clientId, poolId, next, httpStatusText, range));
   }
 
   function changeRange(next: DayRange | null) {
@@ -197,16 +263,65 @@ export function LogPageScreen({
     setRangeError(null);
     setRange(next);
     setPage(1);
-    setApplied(buildRequest(term, clientId, next));
+    setApplied(buildRequest(term, clientId, poolId, errorClass, httpStatusText, next));
   }
 
   function clearFilters() {
     setTerm('');
     setClientId(null);
+    setPoolId(null);
+    setErrorClass(null);
+    setHttpStatusText('');
+    setHttpStatusError(null);
     setRangeError(null);
+    setExportError(null);
     setPage(1);
-    setApplied(buildRequest('', null, range));
+    setApplied(buildRequest('', null, null, null, '', range));
     setRun((n) => n + 1);
+  }
+
+  async function handleExportCsv() {
+    if (!isHttpStatusInputValid(httpStatusText)) {
+      setHttpStatusError(t('log.filter.http_status_invalid'));
+      return;
+    }
+    setHttpStatusError(null);
+    setExporting(true);
+    setExportError(null);
+    try {
+      const req: LogCariRequest = buildRequest(
+        term,
+        clientId,
+        poolId,
+        errorClass,
+        httpStatusText,
+        range,
+      );
+      const { blob, filename } = await client.eksporLogOperasional(req);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'transaction-log.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      snackbar.notify(t('log.export.success'));
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.problem?.code === 'export_too_large') {
+          setExportError(t('log.export.error.too_large'));
+        } else if (err.problem?.code === 'nik_search_forbidden') {
+          setExportError(t('log.export.error.nik_forbidden'));
+        } else {
+          setExportError(errorMessage(t, i18n, err).message);
+        }
+      } else {
+        setExportError(t('log.export.error.generic'));
+      }
+    } finally {
+      setExporting(false);
+    }
   }
 
   const pageStart = (page - 1) * PAGE_SIZE;
@@ -221,10 +336,15 @@ export function LogPageScreen({
           total: rows.length,
         });
 
-  const hasFilters = term !== '' || clientId !== null;
+  const hasFilters =
+    term !== '' ||
+    clientId !== null ||
+    poolId !== null ||
+    errorClass !== null ||
+    httpStatusText.trim() !== '';
   const thClass =
-    'typescale-label-medium border-b border-outline-variant bg-surface-container-low px-5 py-3 text-on-surface-variant';
-  const tdClass = 'typescale-body-medium px-5 py-3 align-middle';
+    'typescale-label-large border-b border-outline-variant bg-surface-container-low px-4 py-1.5 text-left text-brand-navy';
+  const tdClass = 'typescale-body-medium px-4 py-1.5 align-middle';
 
   return (
     <section className="flex w-full flex-col gap-6">
@@ -234,22 +354,19 @@ export function LogPageScreen({
         title={t('log.page.title')}
         titleRef={titleRef}
         subtitle={t('log.page.subtitle')}
+        actions={
+          <Button variant="outlined" onPress={handleExportCsv} isDisabled={exporting}>
+            <Icon icon={icons.download} aria-hidden="true" />
+            {exporting ? t('log.export.loading') : t('log.export.button')}
+          </Button>
+        }
       />
 
-      {/* Kartu ringkasan: API belum punya agregat harian, jadi nilainya placeholder "Menunggu API". */}
-      <ul className="grid grid-cols-1 gap-4 medium:grid-cols-2 large:grid-cols-4 large:gap-6">
-        {KPI_KEYS.map((key) => (
-          <li key={key} className="flex">
-            <MetricCard
-              icon={KPI_ICON[key]}
-              title={t(`log.kpi.${key}`)}
-              value="—"
-              valueHidden
-              pill={<StatusLabel icon={null}>{t('log.kpi.pending')}</StatusLabel>}
-            />
-          </li>
-        ))}
-      </ul>
+      {exportError ? (
+        <InlineAlert tone="error" live="polite" heading={t('log.export.error.heading')}>
+          {exportError}
+        </InlineAlert>
+      ) : null}
 
       <Card variant="container" className="flex flex-col overflow-hidden">
         <form className="p-4 large:p-6" onSubmit={submit}>
@@ -297,6 +414,50 @@ export function LogPageScreen({
                 </p>
               ) : null}
             </div>
+            <Select
+              label={t('log.filter.pool')}
+              selectedKey={poolId ?? 'semua'}
+              onSelectionChange={(key) => {
+                if (key === null) return;
+                changePool(String(key) === 'semua' ? null : String(key));
+              }}
+              className="expanded:w-52 [&>button]:w-full"
+            >
+              <SelectItem id="semua">{t('log.filter.pool_all')}</SelectItem>
+              {knownPools.map((p) => (
+                <SelectItem key={p.id} id={p.id}>
+                  {p.nama}
+                </SelectItem>
+              ))}
+            </Select>
+            <Select
+              label={t('log.filter.error_class')}
+              selectedKey={errorClass ?? 'semua'}
+              onSelectionChange={(key) => {
+                if (key === null) return;
+                changeErrorClass(String(key) === 'semua' ? null : String(key));
+              }}
+              className="expanded:w-52 [&>button]:w-full"
+            >
+              <SelectItem id="semua">{t('log.filter.error_class_all')}</SelectItem>
+              {ERROR_CLASSES.map((ec) => (
+                <SelectItem key={ec} id={ec}>
+                  {ec}
+                </SelectItem>
+              ))}
+            </Select>
+            <TextField
+              label={t('log.filter.http_status')}
+              placeholder="502"
+              value={httpStatusText}
+              onChange={(v) => {
+                setHttpStatusText(v);
+                if (httpStatusError && isHttpStatusInputValid(v)) setHttpStatusError(null);
+              }}
+              isInvalid={Boolean(httpStatusError)}
+              errorMessage={httpStatusError ?? undefined}
+              className="expanded:w-28"
+            />
             <Button
               variant="outlined"
               onPress={clearFilters}
@@ -371,6 +532,18 @@ export function LogPageScreen({
                         <th scope="col" className={thClass}>
                           {t('log.col.access')}
                         </th>
+                        <th scope="col" className={`hide-md ${thClass}`}>
+                          {t('log.col.pool')}
+                        </th>
+                        <th scope="col" className={`hide-md ${thClass}`}>
+                          {t('log.col.http')}
+                        </th>
+                        <th scope="col" className={`hide-md ${thClass}`}>
+                          {t('log.col.error_class')}
+                        </th>
+                        <th scope="col" className={`hide-md ${thClass}`}>
+                          {t('log.col.latency')}
+                        </th>
                         <th scope="col" className={thClass}>
                           <span className="sr-only">{t('log.action.detail')}</span>
                         </th>
@@ -408,15 +581,32 @@ export function LogPageScreen({
                             </td>
                             <td data-label={t('log.col.access')} className={tdClass}>
                               <StatusLabel tone={accessTone(row.status_akses)}>
-                                {enumLabel(i18n, 'status_akses', row.status_akses)}
+                                {accessLabel(i18n, row.status_akses)}
                               </StatusLabel>
+                            </td>
+                            <td data-label={t('log.col.pool')} className={`hide-md ${tdClass}`}>
+                              {row.upstream_pool_nama ?? '—'}
+                            </td>
+                            <td data-label={t('log.col.http')} className={`hide-md ${tdClass}`}>
+                              {row.provider_http_status ?? '—'}
+                            </td>
+                            <td
+                              data-label={t('log.col.error_class')}
+                              className={`hide-md ${tdClass}`}
+                            >
+                              <span className="font-code">{row.error_class ?? '—'}</span>
+                            </td>
+                            <td data-label={t('log.col.latency')} className={`hide-md ${tdClass}`}>
+                              {row.duration_ms == null
+                                ? '—'
+                                : `${format.angka(row.duration_ms)} ms`}
                             </td>
                             {/* Tombol teks "Detail" di frame; namanya memuat kode lengkap. */}
                             <td className={`${tdClass} expanded:text-right`}>
                               <Link
                                 href={`/log/${encodeURIComponent(row.kode_transaksi)}`}
                                 aria-label={t('log.row.aria', { kode: row.kode_transaksi })}
-                                className="m3-state m3-focus typescale-label-large inline-flex h-10 items-center justify-center rounded-small px-3 text-primary-text"
+                                className="m3-state m3-focus typescale-label-large inline-flex h-10 items-center justify-center rounded-small px-3 text-accent before:opacity-0! hover:text-accent-hover m3-hit"
                               >
                                 {t('log.action.detail')}
                               </Link>

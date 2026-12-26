@@ -33,4 +33,3 @@ ANALYZE request;
 
 -- Hanya kolom penanda. pr_job_balikan tetap tidak bisa menulis kolom request lain (60_f1_roles.sql).
 -- SELECT perlu eksplisit: grant SELECT kolom di 20261104000004 dihitung dari kolom yang ada saat itu.
-GRANT SELECT (data_balikan_tersusun), UPDATE (data_balikan_tersusun) ON request TO pr_job_balikan;

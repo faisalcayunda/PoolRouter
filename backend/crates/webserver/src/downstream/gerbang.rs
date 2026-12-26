@@ -22,7 +22,7 @@
 use axum::http::StatusCode;
 use poolrouter_core::kuota::store::{HasilIntake, HasilPenolakan};
 
-use crate::api::problem::{JumlahNamaTidakCocok, ProblemKodeDown, ValidasiErrorDown};
+use crate::api::problem::{ProblemCode, ValidationErrorItem, WithheldNameCount};
 
 use super::intake::TolakIntake;
 use super::layers::ApiError;
@@ -50,12 +50,12 @@ pub enum Jawaban {
     ValidasiGagal {
         status: u16,
         detail: Option<&'static str>,
-        errors: Vec<ValidasiErrorDown>,
-        jumlah_nama_tidak_cocok: Option<JumlahNamaTidakCocok>,
+        errors: Vec<ValidationErrorItem>,
+        jumlah_nama_tidak_cocok: Option<WithheldNameCount>,
     },
     MetadataTidakValid {
-        errors: Vec<ValidasiErrorDown>,
-        jumlah_nama_tidak_cocok: Option<JumlahNamaTidakCocok>,
+        errors: Vec<ValidationErrorItem>,
+        jumlah_nama_tidak_cocok: Option<WithheldNameCount>,
     },
     IdempotencyKeyTidakDidukung,
     IdempotencyKeyKonflik,
@@ -70,7 +70,7 @@ pub enum Jawaban {
         retry_after: u64,
     },
     ObjekNonaktif {
-        objek: crate::api::enums::JenisObjek,
+        objek: crate::api::enums::ObjectKind,
     },
     LayananTidakTersedia,
 }
@@ -87,7 +87,7 @@ impl Jawaban {
                 jumlah_nama_tidak_cocok,
             } => {
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-                let err = ApiError::new(status, ProblemKodeDown::ValidasiGagal)
+                let err = ApiError::new(status, ProblemCode::ValidasiGagal)
                     .errors(errors, jumlah_nama_tidak_cocok);
                 match detail {
                     Some(d) => err.detail(d),
@@ -99,43 +99,42 @@ impl Jawaban {
                 jumlah_nama_tidak_cocok,
             } => ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                ProblemKodeDown::MetadataTidakValid,
+                ProblemCode::MetadataTidakValid,
             )
             .errors(errors, jumlah_nama_tidak_cocok),
             Self::IdempotencyKeyTidakDidukung => ApiError::new(
                 StatusCode::BAD_REQUEST,
-                ProblemKodeDown::IdempotencyKeyTidakDidukung,
+                ProblemCode::IdempotencyKeyTidakDidukung,
             ),
             Self::IdempotencyKeyKonflik => ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                ProblemKodeDown::IdempotencyKeyKonflik,
+                ProblemCode::IdempotencyKeyKonflik,
             ),
             Self::IdempotencyKeyTidakSah => {
-                ApiError::new(StatusCode::BAD_REQUEST, ProblemKodeDown::ValidasiGagal)
+                ApiError::new(StatusCode::BAD_REQUEST, ProblemCode::ValidasiGagal)
             }
             Self::PenolakanBerlebih { retry_after } => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                ProblemKodeDown::PenolakanBerlebih,
+                ProblemCode::PenolakanBerlebih,
             )
             .retry_after(retry_after),
             Self::KuotaHabis { retry_after } => {
-                ApiError::new(StatusCode::TOO_MANY_REQUESTS, ProblemKodeDown::KuotaHabis)
+                ApiError::new(StatusCode::TOO_MANY_REQUESTS, ProblemCode::KuotaHabis)
                     .retry_after(retry_after)
             }
-            Self::PorsiSyncHabis { retry_after } => ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                ProblemKodeDown::PorsiSyncHabis,
-            )
-            .retry_after(retry_after),
+            Self::PorsiSyncHabis { retry_after } => {
+                ApiError::new(StatusCode::TOO_MANY_REQUESTS, ProblemCode::PorsiSyncHabis)
+                    .retry_after(retry_after)
+            }
             Self::ObjekNonaktif { objek } => {
-                use crate::api::enums::JenisObjek;
+                use crate::api::enums::ObjectKind;
                 let st = match objek {
-                    JenisObjek::Endpoint => StatusCode::FORBIDDEN,
-                    JenisObjek::DownstreamPool
-                    | JenisObjek::UpstreamPool
-                    | JenisObjek::Provider => StatusCode::SERVICE_UNAVAILABLE,
+                    ObjectKind::Endpoint => StatusCode::FORBIDDEN,
+                    ObjectKind::DownstreamPool
+                    | ObjectKind::UpstreamPool
+                    | ObjectKind::Provider => StatusCode::SERVICE_UNAVAILABLE,
                 };
-                ApiError::new(st, ProblemKodeDown::ObjekNonaktif)
+                ApiError::new(st, ProblemCode::ObjekNonaktif)
             }
             Self::LayananTidakTersedia => ApiError::unavailable(),
         }
@@ -183,7 +182,7 @@ pub fn jawaban_untuk(tolak: TolakIntake) -> Jawaban {
 ///
 /// `IdempotencyKeyTidakSah` (malformed key header) maps to `validasi_gagal` at
 /// line 110, so the schema does permit writing it. However, it is formatted as
-/// a 400 with ProblemKodeDown::ValidasiGagal, not as a rejection reason. It is
+/// a 400 with ProblemCode::ValidasiGagal, not as a rejection reason. It is
 /// excluded from `menulis_baris` because it is a request validation failure, not
 /// a resource rejection; writes would be redundant with the response status.
 fn menulis_baris(j: &Jawaban) -> bool {
@@ -230,6 +229,9 @@ pub fn jawaban_kuota(hasil: &HasilIntake, retry_after: u64) -> Option<Jawaban> {
         HasilIntake::KuotaHabis { .. } | HasilIntake::AntreanPenuh { .. } => {
             Some(Jawaban::KuotaHabis { retry_after })
         }
+        // Only the `_rute` intake answers this, never the F0 script this path calls today (ADR-0014 D4). If it ever
+        // arrives here the account is not usable: refuse rather than let the request through.
+        HasilIntake::AkunTerbuka { .. } => Some(Jawaban::KuotaHabis { retry_after }),
     }
 }
 
@@ -239,11 +241,12 @@ mod tests {
 
     fn tolak_input() -> TolakIntake {
         TolakIntake::InputTidakValid {
-            errors: vec![ValidasiErrorDown {
-                field: "NIK".to_owned(),
-                kode: "wajib".to_owned(),
-                batas: None,
-            }],
+            errors: vec![ValidationErrorItem::baru(
+                vec!["input".into(), "NIK".into()],
+                "missing",
+                "NIK is required".to_owned(),
+                None,
+            )],
             jumlah_nama_tidak_cocok: None,
         }
     }
@@ -398,6 +401,14 @@ mod tests {
     }
 
     #[test]
+    fn akun_terbuka_tidak_pernah_diloloskan() {
+        assert_eq!(
+            jawaban_kuota(&HasilIntake::AkunTerbuka { tunggu_mikro: 5 }, 42),
+            Some(Jawaban::KuotaHabis { retry_after: 42 })
+        );
+    }
+
+    #[test]
     fn kuota_lolos_tidak_menghasilkan_jawaban() {
         assert_eq!(
             jawaban_kuota(
@@ -429,16 +440,17 @@ mod tests {
 
     #[test]
     fn body_penolakan_berlebih_hanya_empat_field() {
-        // contract L-05: type, title, status, kode; never error, never errors.
+        // contract L-05 (2026-11-20 amendment): status, title, code, detail; never type, error, errors.
         let j = Jawaban::PenolakanBerlebih { retry_after: 3 }.into_api_error();
         assert_eq!(j.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(j.retry_after_secs(), Some(3));
-        // Verify body only contains type, title, status, kode
+        // Verify body only contains status, title, code, detail
         // Serialize problem via accessor
         let body_str = serde_json::to_string(&j.problem()).unwrap_or_default();
         let body: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&body_str).unwrap_or_default();
-        let kunci_diizinkan = ["type", "title", "status", "kode"];
+        let kunci_diizinkan = ["status", "title", "code", "detail"];
+        assert_eq!(body.len(), kunci_diizinkan.len(), "{body:?}");
         for kunci in body.keys() {
             assert!(
                 kunci_diizinkan.contains(&kunci.as_str()),
@@ -459,9 +471,9 @@ mod tests {
 
     #[test]
     fn objek_nonaktif_endpoint_403_tanpa_retry_after() {
-        use crate::api::enums::JenisObjek;
+        use crate::api::enums::ObjectKind;
         let j = Jawaban::ObjekNonaktif {
-            objek: JenisObjek::Endpoint,
+            objek: ObjectKind::Endpoint,
         };
         let err = j.into_api_error();
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
@@ -470,9 +482,9 @@ mod tests {
 
     #[test]
     fn objek_nonaktif_downstream_pool_503_tanpa_retry_after() {
-        use crate::api::enums::JenisObjek;
+        use crate::api::enums::ObjectKind;
         let j = Jawaban::ObjekNonaktif {
-            objek: JenisObjek::DownstreamPool,
+            objek: ObjectKind::DownstreamPool,
         };
         let err = j.into_api_error();
         assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -481,9 +493,9 @@ mod tests {
 
     #[test]
     fn objek_nonaktif_upstream_pool_503_tanpa_retry_after() {
-        use crate::api::enums::JenisObjek;
+        use crate::api::enums::ObjectKind;
         let j = Jawaban::ObjekNonaktif {
-            objek: JenisObjek::UpstreamPool,
+            objek: ObjectKind::UpstreamPool,
         };
         let err = j.into_api_error();
         assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -492,9 +504,9 @@ mod tests {
 
     #[test]
     fn objek_nonaktif_provider_503_tanpa_retry_after() {
-        use crate::api::enums::JenisObjek;
+        use crate::api::enums::ObjectKind;
         let j = Jawaban::ObjekNonaktif {
-            objek: JenisObjek::Provider,
+            objek: ObjectKind::Provider,
         };
         let err = j.into_api_error();
         assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);

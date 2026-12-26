@@ -16,6 +16,8 @@ export const RULE_JENIS: readonly RuleJenis[] = ['regex', 'enum', 'panjang', 'fo
 export interface RuleDraft {
   nama: string;
   nilai: string;
+  /** Elemen input yang wajib dikirim client dengan nilai (ADR-0002 D6, 2026-11-20). */
+  wajib: boolean;
   /** Kosong = parameter tanpa rule. */
   jenis: RuleJenis | '';
   pola: string;
@@ -24,12 +26,16 @@ export interface RuleDraft {
   panjangMin: string;
   panjangMaks: string;
   formatTanggal: string;
+  /** Pesan galat opsional untuk pelanggaran rule ini (`rule.message`, paling banyak 200 karakter). */
+  pesan: string;
 }
 
 export type RuleField = keyof RuleDraft;
 
 /** Kode galat per field; kunci pesan ada di `provider.rules.editor.error.*`. */
-export type RuleErrors = Partial<Record<RuleField, 'wajib' | 'duplikat' | 'bilangan' | 'rentang'>>;
+export type RuleErrors = Partial<
+  Record<RuleField, 'wajib' | 'duplikat' | 'bilangan' | 'rentang' | 'pesan_panjang'>
+>;
 
 export type BuildResult = { ok: true; row: ParameterRule } | { ok: false; errors: RuleErrors };
 
@@ -37,12 +43,14 @@ export function emptyRuleDraft(): RuleDraft {
   return {
     nama: '',
     nilai: '',
+    wajib: false,
     jenis: '',
     pola: '',
     nilaiDiizinkan: '',
     panjangMin: '',
     panjangMaks: '',
     formatTanggal: '',
+    pesan: '',
   };
 }
 
@@ -51,12 +59,14 @@ export function draftFromParameter(row: ParameterRule): RuleDraft {
   return {
     nama: row.nama,
     nilai: row.nilai ?? '',
+    wajib: row.wajib === true,
     jenis: rule?.jenis ?? '',
     pola: rule?.pola ?? '',
     nilaiDiizinkan: (rule?.nilai_diizinkan ?? []).join('\n'),
     panjangMin: rule?.panjang_min == null ? '' : String(rule.panjang_min),
     panjangMaks: rule?.panjang_maks == null ? '' : String(rule.panjang_maks),
     formatTanggal: rule?.format_tanggal ?? '',
+    pesan: rule?.message ?? '',
   };
 }
 
@@ -120,11 +130,24 @@ export function buildParameter(
       break;
   }
 
+  // Pesan hanya berarti bila ada rule; satu baris, 1..200 karakter (sama dengan server).
+  const pesan = draft.pesan.trim();
+  if (rule && draft.pesan !== '' && (pesan === '' || pesan.length > 200 || /[\r\n]/.test(pesan))) {
+    errors.pesan = 'pesan_panjang';
+  }
+  if (rule && pesan) rule = { ...rule, message: pesan };
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   const nilai = draft.nilai.trim();
   return {
     ok: true,
-    row: { nama, ...(nilai ? { nilai } : {}), ...(rule ? { rule } : {}) },
+    // `wajib` hanya dikirim bila true: dokumen yang tersimpan tidak memuat `false`.
+    row: {
+      nama,
+      ...(nilai ? { nilai } : {}),
+      ...(draft.wajib ? { wajib: true } : {}),
+      ...(rule ? { rule } : {}),
+    },
   };
 }
 

@@ -28,18 +28,23 @@ use poolrouter_core::admin::pra_sesi::PraSesiStore;
 use poolrouter_core::admin::sesi_store::{SesiDitolak, SesiStore};
 use poolrouter_core::admin::token::HashToken;
 use poolrouter_core::admin::{AsalUi, TokenSesi};
+use poolrouter_core::config::{Environment, LoginPassword};
+use poolrouter_core::nik_hmac::KunciNikHmac;
 use poolrouter_core::secret::Brankas;
 use sqlx::PgPool;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::downstream::kuota_gerbang::KuotaRedisMalas;
+
+use super::batas_ip::BatasIp;
 use super::pembatas::PembatasLogin;
 use super::{
-    allowlist, endpoint, k20, k20_entitas, klien, kredensial, log, login, me, mfa, pool, provider,
-    secret, webhook,
+    allowlist, ambang, arsip, dasbor, endpoint, k20, k20_entitas, klien, kredensial, log, login,
+    me, mfa, mfa_mandiri, oidc, pengguna, pool, provider, secret, upstream_secret, webhook,
 };
 
-use crate::api::problem::{ProblemKodeAdmin, ValidasiErrorAdmin};
+use crate::api::problem::{ProblemKodeAdmin, ValidasiErrorAdmin, detail_validasi};
 use crate::api::problem_admin::ProblemAdmin;
 
 /// Cookie name (`__Host-` prefix: Secure, Path=/, no Domain).
@@ -64,8 +69,27 @@ pub struct AdminState {
     pub mfa: MfaStore,
     /// The one-time token between the password step and the code step (MF2).
     pub pra_sesi: PraSesiStore,
-    /// Whether `auditor`/`platform_admin` must pass the TOTP step.
-    pub mfa_wajib: bool,
+    /// Who may log in with a password (`POOLROUTER_ADMIN_LOGIN_PASSWORD`).
+    pub login_password: LoginPassword,
+    /// Prometheus for `getDashboard`; `None` (the default) makes it answer 503.
+    pub prometheus: Option<Arc<dasbor::PrometheusKlien>>,
+    /// The identity provider client, present exactly when `POOLROUTER_OIDC_ISSUER` is set. `None`
+    /// (the default) means SSO is off: `GET /auth/metode` says so and the SSO operations answer 404
+    /// or 409.
+    pub oidc: Option<Arc<oidc::Layanan>>,
+    /// Per-address limiter of the two public SSO navigations.
+    pub batas_ip: Arc<BatasIp>,
+    /// The deployment environment (`POOLROUTER_ENV`). Only `grantUserRole` reads it: an auditor role
+    /// in `poc` needs `berlaku_sampai`. The default is `prod`, which adds no extra rule, so a test
+    /// state or a caller that forgets `dengan_env` never refuses a grant the production would accept.
+    pub env: Environment,
+    /// The keyed HMAC of a NIK (`POOLROUTER_NIK_HMAC_KEY`): the audit rows of NIK searches and exports, and the
+    /// pseudonyms of restore requests, are made with it. `None` (the default of a test state) makes every operation
+    /// that needs a pseudonym answer 503 instead of falling back to an unkeyed digest.
+    pub kunci_nik: Option<Arc<KunciNikHmac>>,
+    /// Redis for the health of upstream pools (ADR-0014): read by `getUpstreamPoolKesehatan`, cleared when a
+    /// secret override changes. Lazy, like the downstream gate: Redis being down at start is not a startup failure.
+    pub kuota: Arc<KuotaRedisMalas>,
 }
 
 impl AdminState {
@@ -75,9 +99,10 @@ impl AdminState {
         pembatas: PembatasLogin,
         brankas: Brankas,
         redis: redis::Client,
-        mfa_wajib: bool,
     ) -> Self {
         let k20 = k20::K20Service::baru(pool.clone());
+        let batas_ip = Arc::new(BatasIp::baru(redis.clone()));
+        let kuota = KuotaRedisMalas::baru(redis.clone());
         Self {
             sesi: SesiStore::baru(pool.clone()),
             mfa: MfaStore::baru(pool.clone(), brankas.clone()),
@@ -88,8 +113,44 @@ impl AdminState {
             pembatas: Arc::new(pembatas),
             brankas: Arc::new(brankas),
             pra_sesi: PraSesiStore::baru(redis),
-            mfa_wajib,
+            login_password: LoginPassword::default(),
+            prometheus: None,
+            oidc: None,
+            batas_ip,
+            env: Environment::Prod,
+            kunci_nik: None,
+            kuota,
         }
+    }
+
+    /// Sets the deployment environment (`POOLROUTER_ENV`).
+    pub fn dengan_env(mut self, env: Environment) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// Installs the NIK HMAC key (`POOLROUTER_NIK_HMAC_KEY`).
+    pub fn dengan_kunci_nik(mut self, kunci: KunciNikHmac) -> Self {
+        self.kunci_nik = Some(Arc::new(kunci));
+        self
+    }
+
+    /// Turns SSO on with an identity provider client (`POOLROUTER_OIDC_*`).
+    pub fn dengan_oidc(mut self, layanan: oidc::Layanan) -> Self {
+        self.oidc = Some(Arc::new(layanan));
+        self
+    }
+
+    /// Sets the Prometheus client for `getDashboard` (`POOLROUTER_PROMETHEUS_URL`).
+    pub fn dengan_prometheus(mut self, klien: Option<dasbor::PrometheusKlien>) -> Self {
+        self.prometheus = klien.map(Arc::new);
+        self
+    }
+
+    /// Restricts password login (`POOLROUTER_ADMIN_LOGIN_PASSWORD`). The default is everyone.
+    pub fn dengan_login_password(mut self, mode: LoginPassword) -> Self {
+        self.login_password = mode;
+        self
     }
 
     pub fn dengan_jam(mut self, jam: Jam) -> Self {
@@ -105,23 +166,87 @@ pub fn router(state: AdminState) -> Router {
         .route("/admin/v1/auth/logout", post(logout))
         .route("/admin/v1/auth/login", post(login::login))
         .route("/admin/v1/auth/mfa", post(mfa::mfa))
-        .route("/admin/v1/auth/mfa/daftar", post(mfa::daftar))
-        .route(
-            "/admin/v1/auth/mfa/daftar/konfirmasi",
-            post(mfa::konfirmasi),
-        )
+        .route("/admin/v1/auth/metode", get(login::get_metode_auth))
+        .route("/admin/v1/auth/oidc/mulai", get(oidc::mulai))
+        .route("/admin/v1/auth/oidc/callback", get(oidc::callback))
+        .route("/admin/v1/auth/me/sso/tautkan", post(oidc::tautkan_mandiri))
+        .route("/admin/v1/auth/me/sso/lepas", post(oidc::lepas_mandiri))
         .route("/admin/v1/auth/me", get(me::get_me))
+        .route(
+            "/admin/v1/auth/me/mfa/daftar",
+            post(mfa_mandiri::mulai_daftar),
+        )
+        .route(
+            "/admin/v1/auth/me/mfa/daftar/konfirmasi",
+            post(mfa_mandiri::konfirmasi_daftar),
+        )
+        .route(
+            "/admin/v1/auth/me/mfa/nonaktifkan",
+            post(mfa_mandiri::nonaktifkan),
+        )
+        .route(
+            "/admin/v1/auth/me/mfa/kode-pemulihan",
+            post(mfa_mandiri::ganti_kode_pemulihan),
+        )
+        .route(
+            "/admin/v1/auth/me/mfa/verifikasi",
+            post(mfa_mandiri::verifikasi_sesi),
+        )
         .route(
             "/admin/v1/auth/me/preferensi",
             axum::routing::patch(me::update_preferensi),
         )
+        .route("/admin/v1/auth/me/password", post(pengguna::ganti_password))
+        // User management (platform admin only, every write behind a fresh MFA step-up).
+        .route(
+            "/admin/v1/users",
+            get(pengguna::list_users).post(pengguna::create_user),
+        )
+        .route("/admin/v1/users/{id}", get(pengguna::get_user))
+        .route(
+            "/admin/v1/users/{id}/password/reset",
+            post(pengguna::reset_user_password),
+        )
+        .route(
+            "/admin/v1/users/{id}/peran",
+            post(pengguna::grant_user_role),
+        )
+        .route(
+            "/admin/v1/users/{id}/peran/{peran}/cabut",
+            post(pengguna::revoke_user_role),
+        )
+        .route(
+            "/admin/v1/users/{id}/nonaktifkan",
+            post(pengguna::nonaktifkan_user),
+        )
+        .route(
+            "/admin/v1/users/{id}/aktifkan",
+            post(pengguna::aktifkan_user),
+        )
+        .route(
+            "/admin/v1/users/{id}/mfa/reset",
+            post(pengguna::reset_user_mfa),
+        )
+        .route(
+            "/admin/v1/users/{id}/sso/lepas",
+            post(pengguna::unlink_user_sso),
+        )
         .route("/admin/v1/secrets", get(secret::list_secrets))
         // T7: request log, auditor search, payload opening, export, audit read.
         .route("/admin/v1/log/cari", post(log::search_log))
+        .route("/admin/v1/log/ekspor", post(log::export_log))
         .route("/admin/v1/log/{kode_transaksi}", get(log::get_log_entry))
         .route(
             "/admin/v1/auditor/log/cari-nik",
             post(log::search_log_by_nik),
+        )
+        .route(
+            "/admin/v1/auditor/arsip/restore",
+            get(arsip::list_arsip_restore).post(arsip::create_arsip_restore),
+        )
+        .route(
+            "/admin/v1/auditor/providers",
+            get(arsip::list_providers_auditor),
         )
         .route("/admin/v1/auditor/payload", post(log::open_payload))
         .route(
@@ -211,6 +336,20 @@ pub fn router(state: AdminState) -> Router {
             "/admin/v1/upstream-pools/{id}",
             get(pool::get_upstream_pool).put(pool::update_upstream_pool),
         )
+        // ADR-0014 D2/D3: secret per akun dan kesehatan akun.
+        .route(
+            "/admin/v1/upstream-pools/{id}/secrets",
+            get(upstream_secret::list_upstream_pool_secrets),
+        )
+        .route(
+            "/admin/v1/upstream-pools/{id}/secrets/{nama}",
+            put(upstream_secret::put_upstream_pool_secret)
+                .delete(upstream_secret::delete_upstream_pool_secret),
+        )
+        .route(
+            "/admin/v1/upstream-pools/{id}/kesehatan",
+            get(upstream_secret::get_upstream_pool_kesehatan),
+        )
         .route(
             "/admin/v1/downstream-pools",
             get(pool::list_downstream_pools).post(pool::create_downstream_pool),
@@ -220,6 +359,13 @@ pub fn router(state: AdminState) -> Router {
             get(pool::get_downstream_pool).put(pool::update_downstream_pool),
         )
         .route("/admin/v1/kuota", get(pool::get_quota_tracker))
+        // BE-3: dashboard dari Prometheus dan ambang alert.
+        .route("/admin/v1/dashboard", get(dasbor::get_dashboard))
+        .route("/admin/v1/alert/ambang", get(ambang::list_alert_thresholds))
+        .route(
+            "/admin/v1/alert/ambang/{nama}",
+            put(ambang::update_alert_threshold),
+        )
         // ARC-54: endpoint berversi dan penugasan client ke endpoint.
         .route(
             "/admin/v1/endpoints",
@@ -231,7 +377,7 @@ pub fn router(state: AdminState) -> Router {
         )
         .route(
             "/admin/v1/clients/{id}/endpoints",
-            put(endpoint::set_client_endpoints),
+            get(endpoint::get_client_endpoints).put(endpoint::set_client_endpoints),
         )
         .route(
             "/admin/v1/webhook-allowlist/{domain}",
@@ -288,6 +434,9 @@ pub fn router(state: AdminState) -> Router {
         )
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(16 * 1024))
+        .layer(axum::middleware::from_fn(
+            crate::api::penolakan::ke_problem_admin,
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
@@ -313,6 +462,7 @@ impl Galat {
     /// 422 `validasi_gagal` per failing field (AC-7).
     pub(super) fn validasi(errors: Vec<ValidasiErrorAdmin>) -> Self {
         let mut problem = ProblemAdmin::new(ProblemKodeAdmin::ValidasiGagal, 422);
+        problem.detail = detail_validasi(errors.len());
         problem.errors = Some(errors);
         Self(Box::new(problem), None)
     }
@@ -330,17 +480,76 @@ impl Galat {
         errors: Vec<ValidasiErrorAdmin>,
     ) -> Self {
         let mut problem = ProblemAdmin::new(kode, 422);
+        problem.detail = detail_validasi(errors.len());
         problem.errors = Some(errors);
         Self(Box::new(problem), None)
     }
 
-    /// 409 with a `detail` that describes the conflict without echoing a value
-    /// (the provider names that still use a secret, the credential that is still
-    /// in use).
+    /// 409 whose `detail` describes the conflict in an English sentence without
+    /// echoing a value (the provider names that still use a secret, the
+    /// credential that is still in use).
     pub(super) fn konflik(kode: ProblemKodeAdmin, detail: impl Into<String>) -> Self {
         let mut problem = ProblemAdmin::new(kode, 409);
-        problem.detail = Some(detail.into());
+        problem.detail = detail.into();
         Self(Box::new(problem), None)
+    }
+
+    /// 409 for a state conflict: the English `tipe` (for example
+    /// `already_linked`) is the one `errors[]` item with an empty `loc`, so the
+    /// console can tell the sub-cases apart without parsing `detail`.
+    pub(super) fn konflik_tipe(
+        kode: ProblemKodeAdmin,
+        tipe: &'static str,
+        detail: &'static str,
+    ) -> Self {
+        let mut problem = ProblemAdmin::new(kode, 409);
+        problem.detail = detail.to_owned();
+        problem.errors = Some(vec![ValidasiErrorAdmin {
+            loc: Vec::new(),
+            tipe: tipe.to_owned(),
+            msg: detail.to_owned(),
+            ctx: None,
+        }]);
+        Self(Box::new(problem), None)
+    }
+
+    /// The one mapping from an axum `JsonRejection` to a problem (RFC 9110): malformed syntax is
+    /// 400, a body that is not `application/json` is 415, and well-formed JSON that does not fit
+    /// the schema is 422 with `errors[]` naming the field (never its value). Handlers that take
+    /// `Result<Json<_>, JsonRejection>` call this instead of choosing a status themselves.
+    pub(super) fn dari_json(e: &axum::extract::rejection::JsonRejection) -> Self {
+        use axum::extract::rejection::JsonRejection as J;
+        match e {
+            J::JsonSyntaxError(_) | J::BytesRejection(_) => {
+                Self::baru(StatusCode::BAD_REQUEST, ProblemKodeAdmin::ValidasiGagal)
+            }
+            J::MissingJsonContentType(_) => Self::baru(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                ProblemKodeAdmin::ValidasiGagal,
+            ),
+            _ => {
+                let kolom = crate::api::penolakan::kolom_dari_teks(&e.body_text());
+                Self::validasi(
+                    kolom
+                        .into_iter()
+                        .map(|(field, kode)| ValidasiErrorAdmin::dari_kode(&field, kode, None))
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    /// 422 for a JSON value that parsed but does not fit the schema, given only the serde message.
+    /// Same field extraction as [`Self::dari_json`]: only `missing field` and `unknown field` names that
+    /// match the safe pattern are reported, never a value.
+    pub(super) fn dari_json_data(pesan: &str) -> Self {
+        let kolom = crate::api::penolakan::kolom_dari_teks(pesan);
+        Self::validasi(
+            kolom
+                .into_iter()
+                .map(|(field, kode)| ValidasiErrorAdmin::dari_kode(&field, kode, None))
+                .collect(),
+        )
     }
 
     pub(super) fn tidak_ditemukan() -> Self {
@@ -366,6 +575,14 @@ impl Galat {
             StatusCode::SERVICE_UNAVAILABLE,
             ProblemKodeAdmin::LayananTidakTersedia,
         )
+    }
+
+    /// 503 with `Retry-After` (whole seconds): a dependency is down and the client
+    /// can try again later (the dashboard without Prometheus).
+    pub(super) fn layanan_coba_lagi(detik: u64) -> Self {
+        let mut g = Self::layanan();
+        g.1 = Some(detik.max(1));
+        g
     }
 }
 

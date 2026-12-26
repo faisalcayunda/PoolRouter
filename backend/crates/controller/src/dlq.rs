@@ -2,17 +2,21 @@
 //! di semua DLQ upstream pool ke gauge `poolrouter_dlq_pesan` (tanpa label)
 //! setiap siklus. Alert-nya `poolrouter_dlq_pesan > 0` (docs/runbook/dlq.md).
 //!
-//! Hanya leader yang menjalankannya (penjadwal), jadi gauge punya satu
-//! sumber. Pool dibaca dari semua baris `upstream_pool`, bukan hanya yang
-//! `aktif`: pool yang baru dinonaktifkan masih bisa menyimpan pesan di DLQ.
-//! Satu pool gagal dibaca berarti total tidak lengkap; gauge tidak diubah
-//! (nilai lama lebih jujur daripada angka rendah yang salah) dan siklus
-//! melapor galat.
+//! Hanya leader yang menjalankannya (penjadwal). Leader yang kehilangan lock
+//! menimpa gauge dengan NaN (`bukan_leader`), dan aturan Prometheus membacanya
+//! hanya dari instance yang melapor `poolrouter_controller_leader` 1. Pool
+//! dibaca dari semua baris `upstream_pool`, bukan hanya yang `aktif`: pool yang
+//! baru dinonaktifkan masih bisa menyimpan pesan di DLQ. Satu pool gagal dibaca
+//! berarti total tidak lengkap; gauge tidak diubah (nilai lama lebih jujur
+//! daripada angka rendah yang salah) dan siklus melapor galat.
 
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use poolrouter_core::queue::{metrik::dlq_diukur, nama_antrean_upstream};
+use poolrouter_core::queue::{
+    metrik::{dlq_dikosongkan, dlq_diukur},
+    nama_antrean_upstream,
+};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -76,6 +80,10 @@ impl<U: UkurDlq> Pekerjaan for DlqMetrik<U> {
             }
             Ok(total > 0)
         })
+    }
+
+    fn bukan_leader(&self) {
+        dlq_dikosongkan();
     }
 }
 

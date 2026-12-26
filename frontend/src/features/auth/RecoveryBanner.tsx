@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-aria-components';
 import { Button } from '../../components/m3/Button';
 import { InlineAlert } from '../../components/m3/InlineAlert';
 import type { SesiState } from './useSesi';
@@ -26,6 +27,24 @@ function bacaPenanda(): boolean {
   }
 }
 
+/**
+ * Tautan bergaya tombol teks ke layar yang membuat kode pemulihan baru. Warna label mengikuti nada
+ * banner (`on-*-container`): biru aksen di atas wadah amber atau merah gagal kontras (axe).
+ */
+function TautanKodeBaru({ nada }: { nada: 'warning' | 'error' }) {
+  const { t } = useTranslation();
+  return (
+    <Link
+      href="/keamanan"
+      className={`typescale-label-large m3-focus m3-link-target inline-flex items-center rounded-medium px-3 py-2 underline underline-offset-2 ${
+        nada === 'warning' ? 'text-on-warning-container' : 'text-on-error-container'
+      }`}
+    >
+      {t('recovery.new_codes')}
+    </Link>
+  );
+}
+
 export interface RecoveryBannerProps {
   sesi: Pick<SesiState, 'me' | 'memuat' | 'galat'>;
 }
@@ -35,7 +54,8 @@ export interface RecoveryBannerProps {
  * - sisa 0: error, tanpa tombol tutup;
  * - sisa 1-3: peringatan di setiap muat shell, "Tutup" hanya menyembunyikan di sesi ini;
  * - sisa > 3: info satu kali setelah login pakai kode pemulihan;
- * - memuat, galat, atau peran tanpa kewajiban MFA: tidak tampil.
+ * - memuat, galat, atau akun tanpa TOTP aktif: tidak tampil. MFA opsional (ADR-0011), jadi yang
+ *   menentukan adalah `aktif`; "Buat kode baru" membawa ke `/keamanan`.
  */
 export function RecoveryBanner({ sesi }: RecoveryBannerProps) {
   const { t } = useTranslation();
@@ -43,7 +63,7 @@ export function RecoveryBanner({ sesi }: RecoveryBannerProps) {
   const [infoTampil] = useState(bacaPenanda);
 
   const mfa = sesi.me?.mfa;
-  const aktif = !sesi.memuat && !sesi.galat && mfa?.wajib === true;
+  const aktif = !sesi.memuat && !sesi.galat && mfa?.aktif === true;
 
   // Info hanya sekali: penanda dihapus begitu shell sempat memuat data MFA.
   useEffect(() => {
@@ -62,7 +82,7 @@ export function RecoveryBanner({ sesi }: RecoveryBannerProps) {
   }
   if (sisa === 0) {
     return (
-      <InlineAlert tone="error" live="assertive">
+      <InlineAlert tone="error" live="assertive" action={<TautanKodeBaru nada="error" />}>
         {t('recovery.error')}
       </InlineAlert>
     );
@@ -73,9 +93,16 @@ export function RecoveryBanner({ sesi }: RecoveryBannerProps) {
       tone="warning"
       live="polite"
       action={
-        <Button variant="text" onPress={() => setDitutup(true)}>
-          {t('common.close')}
-        </Button>
+        <>
+          <TautanKodeBaru nada="warning" />
+          <Button
+            variant="text"
+            className="text-on-warning-container! hovered:text-on-warning-container! data-[pressed]:text-on-warning-container!"
+            onPress={() => setDitutup(true)}
+          >
+            {t('common.close')}
+          </Button>
+        </>
       }
     >
       {t('recovery.warning', { n: sisa })}

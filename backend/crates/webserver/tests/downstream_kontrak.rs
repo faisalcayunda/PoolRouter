@@ -23,6 +23,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use poolrouter_core::kredensial::buat_api_key;
+use poolrouter_core::rute::{AcakRuteAwsLc, KursorRute, StrategiRute};
 use poolrouter_webserver::api::downstream_sesi::{
     KunciIdempoten, OperasiDownstream, TUNGGU_TOKEN_SYNC,
 };
@@ -144,6 +145,8 @@ impl Harness {
                 pemanggil: None,
                 kunci_idempoten: KunciIdempoten::baru(b"kunci-hmac-sintetis"),
                 tunggu_token_sync: TUNGGU_TOKEN_SYNC,
+                acak: Arc::new(AcakRuteAwsLc),
+                kursor: KursorRute::baru(),
             }),
         };
         Self {
@@ -211,6 +214,7 @@ fn rantai(endpoint: Uuid) -> RantaiEndpoint {
             nama: "NIK".to_owned(),
             tipe: "string".to_owned(),
             wajib: false,
+            aturan: None,
         }],
         field_metadata: Vec::new(),
         metadata_rahasia: Vec::new(),
@@ -226,7 +230,10 @@ fn rantai(endpoint: Uuid) -> RantaiEndpoint {
             retry_rasio: 0.1,
             retry_min_per_jam: 20,
             parameter_dispatch: json!({}),
+            prioritas_rute: 1,
+            bobot: 1,
         }],
+        strategi_rute: StrategiRute::Urutan,
         limiter_burst: 20,
         limiter_isi_ulang_mikro: 1_000_000,
     }
@@ -294,7 +301,7 @@ async fn kelima_operasi_ada_di_api_router() {
     // missing route answers the fallback, which is not the documented problem.
     let h = Harness::baru();
     let daftar = [
-        (Method::GET, h.endpoint_path("kontrak")),
+        (Method::GET, h.endpoint_path("contract")),
         (Method::POST, h.endpoint_path("sync")),
         (Method::POST, h.endpoint_path("async")),
         (Method::GET, format!("/v1/requests/{}", h.endpoint)),
@@ -322,7 +329,7 @@ async fn tanpa_kredensial_401_dengan_no_store() {
     // AC-3 (negative half) and AC-2 for 4xx.
     let h = Harness::baru();
     for (metode, path) in [
-        (Method::GET, h.endpoint_path("kontrak")),
+        (Method::GET, h.endpoint_path("contract")),
         (Method::POST, h.endpoint_path("sync")),
         (Method::POST, h.endpoint_path("async")),
         (Method::GET, format!("/v1/requests/{}", h.endpoint)),
@@ -334,7 +341,7 @@ async fn tanpa_kredensial_401_dengan_no_store() {
         assert_eq!(headers.get(header::WWW_AUTHENTICATE).unwrap(), "Bearer");
         let v = teks(&body);
         assert_eq!(v["status"], 401, "{metode} {path}");
-        assert_eq!(v["kode"], "tidak_terautentikasi");
+        assert_eq!(v["code"], "unauthenticated");
     }
 }
 
@@ -342,7 +349,7 @@ async fn tanpa_kredensial_401_dengan_no_store() {
 async fn bearer_dan_api_key_sama_sama_diterima() {
     // AC-3: the same operation, the same answer, whichever credential arrives.
     let h = Harness::baru();
-    let path = h.endpoint_path("kontrak");
+    let path = h.endpoint_path("contract");
     let (s1, _, b1) = h.kirim(Method::GET, &path, Some(bearer(&h)), None).await;
     let (s2, _, b2) = h.kirim(Method::GET, &path, Some(api_key(&h)), None).await;
     assert_eq!(s1, StatusCode::OK);
@@ -357,7 +364,7 @@ async fn kontrak_sesuai_skema_openapi() {
     let (status, headers, body) = h
         .kirim(
             Method::GET,
-            &h.endpoint_path("kontrak"),
+            &h.endpoint_path("contract"),
             Some(bearer(&h)),
             None,
         )
@@ -369,14 +376,38 @@ async fn kontrak_sesuai_skema_openapi() {
         "application/json"
     );
     let v = teks(&body);
-    cek_skema("EndpointKontrak", &v);
+    cek_skema("EndpointContract", &v);
     assert_eq!(v["endpoint_id"], json!(h.endpoint));
     assert_eq!(v["endpoint_config_version"], 3);
-    assert_eq!(v["field_metadata"][1]["nama_field"], "mode");
     assert_eq!(
-        v["field_metadata"][1]["nilai_diizinkan"],
-        json!(["ringkas", "lengkap"])
+        v["metadata_fields"][1],
+        json!({
+            "name": "mode",
+            "type": "string",
+            "required": false,
+            "allowed_values": ["ringkas", "lengkap"],
+            "description": "Bentuk jawaban.",
+            "version": 2
+        })
     );
+    assert_eq!(v["input_fields"], json!([]));
+    for lama in ["field_input", "field_metadata"] {
+        assert!(v.get(lama).is_none(), "{lama} masih ada: {v}");
+    }
+    for lama in [
+        "nama_field",
+        "nama",
+        "tipe",
+        "wajib",
+        "nilai_diizinkan",
+        "deskripsi",
+        "versi",
+    ] {
+        assert!(
+            v["metadata_fields"][1].get(lama).is_none(),
+            "{lama} masih ada: {v}"
+        );
+    }
     assert!(v.get("mode").is_none(), "the contract has no mode field");
 }
 
@@ -429,7 +460,7 @@ async fn async_menerima_dan_mengembalikan_queue_id() {
     tanpa_cache(&h4, s4);
     let p = teks(&b4);
     cek_skema("Problem", &p);
-    assert_eq!(p["kode"], "tidak_ditemukan");
+    assert_eq!(p["code"], "not_found");
 }
 
 async fn kirim_idempoten(
@@ -462,19 +493,19 @@ async fn endpoint_asing_jadi_404_bukan_403() {
     let (status, headers, body) = h
         .kirim(
             Method::GET,
-            &format!("/v1/endpoints/{asing}/kontrak"),
+            &format!("/v1/endpoints/{asing}/contract"),
             Some(bearer(&h)),
             None,
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     tanpa_cache(&headers, status);
-    assert_eq!(teks(&body)["kode"], "tidak_ditemukan");
+    assert_eq!(teks(&body)["code"], "not_found");
 }
 
 #[tokio::test]
 async fn cancel_sesuai_skema_lalu_409_dan_404() {
-    // AC-1 untuk cancel: 200 RequestStatus, 409 dengan status_api, 404.
+    // AC-1 untuk cancel: 200 RequestStatus, 409 dengan current_status, 404.
     let h = Harness::baru();
     let kirim = json!({"input": {"NIK": "0012345678901234"}, "metadata": {}});
     let (_, _, body) = h
@@ -493,14 +524,15 @@ async fn cancel_sesuai_skema_lalu_409_dan_404() {
     tanpa_cache(&headers, status);
     let v = teks(&body);
     cek_skema("RequestStatus", &v);
-    assert_eq!(v["cancel_reason"], "dibatalkan_client");
+    assert_eq!(v["cancel_reason"], "cancelled_by_client");
 
     let (status, headers, body) = h.kirim(Method::POST, &path, Some(api_key(&h)), None).await;
     assert_eq!(status, StatusCode::CONFLICT);
     tanpa_cache(&headers, status);
     let v = teks(&body);
     cek_skema("Problem", &v);
-    assert_eq!(v["status_api"], "cancelled");
+    assert_eq!(v["current_status"], "cancelled");
+    assert!(v.get("status_api").is_none(), "{v}");
 
     let lain = format!("/v1/requests/{}/cancel", Uuid::now_v7());
     let (status, _, body) = h.kirim(Method::POST, &lain, Some(bearer(&h)), None).await;
@@ -516,7 +548,7 @@ async fn store_mati_jadi_503_dengan_no_store() {
     let (status, headers, body) = h
         .kirim(
             Method::GET,
-            &h.endpoint_path("kontrak"),
+            &h.endpoint_path("contract"),
             Some(bearer(&h)),
             None,
         )
@@ -525,7 +557,7 @@ async fn store_mati_jadi_503_dengan_no_store() {
     tanpa_cache(&headers, status);
     let v = teks(&body);
     cek_skema("Problem", &v);
-    assert_eq!(v["kode"], "layanan_tidak_tersedia");
+    assert_eq!(v["code"], "service_unavailable");
 }
 
 // ---------------------------------------------------------------------------
@@ -636,7 +668,7 @@ async fn idempotency_dan_referensi_dibatasi_kolomnya() {
             kunci.len()
         );
         tanpa_cache(&headers, status);
-        assert_eq!(teks(&body)["kode"], "validasi_gagal");
+        assert_eq!(teks(&body)["code"], "validation_error");
     }
 
     // Tepat di batas diterima.
@@ -649,12 +681,33 @@ async fn idempotency_dan_referensi_dibatasi_kolomnya() {
         .uri(&path)
         .header(header::AUTHORIZATION, format!("Bearer {}", h.bearer))
         .header(header::CONTENT_TYPE, "application/json")
-        .header("referensi-client", "r".repeat(129))
+        .header("client-reference", "r".repeat(129))
         .body(Body::from(serde_json::to_vec(&kirim).unwrap()))
         .unwrap();
     let res = h.app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     tanpa_cache(res.headers(), res.status());
+    let galat = teks(&to_bytes(res.into_body(), 1 << 20).await.unwrap());
+    assert_eq!(
+        galat["errors"][0]["loc"],
+        json!(["header", "Client-Reference"])
+    );
+    assert_eq!(
+        galat["errors"][0]["msg"],
+        "Client-Reference must be visible ASCII text of at most 128 characters"
+    );
+
+    // The Indonesian header name is gone: it is an unknown header now and is ignored.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&path)
+        .header(header::AUTHORIZATION, format!("Bearer {}", h.bearer))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("referensi-client", "r".repeat(129))
+        .body(Body::from(serde_json::to_vec(&kirim).unwrap()))
+        .unwrap();
+    let res = h.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::ACCEPTED);
 }
 
 #[tokio::test]
@@ -669,12 +722,12 @@ async fn endpoint_nonaktif_tetap_200_di_kontrak_tapi_403_di_submit() {
     s.nonaktifkan();
     let h = Harness::dengan(sesi, endpoint);
     h.permintaan
-        .ubah_rantai(|r| r.nonaktif = Some(poolrouter_webserver::api::enums::JenisObjek::Endpoint));
+        .ubah_rantai(|r| r.nonaktif = Some(poolrouter_webserver::api::enums::ObjectKind::Endpoint));
 
     let (status, headers, body) = h
         .kirim(
             Method::GET,
-            &h.endpoint_path("kontrak"),
+            &h.endpoint_path("contract"),
             Some(bearer(&h)),
             None,
         )
@@ -685,7 +738,7 @@ async fn endpoint_nonaktif_tetap_200_di_kontrak_tapi_403_di_submit() {
         "an inactive endpoint still has a contract"
     );
     tanpa_cache(&headers, status);
-    cek_skema("EndpointKontrak", &teks(&body));
+    cek_skema("EndpointContract", &teks(&body));
 
     let (status, headers, body) = h
         .kirim(
@@ -697,5 +750,5 @@ async fn endpoint_nonaktif_tetap_200_di_kontrak_tapi_403_di_submit() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     tanpa_cache(&headers, status);
-    assert_eq!(teks(&body)["kode"], "objek_nonaktif");
+    assert_eq!(teks(&body)["code"], "object_inactive");
 }

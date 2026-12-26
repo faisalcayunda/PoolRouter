@@ -1,0 +1,41 @@
+# Server block situs docs. Placeholder @...@ diisi saat build oleh Containerfile:
+#   @BASE_URL@   baseUrl Docusaurus dengan garis miring di ujung, mis. /docs/
+#   @BASE_PATH@  sama tanpa garis miring penutup, mis. /docs
+# Gateway meneruskan path /docs apa adanya (tanpa strip prefix).
+server {
+  listen 8080 default_server;
+  listen [::]:8080 default_server;
+  server_name _;
+
+  root /usr/share/nginx/html;
+  # Di belakang gateway, Host dan port dalam jaringan container tidak boleh bocor ke Location.
+  absolute_redirect off;
+
+  location = / {
+    return 302 @BASE_URL@;
+  }
+
+  location = @BASE_PATH@ {
+    return 301 @BASE_URL@;
+  }
+
+  # Aset ber-hash dari webpack boleh di-cache lama. File yang tidak ada: 404.
+  location @BASE_URL@assets/ {
+    try_files $uri =404;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    include /etc/nginx/poolrouter/security-headers.conf;
+  }
+
+  # Halaman Docusaurus: /docs/x diselesaikan ke /docs/x/index.html tanpa redirect. Halaman 404
+  # bawaan Docusaurus dipakai untuk path yang tidak ada (tidak ada fallback SPA).
+  location @BASE_URL@ {
+    try_files $uri $uri/index.html =404;
+    error_page 404 @BASE_URL@404.html;
+    add_header Cache-Control "no-cache" always;
+    include /etc/nginx/poolrouter/security-headers.conf;
+  }
+
+  location / {
+    return 404;
+  }
+}

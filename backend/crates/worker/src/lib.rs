@@ -14,10 +14,14 @@
 //!   `reqwest`.
 //! - [`konsumen`]: penyambung handler ke port `JobConsumer`.
 //! - [`liveness`]: pengawas yang mendeteksi proses tidak hidup lagi.
+//! - [`arsip`] dan [`restore`]: jalur arsip log `transaction_log` dan pemulihannya untuk auditor (BE-4), dengan
+//!   peran `pr_job_arsip` dan `pr_restore`; menyala hanya bila `POOLROUTER_ARSIP_*` diisi.
 
+pub mod arsip;
 pub mod handler;
 pub mod keputusan;
 pub mod konsumen;
 pub mod liveness;
 pub mod render;
+pub mod restore;
 pub mod upstream;

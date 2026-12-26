@@ -175,7 +175,9 @@ test.describe('auditor flow', () => {
     // Section 8: submit stays enabled and reports the problem instead of being silently inert.
     await expect(dialog.getByRole('button', { name: 'Cari' })).toBeEnabled();
     await dialog.getByRole('button', { name: 'Cari' }).click();
-    await expect(dialog.getByText('Alasan wajib diisi dengan 10–500 karakter.')).toBeVisible();
+    await expect(
+      dialog.getByText('Alasan wajib diisi dengan 10 sampai 500 karakter.'),
+    ).toBeVisible();
     await dialog.getByRole('button', { name: 'Batal' }).click();
 
     expect(calls.filter((c) => c.url.includes('/auditor/log'))).toHaveLength(0);

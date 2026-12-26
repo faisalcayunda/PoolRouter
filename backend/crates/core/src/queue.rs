@@ -24,6 +24,11 @@ pub trait JobPublisher: Send + Sync {
     ) -> impl Future<Output = Result<(), QueueError>> + Send;
 }
 
+/// Antrean job arsip `transaction_log` (BE-4): controller menerbitkan `provider_id` yang punya baris lewat jendela
+/// online, worker (peran `pr_job_arsip`) menurunkan tanggal yang jatuh tempo dan mengarsipkannya. Satu nama untuk
+/// penerbit dan konsumen, sama seperti [`nama_antrean_upstream`].
+pub const ANTREAN_ARSIP: &str = "pr.jobs.arsip";
+
 /// Nama antrean job request untuk satu upstream pool (ADR-0001 §6, AC-3 spec
 /// `f0-controller-worker`): satu queue durable per upstream pool, namanya
 /// diturunkan dari `upstream_pool_id`. Dispatcher (penerbit) dan worker

@@ -508,3 +508,92 @@ async fn ac25_galat_di_tengah_siklus_tidak_membuang_efek_redis_baris_yang_sudah_
     assert_eq!(baca(&su, gagal).await.status, "expired");
     assert_eq!(antre(g.upool_id).await, 0);
 }
+
+/// ADR-0014 D7 butir 4: request yang kedaluwarsa di antrean menurunkan `antre` akun yang dibooking, bukan rute pertama.
+#[tokio::test]
+#[ignore]
+async fn ttl_menurunkan_antre_akun_yang_dibooking() {
+    let su = pool_su().await;
+    let db = pool_controller().await;
+    let g = buat_graf(&su, &OpsiGraf::default()).await;
+    let b = tambah_akun(&su, &g, &OpsiGraf::default()).await;
+
+    let basi = buat_request(
+        &su,
+        &g,
+        &Req {
+            antre_upstream_pool_id: Some(b),
+            ..lewat_ttl()
+        },
+    )
+    .await;
+    let hidup = buat_request(
+        &su,
+        &g,
+        &Req {
+            antre_upstream_pool_id: Some(g.upool_id),
+            ..Req::queued()
+        },
+    )
+    .await;
+
+    let kuota = siapkan_redis(&db).await;
+    assert_eq!((antre(g.upool_id).await, antre(b).await), (1, 1));
+
+    jalankan_siklus_penyapu(&db, Some(&kuota), &konf(), Utc::now())
+        .await
+        .expect("siklus penyapu");
+    assert_eq!(baca(&su, basi).await.status, "expired");
+    assert_eq!(baca(&su, hidup).await.status, "queued");
+    assert_eq!(antre(b).await, 0, "akun yang dibooking turun");
+    assert_eq!(antre(g.upool_id).await, 1, "akun lain tidak disentuh");
+}
+
+/// ADR-0014 D14: request yang menunggu di akun A yang dinonaktifkan tidak ditutup penyapu selama downstream pool-nya punya
+/// rute aktif lain (gerbang bersyarat), dan ditutup seperti F0 begitu tidak ada rute aktif lain.
+#[tokio::test]
+#[ignore]
+async fn k20_request_menunggu_di_akun_nonaktif_tidak_ditutup_selama_ada_rute_aktif_lain() {
+    let su = pool_su().await;
+    let db = pool_controller().await;
+    let g = buat_graf(&su, &OpsiGraf::default()).await;
+    let b = tambah_akun(&su, &g, &OpsiGraf::default()).await;
+    let retry = buat_request(
+        &su,
+        &g,
+        &Req {
+            attempt: 1,
+            ..Req::queued()
+        },
+    )
+    .await;
+    assert_eq!(baca(&su, retry).await.upstream_pool_id, Some(g.upool_id));
+    sqlx::query("UPDATE upstream_pool SET aktif = false WHERE upstream_pool_id = $1")
+        .bind(g.upool_id)
+        .execute(&su)
+        .await
+        .expect("nonaktifkan A");
+
+    let kuota = siapkan_redis(&db).await;
+    let r = jalankan_siklus_penyapu(&db, Some(&kuota), &konf(), Utc::now())
+        .await
+        .expect("siklus");
+    assert_eq!(baca(&su, retry).await.status, "queued", "B masih aktif");
+    assert_eq!(r.k20_failed, 0);
+
+    // B keluar dari rotasi (sakelar rute): tidak ada rute aktif lain, jadi ditutup seperti F0.
+    sqlx::query("UPDATE downstream_pool_rute SET aktif = false WHERE upstream_pool_id = $1")
+        .bind(b)
+        .execute(&su)
+        .await
+        .expect("sakelar rute B");
+    let r = jalankan_siklus_penyapu(&db, Some(&kuota), &konf(), Utc::now())
+        .await
+        .expect("siklus kedua");
+    let x = baca(&su, retry).await;
+    assert_eq!(
+        (x.status.as_str(), x.failure_reason.as_deref()),
+        ("failed", Some("objek_nonaktif"))
+    );
+    assert_eq!(r.k20_failed, 1);
+}

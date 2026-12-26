@@ -98,7 +98,7 @@ describe('admin API client', () => {
         { alasan: 'Tindak lanjut aduan W-2026-09' },
       ),
     ).rejects.toSatisfy(
-      (error: unknown) => error instanceof ApiError && error.kode === 'payload_bukan_no_store',
+      (error: unknown) => error instanceof ApiError && error.code === 'payload_not_no_store',
     );
   });
 
@@ -137,11 +137,11 @@ describe('admin API client', () => {
   it('surfaces the server problem code so screens can pick catalog copy', async () => {
     const fetchImpl = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ status: 403, kode: 'pencarian_nik_dilarang' }, 403));
+      .mockResolvedValue(jsonResponse({ status: 403, code: 'nik_search_forbidden' }, 403));
 
     await expect(client(fetchImpl).cariLog({ dari: 'a', sampai: 'b' })).rejects.toMatchObject({
       status: 403,
-      kode: 'pencarian_nik_dilarang',
+      code: 'nik_search_forbidden',
     });
   });
 
@@ -149,7 +149,7 @@ describe('admin API client', () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('<html>', { status: 502 }));
 
     await expect(client(fetchImpl).kuota()).rejects.toSatisfy(
-      (error: unknown) => error instanceof ApiError && error.kode === 'http_502',
+      (error: unknown) => error instanceof ApiError && error.code === 'http_502',
     );
   });
 
@@ -178,52 +178,86 @@ describe('admin API client', () => {
   it('keeps the JSON body readable: an oversized export arrives as a 422 code, not a file', async () => {
     const fetchImpl = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ status: 422, kode: 'ekspor_terlalu_besar' }, 422));
+      .mockResolvedValue(jsonResponse({ status: 422, code: 'export_too_large' }, 422));
 
     await expect(
       client(fetchImpl).eksporLog({ nik: '1', dari: 'a', sampai: 'b', alasan: 'x' }),
-    ).rejects.toMatchObject({ status: 422, kode: 'ekspor_terlalu_besar' });
+    ).rejects.toMatchObject({ status: 422, code: 'export_too_large' });
   });
   it('returns the next MFA step from a 200 login and null from a 204', async () => {
-    const mfa = vi.fn().mockResolvedValue(jsonResponse({ langkah: 'daftar_mfa' }));
-    await expect(client(mfa).login({ username: 'a', password: 'b' })).resolves.toBe('daftar_mfa');
+    const mfa = vi.fn().mockResolvedValue(jsonResponse({ langkah: 'mfa' }));
+    await expect(client(mfa).login({ username: 'a', password: 'b' })).resolves.toBe('mfa');
 
     const biasa = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     await expect(client(biasa).login({ username: 'a', password: 'b' })).resolves.toBeNull();
   });
 
-  it('POSTs each MFA step to its own path with the contract body', async () => {
+  it('POSTs each MFA call to its own path with the contract body', async () => {
     const verif = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     await client(verif).verifikasiMfa({ kode: '123456' });
     expect(firstCall(verif)[0]).toBe('/admin/v1/auth/mfa');
     expect(await requestJson(verif)).toEqual({ kode: '123456' });
 
-    const daftar = vi
-      .fn()
-      .mockResolvedValue(jsonResponse({ otpauth_uri: 'otpauth://x', rahasia_base32: 'AAAA' }));
-    await expect(client(daftar).daftarMfa({ kode_pendaftaran: 'CONTOH' })).resolves.toEqual({
-      otpauth_uri: 'otpauth://x',
+    const daftar = vi.fn().mockResolvedValue(
+      jsonResponse({
+        otpauth_uri: 'otpauth://x',
+        rahasia_base32: 'AAAA',
+        kedaluwarsa_at: '2026-11-03T09:10:00Z',
+      }),
+    );
+    await expect(
+      client(daftar).mulaiDaftarMfaMandiri({ password: 'contoh' }),
+    ).resolves.toMatchObject({
       rahasia_base32: 'AAAA',
     });
-    expect(firstCall(daftar)[0]).toBe('/admin/v1/auth/mfa/daftar');
+    expect(firstCall(daftar)[0]).toBe('/admin/v1/auth/me/mfa/daftar');
+    expect(await requestJson(daftar)).toEqual({ password: 'contoh' });
 
     const konfirmasi = vi.fn().mockResolvedValue(jsonResponse({ kode_pemulihan: ['CONTOHPM00'] }));
-    await expect(client(konfirmasi).konfirmasiMfa({ kode_totp: '123456' })).resolves.toEqual({
-      kode_pemulihan: ['CONTOHPM00'],
+    await expect(
+      client(konfirmasi).konfirmasiDaftarMfaMandiri({ kode_totp: '123456' }),
+    ).resolves.toEqual({ kode_pemulihan: ['CONTOHPM00'] });
+    expect(firstCall(konfirmasi)[0]).toBe('/admin/v1/auth/me/mfa/daftar/konfirmasi');
+
+    const nonaktif = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    await client(nonaktif).nonaktifkanMfaMandiri({
+      password: 'contoh',
+      kode_pemulihan: 'CONTOHPM00',
     });
-    expect(firstCall(konfirmasi)[0]).toBe('/admin/v1/auth/mfa/daftar/konfirmasi');
+    expect(firstCall(nonaktif)[0]).toBe('/admin/v1/auth/me/mfa/nonaktifkan');
+    expect(await requestJson(nonaktif)).toEqual({
+      password: 'contoh',
+      kode_pemulihan: 'CONTOHPM00',
+    });
+
+    const ganti = vi.fn().mockResolvedValue(jsonResponse({ kode_pemulihan: ['CONTOHPM01'] }));
+    await client(ganti).gantiKodePemulihan({ password: 'contoh', kode: '123456' });
+    expect(firstCall(ganti)[0]).toBe('/admin/v1/auth/me/mfa/kode-pemulihan');
+
+    const segar = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    await client(segar).verifikasiMfaSesi({ kode: '123456' });
+    expect(firstCall(segar)[0]).toBe('/admin/v1/auth/me/mfa/verifikasi');
+  });
+
+  it('reads the public login methods from GET /auth/metode', async () => {
+    const metode = vi.fn().mockResolvedValue(jsonResponse({ sso: false, password: 'semua' }));
+    await expect(client(metode).getMetodeAuth()).resolves.toEqual({
+      sso: false,
+      password: 'semua',
+    });
+    expect(firstCall(metode)[0]).toBe('/admin/v1/auth/metode');
   });
 
   it('carries Retry-After from a throttled login as whole seconds', async () => {
     const fetchImpl = vi
       .fn()
       .mockResolvedValue(
-        jsonResponse({ status: 429, kode: 'login_dibatasi' }, 429, { 'Retry-After': '37' }),
+        jsonResponse({ status: 429, code: 'login_rate_limited' }, 429, { 'Retry-After': '37' }),
       );
 
     await expect(
       createApiClient({ fetch: fetchImpl as never }).login({ username: 'a', password: 'b' }),
-    ).rejects.toMatchObject({ status: 429, kode: 'login_dibatasi', retryAfterDetik: 37 });
+    ).rejects.toMatchObject({ status: 429, code: 'login_rate_limited', retryAfterDetik: 37 });
   });
 
   it('reads an HTTP-date Retry-After and leaves it null when the header is absent', async () => {
@@ -231,11 +265,11 @@ describe('admin API client', () => {
     const bertanggal = vi
       .fn()
       .mockResolvedValue(
-        jsonResponse({ status: 429, kode: 'login_dibatasi' }, 429, { 'Retry-After': sampai }),
+        jsonResponse({ status: 429, code: 'login_rate_limited' }, 429, { 'Retry-After': sampai }),
       );
     const polos = vi
       .fn()
-      .mockResolvedValue(jsonResponse({ status: 429, kode: 'login_dibatasi' }, 429));
+      .mockResolvedValue(jsonResponse({ status: 429, code: 'login_rate_limited' }, 429));
 
     const errTanggal = await createApiClient({ fetch: bertanggal as never })
       .login({ username: 'a', password: 'b' })
@@ -268,7 +302,7 @@ describe('admin API client: secret (ARC-101)', () => {
           type: 'x',
           title: 'Secret masih dipakai',
           status: 409,
-          kode: 'secret_dipakai',
+          code: 'secret_in_use',
           detail: 'Masih dipakai 1 provider aktif.',
         },
         409,
@@ -281,7 +315,7 @@ describe('admin API client: secret (ARC-101)', () => {
     const [url, init] = firstCall(fetchImpl);
     expect(url).toBe('/admin/v1/secrets/USER_ID');
     expect(init.method).toBe('DELETE');
-    expect(error).toMatchObject({ status: 409, kode: 'secret_dipakai' });
+    expect(error).toMatchObject({ status: 409, code: 'secret_in_use' });
     expect((error as ApiError).problem?.detail).toBe('Masih dipakai 1 provider aktif.');
   });
 
@@ -320,5 +354,114 @@ describe('admin API client: secret (ARC-101)', () => {
     expect(url).not.toContain('Kontrak');
     expect(init.method).toBe('POST');
     expect(await requestJson(fetchImpl)).toEqual({ alasan: 'Kontrak client berakhir.' });
+  });
+
+  describe('dashboard and alert thresholds', () => {
+    it('GETs the dashboard with the rentang query, always explicit', async () => {
+      const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ upstream_pools: [] }));
+      await client(fetchImpl).getDashboard('24h');
+      const request = fetchImpl.mock.calls[0]?.[0] as Request;
+      const url = new URL(request.url);
+      expect(url.pathname).toBe('/admin/v1/dashboard');
+      expect(url.searchParams.get('rentang')).toBe('24h');
+      expect(request.method).toBe('GET');
+    });
+
+    it('keeps the Retry-After seconds of a 503 on the ApiError', async () => {
+      const fetchImpl = vi.fn().mockResolvedValue(
+        jsonResponse({ code: 'service_unavailable', status: 503 }, 503, {
+          'Retry-After': '5',
+        }),
+      );
+      const error = await client(fetchImpl)
+        .getDashboard('1h')
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(503);
+      expect((error as ApiError).retryAfterDetik).toBe(5);
+    });
+
+    it('lists thresholds with GET and PUTs {nilai, alasan} to the name path', async () => {
+      const list = vi.fn().mockResolvedValue(jsonResponse([]));
+      await client(list).listAlertThresholds();
+      expect(firstCall(list)[0]).toBe('/admin/v1/alert/ambang');
+      const put = vi.fn().mockResolvedValue(jsonResponse({ nama: 'dlq_pesan' }));
+      await client(put).updateAlertThreshold('dlq_pesan', {
+        nilai: 5,
+        alasan: 'Menyesuaikan kapasitas',
+      });
+      const [url, init] = firstCall(put);
+      expect(url).toBe('/admin/v1/alert/ambang/dlq_pesan');
+      expect(init.method).toBe('PUT');
+      expect(await requestJson(put)).toEqual({ nilai: 5, alasan: 'Menyesuaikan kapasitas' });
+    });
+  });
+
+  describe('webhook allowlist', () => {
+    it('lists entries with GET and no query', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(jsonResponse([{ domain: 'a.example.go.id', aktif: true }]));
+      const rows = await client(fetchImpl).listWebhookAllowlist();
+      const [url, init] = firstCall(fetchImpl);
+      expect(url).toBe('/admin/v1/webhook-allowlist');
+      expect(init.method).toBe('GET');
+      expect(rows).toEqual([{ domain: 'a.example.go.id', aktif: true }]);
+    });
+
+    it('PUTs {aktif} to the domain path and sends no reason header', async () => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ domain: 'a.example.go.id', aktif: false }));
+      await client(fetchImpl).putWebhookAllowlistEntry('a.example.go.id', { aktif: false });
+      const [url, init] = firstCall(fetchImpl);
+      expect(url).toBe('/admin/v1/webhook-allowlist/a.example.go.id');
+      expect(init.method).toBe('PUT');
+      expect(new Headers(init.headers).has('X-Alasan')).toBe(false);
+      expect(await requestJson(fetchImpl)).toEqual({ aktif: false });
+    });
+
+    it('DELETEs the domain path (204, no body)', async () => {
+      const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+      await client(fetchImpl).deleteWebhookAllowlistEntry('a.example.go.id');
+      const [url, init] = firstCall(fetchImpl);
+      expect(url).toBe('/admin/v1/webhook-allowlist/a.example.go.id');
+      expect(init.method).toBe('DELETE');
+    });
+
+    it.each([
+      ['a slash', 'a/b', '/admin/v1/webhook-allowlist/a%2Fb'],
+      ['a space', 'a b', '/admin/v1/webhook-allowlist/a%20b'],
+      ['a percent', 'a%b', '/admin/v1/webhook-allowlist/a%25b'],
+      ['a question mark', 'a?b', '/admin/v1/webhook-allowlist/a%3Fb'],
+    ])('encodes %s in the path parameter exactly once', async (_label, domain, expected) => {
+      const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ domain, aktif: true }));
+      await client(fetchImpl).putWebhookAllowlistEntry(domain, { aktif: true });
+      const request = fetchImpl.mock.calls[0]?.[0] as Request;
+      expect(new URL(request.url).pathname).toBe(expected);
+    });
+
+    it('turns a 422 into an ApiError that keeps errors[]', async () => {
+      const fetchImpl = vi.fn().mockResolvedValue(
+        jsonResponse(
+          {
+            code: 'validation_error',
+            errors: [
+              {
+                loc: ['domain'],
+                type: 'string_pattern_mismatch',
+                msg: 'domain: string_pattern_mismatch',
+              },
+            ],
+          },
+          422,
+        ),
+      );
+      const error = await client(fetchImpl)
+        .putWebhookAllowlistEntry('1.2.3.4', { aktif: true })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).problem?.errors?.[0]?.loc).toEqual(['domain']);
+    });
   });
 });

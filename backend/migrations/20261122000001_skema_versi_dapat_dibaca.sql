@@ -1,0 +1,13 @@
+-- Startup guard: the webserver (pr_api), controller (pr_controller) and worker (pr_worker) read
+-- `SELECT max(version) FROM _sqlx_migrations WHERE success` at start and refuse to run when the database has not
+-- applied the newest migration embedded in their image (crates/core/src/skema.rs). The table belongs to
+-- poolrouter_owner, so these roles need an explicit SELECT. Read-only: they cannot change what the migrate job recorded.
+--
+-- Conditional on the table: sqlx creates `_sqlx_migrations` before it applies the first migration, so under the migrate
+-- job it always exists. The psql based harnesses (backend/db/test/run.sh, uji-pg.sh) apply these files directly and never
+-- create it; there the statement is a no-op.
+--
+-- A database that lacks this grant answers `permission denied` and the guard reports it as behind, so this migration must be
+-- applied before any binary that embeds a newer migration starts. It was the newest file when it was written; newer ones
+-- exist now and nothing relies on it being last (a comment-only edit: an applied migration's statements never change).
+-- One database account owns the table and reads it: there is no grant to make. The file stays so the version sequence is unchanged.

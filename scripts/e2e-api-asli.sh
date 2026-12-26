@@ -41,7 +41,6 @@ cd "$repo"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/poolrouter-e2e.XXXXXX")
 chmod 700 "$tmp"
-secrets="$tmp/secrets"
 envf="$tmp/dev.env"
 overlay="$tmp/labels.yaml"
 pwenv="$tmp/playwright.env"
@@ -94,23 +93,16 @@ for i in "$be_img" "$fe_img"; do
 done
 
 # --- Secret acak dan env (di luar repo, tidak dicetak) ---------------------------------------
-mkdir -p "$secrets"; chmod 700 "$secrets"
-rnd() { openssl rand -hex 24; }
-for f in db_password redis_password rabbitmq_password poolrouter_owner pr_api pr_admin_api pr_controller \
-         pr_webhook pr_worker pr_job_balikan pr_job_arsip pr_restore pr_blend \
-         poolrouter_nik_hmac_key poolrouter_idempotency_hmac_key poolrouter_seed_password; do
-  rnd > "$secrets/$f"
-done
-openssl rand -hex 32 > "$secrets/poolrouter_kek"
-openssl genpkey -algorithm ed25519 > "$secrets/poolrouter_jwt_signing_key"
-chmod 444 "$secrets"/*
-
-sed -e "s#^POOLROUTER_SECRETS_DIR=.*#POOLROUTER_SECRETS_DIR=$secrets#" \
-    -e "s#^POOLROUTER_UI_ORIGIN=.*#POOLROUTER_UI_ORIGIN=http://127.0.0.1:8080#" \
-    -e "s#^POOLROUTER_HTTP_PORT=.*#POOLROUTER_HTTP_PORT=$port#" \
-    -e "s#^POOLROUTER_BACKEND_IMAGE=.*#POOLROUTER_BACKEND_IMAGE=$be_img#" \
-    -e "s#^POOLROUTER_FRONTEND_IMAGE=.*#POOLROUTER_FRONTEND_IMAGE=$fe_img#" \
-    deploy/compose/env/dev.env.example > "$envf"
+# Secret ada di file env (ADR-0013): `dev-env.sh gen` mengisi setiap kunci secret dengan nilai acak
+# (mode 0600, nilai tidak dicetak), lalu baris non-rahasia yang khusus harness ditimpa.
+sh scripts/dev-env.sh gen "$envf"
+( umask 077
+  sed -e "s#^POOLROUTER_UI_ORIGIN=.*#POOLROUTER_UI_ORIGIN=http://127.0.0.1:8080#" \
+      -e "s#^POOLROUTER_HTTP_PORT=.*#POOLROUTER_HTTP_PORT=$port#" \
+      -e "s#^POOLROUTER_BACKEND_IMAGE=.*#POOLROUTER_BACKEND_IMAGE=$be_img#" \
+      -e "s#^POOLROUTER_FRONTEND_IMAGE=.*#POOLROUTER_FRONTEND_IMAGE=$fe_img#" \
+      "$envf" > "$envf.baru" )
+mv "$envf.baru" "$envf"
 
 # --- Overlay label: semua service (termasuk run --rm), volume, dan network ---------------------
 {
@@ -147,35 +139,21 @@ mk() {
 }
 echo "== infra"
 mk compose-up COMPOSE_UP_SERVICES="postgres redis rabbitmq"
-echo "== db-bootstrap (role per komponen)"
+echo "== db-bootstrap (satu akun database)"
 # `compose run` lewat provider yang sama dengan Makefile; awalan diambil dari make -n compose-seed (runbook).
 compose_cmd=$(mk -n compose-down | sed -n 's/^\(.*\) --profile bundled-infra down.*$/\1/p' | tail -n 1)
 [ -n "$compose_cmd" ] || { echo "gagal menurunkan awalan compose dari make -n" >&2; exit 4; }
-eval "$compose_cmd --profile bundled-infra --profile migrate run --rm db-bootstrap"
+eval "$compose_cmd --profile bundled-infra run --rm db-bootstrap"
 pg=$($ENGINE ps -q --filter "label=$label" --filter "label=com.docker.compose.service=postgres")
-roles=$($ENGINE exec "$pg" sh -c 'psql -U "$POSTGRES_USER" -d postgres -tAc "select count(*) from pg_roles where rolname = '"'"'poolrouter_owner'"'"' or rolname like '"'"'pr\_%'"'"'"')
-[ "$roles" = 10 ] || { echo "db-bootstrap: 10 role diharapkan, ada $roles" >&2; exit 4; }
-echo "db-bootstrap: $roles role dibuat"
+roles=$($ENGINE exec "$pg" sh -c 'psql -U "$POSTGRES_USER" -d postgres -tAc "select count(*) from pg_roles where rolname not like '"'"'pg\_%'"'"' and rolname <> '"'"'$POSTGRES_USER'"'"'"')
+[ "$roles" = 1 ] || { echo "db-bootstrap: 1 akun database diharapkan, ada $roles" >&2; exit 4; }
+echo "db-bootstrap: $roles akun dibuat"
 [ "${E2E_UPTO:-}" = bootstrap ] && { echo "E2E_UPTO=bootstrap: berhenti sebelum migrate"; exit 0; }
 echo "== migrate"
-# Image backend tidak punya biner `migrate` (hanya backend-cli, controller, webserver, worker), jadi
-# `compose run migrate` gagal: crun "executable file `migrate` not found" (tampil sebagai "unable to
-# upgrade to tcp, received 500"). Harness menerapkan backend/migrations dengan cara yang sama seperti
-# backend/db/test/run.sh: berurutan, SET ROLE poolrouter_owner, berkas `-- no-transaction` terpisah.
-# Celah compose-migrate itu di luar ARC-251 dan butuh tiket sendiri.
-pgdb=$(sed -n 's/^POSTGRES_DB=//p' "$envf" | tail -n 1)
-psql_pg() { $ENGINE exec -i "$pg" sh -c 'exec psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" "$@"' sh -d "$pgdb" "$@"; }
-terapkan_tx() { { echo "SET ROLE poolrouter_owner;"; for m; do echo "-- $(basename "$m")"; cat "$m"; echo; done; } | psql_pg -1; }
-set --
-for f in "$repo"/backend/migrations/*.sql; do
-  if head -n 1 "$f" | grep -qx -- '-- no-transaction'; then
-    [ $# -eq 0 ] || { terapkan_tx "$@"; set --; }
-    { echo "SET ROLE poolrouter_owner;"; cat "$f"; } | psql_pg
-  else
-    set -- "$@" "$f"
-  fi
-done
-[ $# -eq 0 ] || terapkan_tx "$@"
+# Job `migrate` dari image backend (sqlx), supaya `_sqlx_migrations` terisi: webserver dan controller menolak start
+# bila tabel itu tidak mencatat migrasi terbaru, dan `up` menjalankan migrate lagi sebelum service aplikasi. Penerapan
+# lewat psql (cara lama harness ini) meninggalkan tabelnya kosong dan membuat kedua langkah itu gagal.
+mk compose-migrate
 echo "migrate: ok"
 echo "== seed sintetis"
 mk compose-seed

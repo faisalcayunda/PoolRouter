@@ -3013,6 +3013,7 @@ name = "poolrouter-adapter-provider"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "httpdate",
  "poolrouter-core",
  "rcgen",
  "reqwest",
@@ -3140,7 +3141,9 @@ dependencies = [
  "axum",
  "axum-extra",
  "base64 0.22.1",
+ "bytes",
  "chrono",
+ "futures",
  "jsonwebtoken",
  "metrics",
  "metrics-exporter-prometheus",
@@ -3162,6 +3165,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "utoipa",
  "utoipa-axum",
@@ -3192,6 +3196,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "uuid",
  "wiremock",

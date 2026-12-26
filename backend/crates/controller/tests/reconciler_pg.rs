@@ -316,3 +316,123 @@ async fn ac25_galat_di_tengah_siklus_tidak_membuang_efek_redis_baris_yang_sudah_
     assert_eq!(baca(&su, gagal).await.status, "queued");
     assert_eq!(antre(g.upool_id).await, antre_awal + 3);
 }
+
+/// ADR-0014 D3 butir 7: percobaan yang ditutup reconciler (`tidak_diketahui`) bukan masukan kesehatan. Menutup sync dan
+/// async yang macet tidak membuat kunci `pr:sehat` akun mereka.
+#[tokio::test]
+#[ignore]
+async fn percobaan_yang_ditutup_reconciler_tidak_mencatat_kesehatan_akun() {
+    let su = pool_su().await;
+    let db = pool_controller().await;
+    let g = buat_graf(&su, &OpsiGraf::default()).await;
+    let sync = sync_in_flight(&su, &g).await;
+    let async_id = buat_request(&su, &g, &in_flight_async(1)).await;
+    let kuota = siapkan_redis(&db).await;
+
+    let r = jalankan_siklus_reconciler(&db, Some(&kuota), &AcakBatasAtas, &konf(), Utc::now())
+        .await
+        .expect("reconciler");
+    assert!(r.timeout_sync.contains(&sync), "sync ditutup");
+    assert!(
+        r.dijadwalkan_ulang.contains(&async_id) || r.retry_habis.contains(&async_id),
+        "async ditutup"
+    );
+    assert_eq!(
+        status_log_terakhir(&su, sync).await.as_deref(),
+        Some("tidak_diketahui")
+    );
+    let mut c = klien_redis()
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis");
+    let n: i64 = redis::cmd("EXISTS")
+        .arg(format!("pr:sehat:{{{}}}", g.upool_id))
+        .query_async(&mut c)
+        .await
+        .expect("EXISTS");
+    assert_eq!(n, 0, "reconciler tidak menulis kesehatan");
+}
+
+/// ADR-0014 D8 butir 2: sync yang pindah akun lalu macet di percobaan 2 (webserver mati sesudah `lanjut_sync`). Reconciler
+/// menutup log percobaan 2 (yang masih terbuka, di akun B) sebagai `tidak_diketahui`, request `failed`/`timeout_sync`,
+/// slot `<id>:2` di B dilepas, dan log percobaan 1 yang sudah lengkap tidak berubah.
+#[tokio::test]
+#[ignore]
+async fn sync_macet_di_percobaan_dua_ditutup_lewat_log_percobaan_dua_di_akun_b() {
+    let su = pool_su().await;
+    let db = pool_controller().await;
+    let g = buat_graf(&su, &OpsiGraf::default()).await;
+    let b = tambah_akun(&su, &g, &OpsiGraf::default()).await;
+    let id = sync_in_flight(&su, &g).await;
+    // Keadaan sesudah `lanjut_sync`: log 1 lengkap (429 dari A), log 2 terbuka di B, request menunjuk B dengan percobaan 2.
+    sqlx::query(
+        "UPDATE transaction_log SET status_akses = 'gagal_provider', error_class = 'rate_limit_provider',
+                responded_at = requested_at + interval '1 second', provider_http_status = 429, duration_ms = 1000
+          WHERE request_id = $1 AND attempt_no = 1",
+    )
+    .bind(id)
+    .execute(&su)
+    .await
+    .expect("lengkapi log 1");
+    sqlx::query(
+        "INSERT INTO transaction_log (kode_transaksi, request_id, attempt_no, provider_id, upstream_pool_id, client_id,
+                downstream_endpoint_id, provider_config_version, endpoint_config_version, nik, requested_at, log_mode, worker_id)
+         SELECT gen_random_uuid(), request_id, 2, provider_id, $2, client_id, downstream_endpoint_id,
+                provider_config_version, endpoint_config_version, nik, requested_at + interval '2 seconds', log_mode, worker_id
+           FROM transaction_log WHERE request_id = $1 AND attempt_no = 1",
+    )
+    .bind(id)
+    .bind(b)
+    .execute(&su)
+    .await
+    .expect("log 2");
+    sqlx::query(
+        "UPDATE request SET attempt_count = 2, upstream_pool_id = $2 WHERE request_id = $1",
+    )
+    .bind(id)
+    .bind(b)
+    .execute(&su)
+    .await
+    .expect("request ke B");
+    let kuota = siapkan_redis(&db).await;
+    let mut c = klien_redis()
+        .get_multiplexed_async_connection()
+        .await
+        .expect("redis");
+    let depan = (Utc::now() + Duration::minutes(5)).timestamp_micros();
+    redis::cmd("ZADD")
+        .arg(format!("pr:slot:{{{b}}}"))
+        .arg(depan)
+        .arg(format!("{id}:2"))
+        .query_async::<()>(&mut c)
+        .await
+        .expect("slot B");
+    assert!(ada_slot(b, id, 2).await);
+
+    let r = jalankan_siklus_reconciler(&db, Some(&kuota), &AcakBatasAtas, &konf(), Utc::now())
+        .await
+        .expect("reconciler");
+    assert!(r.timeout_sync.contains(&id));
+    let x = baca(&su, id).await;
+    assert_eq!(x.status, "failed");
+    assert_eq!(x.failure_reason.as_deref(), Some("timeout_sync"));
+    let log: Vec<(i32, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT attempt_no, status_akses, error_class FROM transaction_log WHERE request_id = $1 ORDER BY attempt_no",
+    )
+    .bind(id)
+    .fetch_all(&su)
+    .await
+    .expect("log");
+    assert_eq!(
+        log,
+        vec![
+            (
+                1,
+                Some("gagal_provider".into()),
+                Some("rate_limit_provider".into())
+            ),
+            (2, Some("tidak_diketahui".into()), None),
+        ]
+    );
+    assert!(!ada_slot(b, id, 2).await, "slot percobaan 2 di B dilepas");
+}

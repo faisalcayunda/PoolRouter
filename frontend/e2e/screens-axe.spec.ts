@@ -1,4 +1,14 @@
-import { expect, expectNoAxeViolations, stubSesi, test } from './fixtures';
+import {
+  expect,
+  expectNoAxeViolations,
+  picuStepUp,
+  sampaiSandi,
+  stubKeamanan,
+  stubSegar,
+  stubSesi,
+  stubTanpaSesi,
+  test,
+} from './fixtures';
 import type { Page } from '@playwright/test';
 
 /**
@@ -80,6 +90,7 @@ async function stubScreens(page: Page): Promise<void> {
 
     if (url.includes('/audit-akses')) return json(AUDIT_PAGE);
     if (url.includes('/kuota')) return json(KUOTA);
+    if (url.includes('/providers')) return json([]);
     if (url.includes('/upstream-pools')) return json(UPSTREAM_POOLS);
     if (url.includes('/auditor/log')) return json(LOG_PAGE);
     if (url.includes('/log')) return json(LOG_PAGE);
@@ -253,6 +264,7 @@ const JENDELA_MS = 110_000;
 
 for (const bahasa of ['id', 'en'] as const) {
   test(`S01 login passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
+    await stubTanpaSesi(page);
     await page.goto(`/login?bahasa=${bahasa}`);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(
       bahasa === 'id' ? 'Masuk ke akun' : 'Sign in to your account',
@@ -265,6 +277,7 @@ for (const bahasa of ['id', 'en'] as const) {
     page,
     cspViolations,
   }) => {
+    await stubTanpaSesi(page);
     await page.goto(`/login?alasan=sesi_berakhir&bahasa=${bahasa}`);
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await expectNoAxeViolations(page);
@@ -296,36 +309,18 @@ for (const bahasa of ['id', 'en'] as const) {
 }
 
 /**
- * Tiga alur MFA (ARC-216): login dua langkah, pendaftaran, dan kode pemulihan. Backend dijawab stub
- * dengan nilai sintetis yang jelas palsu; axe dijalankan di setiap layar yang tampil.
+ * Langkah kedua login (ARC-216, ADR-0011) dan halaman Keamanan akun. Backend dijawab stub dengan
+ * nilai sintetis yang jelas palsu; axe dijalankan di setiap keadaan yang tampil.
  */
-const MFA_RAHASIA = 'CONTOHSECRETSINTETISBUKANASLI234';
-const MFA_KODE_PEMULIHAN = Array.from(
-  { length: 10 },
-  (_, i) => `CONTOHPM${String(i).padStart(2, '0')}`,
-);
-
-async function stubMfa(page: Page, langkah: 'mfa' | 'daftar_mfa'): Promise<void> {
-  const json = (body: unknown) => ({
-    status: 200,
-    headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-    body: JSON.stringify(body),
-  });
-  await page.route('**/admin/v1/auth/login', (route) => route.fulfill(json({ langkah })));
-  await page.route('**/admin/v1/auth/mfa/daftar/konfirmasi', (route) =>
-    route.fulfill(json({ kode_pemulihan: MFA_KODE_PEMULIHAN })),
-  );
-  await page.route('**/admin/v1/auth/mfa/daftar', (route) =>
-    route.fulfill(
-      json({
-        otpauth_uri: `otpauth://totp/PoolRouter:a?secret=${MFA_RAHASIA}&issuer=PoolRouter`,
-        rahasia_base32: MFA_RAHASIA,
-      }),
-    ),
-  );
-}
-
 async function masukSampaiMfa(page: Page, bahasa: 'id' | 'en'): Promise<void> {
+  await stubTanpaSesi(page);
+  await page.route('**/admin/v1/auth/login', (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      body: JSON.stringify({ langkah: 'mfa' }),
+    }),
+  );
   await page.goto(`/login?bahasa=${bahasa}`);
   await page.getByRole('textbox').first().fill('a');
   await page.locator('input[type="password"]').fill('b');
@@ -334,7 +329,6 @@ async function masukSampaiMfa(page: Page, bahasa: 'id' | 'en'): Promise<void> {
 
 for (const bahasa of ['id', 'en'] as const) {
   test(`S17 login second step passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
-    await stubMfa(page, 'mfa');
     await masukSampaiMfa(page, bahasa);
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     await expect(page.locator('input[autocomplete="one-time-code"]')).toBeVisible();
@@ -342,30 +336,76 @@ for (const bahasa of ['id', 'en'] as const) {
     expect(cspViolations).toEqual([]);
   });
 
-  test(`S17a-S17b enrollment passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
-    await stubMfa(page, 'daftar_mfa');
+  test(`S17 recovery code step passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
     await masukSampaiMfa(page, bahasa);
-    const kodeDaftar = page.locator('input[autocomplete="off"]');
-    await expect(kodeDaftar).toBeVisible();
-    await expectNoAxeViolations(page);
-
-    await kodeDaftar.fill('CONTOHDAFTAR');
-    await page.getByRole('button').first().click();
-    await expect(page.getByRole('img').first()).toBeVisible();
+    await page.getByRole('button').nth(1).click();
+    await expect(page.locator('input[autocomplete="off"]')).toBeVisible();
     await expectNoAxeViolations(page);
     expect(cspViolations).toEqual([]);
   });
 
-  test(`S17c recovery codes dialog passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
-    await stubMfa(page, 'daftar_mfa');
-    await masukSampaiMfa(page, bahasa);
-    await page.locator('input[autocomplete="off"]').fill('CONTOHDAFTAR');
-    await page.getByRole('button').first().click();
+  test(`Keamanan akun off and on states pass axe in ${bahasa}`, async ({ page, cspViolations }) => {
+    await stubKeamanan(page, { aktif: false });
+    await page.goto(`/keamanan?bahasa=${bahasa}`);
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(Aktifkan|Turn on)$/ })).toBeVisible();
+    await expectNoAxeViolations(page);
+    await page.unrouteAll();
+    await stubKeamanan(page, { aktif: true, sisa: 2 });
+    await page.goto(`/keamanan?bahasa=${bahasa}`);
+    await expect(page.getByRole('button', { name: /^(Nonaktifkan|Turn off)$/ })).toBeVisible();
+    await expectNoAxeViolations(page);
+    expect(cspViolations).toEqual([]);
+  });
+
+  test(`Keamanan akun enrolment steps pass axe in ${bahasa}`, async ({ page, cspViolations }) => {
+    await stubKeamanan(page, { aktif: false });
+    await page.goto(`/keamanan?bahasa=${bahasa}`);
+    await sampaiSandi(page);
+    await expectNoAxeViolations(page);
+    await page.locator('input[type="password"]').fill('sandi-contoh-palsu');
+    await page.locator('form button[type="submit"]').click();
+    await page.getByRole('img').first().waitFor();
+    await expectNoAxeViolations(page);
     await page.locator('input[autocomplete="one-time-code"]').fill('123456');
-    await page.locator('section button').last().click();
-    const dialog = page.getByRole('alertdialog');
+    await page.locator('form button[type="submit"]').click();
+    await page.getByRole('checkbox').waitFor();
+    await expect(page.getByRole('list', { name: /^10 / }).getByRole('listitem')).toHaveCount(10);
+    await expectNoAxeViolations(page);
+    expect(cspViolations).toEqual([]);
+  });
+
+  test(`Keamanan akun recovery codes after regenerate pass axe in ${bahasa}`, async ({
+    page,
+    cspViolations,
+  }) => {
+    await stubKeamanan(page, { aktif: true });
+    await page.goto(`/keamanan?bahasa=${bahasa}`);
+    await page.getByRole('button', { name: /^(Buat ulang kode|Regenerate codes)$/ }).click();
+    const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('listitem')).toHaveCount(10);
+    await expectNoAxeViolations(page);
+    await dialog.locator('input[type="password"]').fill('sandi-contoh-palsu');
+    await dialog.locator('input[autocomplete="one-time-code"]').fill('123456');
+    await dialog.getByRole('button').last().click();
+    await page.getByRole('checkbox').waitFor();
+    await expectNoAxeViolations(page);
+    expect(cspViolations).toEqual([]);
+  });
+
+  test(`Keamanan akun disable dialog passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
+    await stubKeamanan(page, { aktif: true });
+    await page.goto(`/keamanan?bahasa=${bahasa}`);
+    await page.getByRole('button', { name: /^(Nonaktifkan|Turn off)$/ }).click();
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await expectNoAxeViolations(page);
+    expect(cspViolations).toEqual([]);
+  });
+
+  test(`Step-up dialog passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
+    await stubSegar(page);
+    await page.goto(`/secret?peran=platform_admin&bahasa=${bahasa}`);
+    await picuStepUp(page);
     await expectNoAxeViolations(page);
     expect(cspViolations).toEqual([]);
   });
@@ -381,6 +421,7 @@ const ENDPOINT_ID = '00000000-0000-4000-8000-0000000000c5';
 const CLIENT_ID = '00000000-0000-4000-8000-0000000000e0';
 
 const UPSTREAM = {
+  nama: 'upstream-contoh-a',
   ...UPSTREAM_POOLS[0],
   upstream_pool_id: UP_ID,
   provider_id: PROVIDER.provider_id,
@@ -405,6 +446,19 @@ const DOWNSTREAM = {
   prioritas: 1,
   ttl_antrean_detik: 86_400,
   upstream_pool_ids: [UP_ID],
+  strategi_rute: 'urutan',
+  rute: [
+    {
+      upstream_pool_id: UP_ID,
+      prioritas_rute: 1,
+      bobot: 1,
+      aktif: true,
+      alokasi_jenis: 'persen',
+      alokasi_nilai: 25,
+      sifat: 'reserved',
+      boleh_pinjam: false,
+    },
+  ],
   alokasi_jenis: 'persen',
   alokasi_nilai: 25,
   sifat: 'reserved',
@@ -412,6 +466,7 @@ const DOWNSTREAM = {
 
 const ENDPOINT = {
   endpoint_id: ENDPOINT_ID,
+  nama: 'Verifikasi NIK MPM',
   provider_id: PROVIDER.provider_id,
   downstream_pool_id: DOWN_ID,
   parameter_literal: { TRESHOLD: '90' },
@@ -439,6 +494,84 @@ const CLIENT = {
   limiter_penolakan_isi_ulang_per_detik: 1,
 };
 
+const DASHBOARD_AXE = {
+  dihitung_pada: '2026-11-03T08:59:30Z',
+  upstream_pools: [
+    {
+      upstream_pool_id: UP_ID,
+      nama: 'dukcapil-utama',
+      percobaan: 1234,
+      galat: [{ error_class: 'timeout', jumlah: 17 }],
+      antrean: { queued: 41, dispatched: 5, in_flight: 2 },
+      umur_tertua_detik: 96.4,
+      keadaan: 'tertutup',
+      rute_dipilih: 120,
+    },
+    {
+      upstream_pool_id: '00000000-0000-4000-8000-0000000000b3',
+      nama: 'dukcapil-baru',
+      percobaan: null,
+      galat: null,
+      antrean: { queued: null, dispatched: null, in_flight: null },
+      umur_tertua_detik: null,
+      keadaan: null,
+      rute_dipilih: null,
+    },
+  ],
+  webhook: {
+    terkirim: 900,
+    gagal_http: 11,
+    gagal_jaringan: 12,
+    ditolak_allowlist: 13,
+    gagal_internal: null,
+  },
+  dlq_pesan: 77,
+  data_balikan: { tertunda: 88, gagal_permanen: null },
+};
+
+const AMBANG_AXE = [
+  {
+    nama: 'kuota_peringatan',
+    nilai: 0.8,
+    satuan: 'rasio',
+    batas_min: 0.5,
+    batas_maks: 0.99,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'kuota_kritis',
+    nilai: 0.95,
+    satuan: 'rasio',
+    batas_min: 0.51,
+    batas_maks: 1,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'dlq_pesan',
+    nilai: 0,
+    satuan: 'pesan',
+    batas_min: 0,
+    batas_maks: 10000,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'kredensial_sisa_hari',
+    nilai: 30,
+    satuan: 'hari',
+    batas_min: 1,
+    batas_maks: 365,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+  {
+    nama: 'admin_mfa_aktif_min',
+    nilai: 2,
+    satuan: 'admin',
+    batas_min: 1,
+    batas_maks: 10,
+    diubah_at: '2026-11-03T07:30:00Z',
+  },
+];
+
 async function stubSemuaRute(page: Page): Promise<void> {
   await page.route('**/admin/v1/**', (route) => {
     const path = new URL(route.request().url()).pathname.replace('/admin/v1', '');
@@ -448,6 +581,9 @@ async function stubSemuaRute(page: Page): Promise<void> {
         headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
         body: JSON.stringify(body),
       });
+    if (/^\/upstream-pools\/[^/]+\/kesehatan$/.test(path)) {
+      return json({ keadaan: 'tertutup', alasan: null, gagal_beruntun: 0, sampai: null });
+    }
     if (/^\/upstream-pools\/[^/]+$/.test(path)) return json(UPSTREAM);
     if (path.startsWith('/upstream-pools')) return json([UPSTREAM]);
     if (/^\/downstream-pools\/[^/]+$/.test(path)) return json(DOWNSTREAM);
@@ -456,6 +592,15 @@ async function stubSemuaRute(page: Page): Promise<void> {
     if (path.startsWith('/providers')) return json([PROVIDER]);
     if (/^\/endpoints\/[^/]+$/.test(path)) return json(ENDPOINT);
     if (path.startsWith('/endpoints')) return json([ENDPOINT]);
+    if (path.startsWith('/dashboard')) return json(DASHBOARD_AXE);
+    if (path.startsWith('/alert/ambang')) return json(AMBANG_AXE);
+    if (path.startsWith('/webhook-allowlist')) {
+      return json([
+        { domain: 'mpm.example.go.id', aktif: true },
+        { domain: 'lama.example.go.id', aktif: false },
+      ]);
+    }
+    if (/^\/clients\/[^/]+\/endpoints$/.test(path)) return json({ endpoint_ids: [ENDPOINT_ID] });
     if (/^\/clients\/[^/]+\/credentials$/.test(path)) {
       return json([
         {
@@ -495,6 +640,11 @@ async function stubSemuaRute(page: Page): Promise<void> {
 const RUTE_V3 = [
   { name: 'S11 detail log', path: '/log/TRX-2026-0042', peran: 'operator' },
   { name: 'S03 provider baru', path: '/provider/baru', peran: 'platform_admin' },
+  { name: 'allowlist webhook', path: '/webhook-allowlist', peran: 'platform_admin' },
+  { name: 'dashboard monitoring', path: '/dashboard', peran: 'platform_admin' },
+  { name: 'dashboard monitoring (operator)', path: '/dashboard', peran: 'operator' },
+  { name: 'ambang alert', path: '/alert', peran: 'platform_admin' },
+  { name: 'ambang alert (operator, hanya baca)', path: '/alert', peran: 'operator' },
   { name: 'S04b daftar endpoint', path: '/endpoint', peran: 'platform_admin' },
   { name: 'S04b form endpoint', path: `/endpoint/${ENDPOINT_ID}`, peran: 'platform_admin' },
   { name: 'S04b endpoint baru', path: '/endpoint/baru', peran: 'platform_admin' },
@@ -526,4 +676,75 @@ for (const rute of RUTE_V3) {
       expect(cspViolations).toEqual([]);
     });
   }
+}
+
+/**
+ * Dashboard monitoring: keadaan 503 (Prometheus tidak tersedia) dan kosong, serta dialog ubah
+ * ambang alert dengan galat tampil. Tiap keadaan dijalankan lewat axe dalam dua bahasa.
+ */
+const KEADAAN_DASHBOARD = [
+  {
+    name: 'dashboard 503',
+    respons: {
+      status: 503,
+      headers: {
+        'content-type': 'application/problem+json',
+        'cache-control': 'no-store',
+        'retry-after': '5',
+      },
+      body: JSON.stringify({
+        title: 'Service Unavailable',
+        status: 503,
+        code: 'service_unavailable',
+      }),
+    },
+    teks: { id: 'Data monitoring tidak tersedia', en: 'Monitoring data is unavailable' },
+  },
+  {
+    name: 'dashboard kosong',
+    respons: {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      body: JSON.stringify({ ...DASHBOARD_AXE, upstream_pools: [] }),
+    },
+    teks: { id: 'Belum ada upstream pool', en: 'No upstream pools yet' },
+  },
+] as const;
+
+for (const keadaan of KEADAAN_DASHBOARD) {
+  for (const bahasa of ['id', 'en'] as const) {
+    test(`${keadaan.name} passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
+      await stubSemuaRute(page);
+      await page.route('**/admin/v1/dashboard**', (route) => route.fulfill(keadaan.respons));
+      await page.goto(`/dashboard?peran=platform_admin&bahasa=${bahasa}`);
+      await expect(page.getByText(keadaan.teks[bahasa])).toBeVisible();
+      await expectNoAxeViolations(page);
+      expect(cspViolations).toEqual([]);
+    });
+  }
+}
+
+for (const bahasa of ['id', 'en'] as const) {
+  test(`dialog ubah ambang alert passes axe in ${bahasa}`, async ({ page, cspViolations }) => {
+    await stubSemuaRute(page);
+    await page.goto(`/alert?peran=platform_admin&bahasa=${bahasa}`);
+    await page
+      .getByRole('button', {
+        name:
+          bahasa === 'id'
+            ? 'Ubah ambang Peringatan bila kuota terpakai mencapai'
+            : 'Edit threshold Warning when quota used reaches',
+      })
+      .click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    // Kirim kosong supaya galat bidang (nilai dan alasan) ikut dipindai.
+    await dialog.getByLabel(bahasa === 'id' ? /^Nilai baru/ : /^New value/).fill('');
+    await dialog
+      .getByRole('button', { name: bahasa === 'id' ? 'Simpan ambang' : 'Save threshold' })
+      .click();
+    await expect(dialog.locator('[data-invalid]').first()).toBeVisible();
+    await expectNoAxeViolations(page);
+    expect(cspViolations).toEqual([]);
+  });
 }
