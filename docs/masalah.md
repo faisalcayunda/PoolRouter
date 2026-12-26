@@ -23,7 +23,7 @@ tanpa dukungan nama lama):
 Berkas ini hanya daftar rujukan arti tiap `code`. Judul baru hanya boleh
 ditambahkan bersama nilai `code` yang baru.
 
-Dokumen ini dipakai dua API: API downstream (diserahkan ke BGN) dan API admin
+Dokumen ini dipakai dua API: API downstream (diserahkan ke ORG) dan API admin
 (internal). Kode yang hanya berlaku di API admin ditandai "Admin saja".
 
 Contoh di dokumen ini tidak memuat nilai input, NIK, atau secret.

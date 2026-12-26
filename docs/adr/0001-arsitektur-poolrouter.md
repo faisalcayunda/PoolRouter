@@ -7,8 +7,8 @@
 - **Status:** **final rev 15**, difinalkan Shu sebagai lead Engineering (rev 15: errata E-1…E-3 dan addendum "Keputusan Shu SHAA-200" dilipat ke teks, tanpa mengubah isinya; rev 14: penyelarasan dengan contract v0.7.9 dan keputusan EN-04 di §3a.10, permintaan Klaus di SHAA-218; rev 13: §3a.9 kuota dan log saat penonaktifan K-20, permintaan Fitcher di SHAA-217; rev 12: bagian 3a penonaktifan dan reaktivasi K-20 dari jawaban Shu di SHAA-217, SHAA-218; selisih contract untuk §3a.4 dimuat contract v0.7.9; rev 11: penyelarasan dengan contract v0.7.7 (rev 11 menulis v0.8.0, yang ditarik; errata E-1) — waktu penentu periode dan ember dari `requested_at`, syarat restore drill B-03/B-04, label metrik yang diizinkan, koreksi rentang `margin_kuota` di §5a.1; rev 10: identitas periode hari kuota diselaraskan dengan contract v0.7.6 KP-06, kunci counter per `periode_mulai`, penegakan pada periode transisi; rev 9: penyelarasan dengan data contract v0.7.5 — kelas retry `provider_sementara`, himpunan `alasan` token, rentang parameter pool, titik injeksi sumber acak; rev 8: jendela kuota bergulir 24 jam, reset hari yang dapat dikonfigurasi per pool, dan perlakuan percobaan gagal, setelah jawaban owner "per hit" dan keputusan margin Fitcher, SHAA-184 2026-11-03; rev 7: bagian 5a dan §7.3 baru dari riset SHAA-184, dengan scope F0 diputuskan Fitcher 2026-11-03; keputusan rev 6 tetap kecuali yang disebut di riwayat). Status rev 6: difinalkan Shu sebagai lead Engineering (arahan owner 2026-11-03, SHAA-180: Luca tidak ikut review project PoolRouter). Rev 6 hanya menambah rujukan ke ADR-0002 rev 5 dan menyelaraskan teks dengan K-30/K-31 (PRD v0.4.6) di atas rev 5 (hasil spike SHAA-177, ADR-0004, monorepo). Isi keputusan rev 5 tidak berubah. Acuan data: contract v0.7.4 final (SHAA-166), yang memuat v0.6.1; ID uji yang dirujuk rev 4–5 tetap. Bagian 1–5 dan 7–10 approve Luca 2026-11-03 (rev 3 + koreksi wajib). Riwayat di akhir dokumen
 - **Issue:** SHAA-165 (induk SHAA-162); rev 12, rev 14, dan rev 15: SHAA-218; rev 13: SHAA-217
 - **Reviewer:** Luca (rev 1–4, bagian 1–5 dan 7–10). Rev 5–15 difinalkan Shu sebagai lead (arahan owner 2026-11-03, SHAA-180).
-- **Rujukan ADR-0009 (KB):** §5a.10 dan §8.3 dilengkapi oleh ADR-0009 `products/poolrouter/adr/0009-definisi-f0-beres-dan-platform-staging.md` di repo KB internal (privat): staging F0 = lane CI `staging-smoke`, `ENV=prod` = lingkungan PoC BGN, produksi = Kubernetes (F1). ADR itu tidak men-supersede ADR ini.
-- **Lokasi akhir:** `docs/adr/0001-arsitektur-poolrouter.md` di akar repo `sipgn-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service` (folder `docs/adr/` sesuai struktur ADR-0003 §5; rev 5 keliru menulis `backend/docs/adr/`), di commit kerangka repo pertama. Sampai saat itu, lampiran rev 15 di SHAA-218 adalah salinan resmi, dan errata terpisah tidak perlu diterapkan lagi. Rev 15 menggantikan rev 14 (SHAA-218). Rev 14 menggantikan rev 13 (SHAA-217). Rev 13 menggantikan rev 12 (SHAA-218). Rev 12 menggantikan rev 11 (SHAA-189, balasan ke contract v0.8.0 Klaus). Rev 11 menggantikan rev 10 (SHAA-184). Rev 10 menggantikan rev 9 (SHAA-184). Rev 9 menggantikan rev 8 (SHAA-189), rev 7 (SHAA-184), dan rev 6 (SHAA-165). **Lampiran berjudul "ADR-0001 rev 7" yang diunggah di SHAA-189 pukul 11.43 WIB tidak berlaku**: dokumen itu dihasilkan run paralel dari konteks sebelum jawaban owner "per hit", dan isinya bertentangan dengan rev 8 yang sudah diterima Fitcher.
+- **Rujukan ADR-0009 (KB):** §5a.10 dan §8.3 dilengkapi oleh ADR-0009 `products/poolrouter/adr/0009-definisi-f0-beres-dan-platform-staging.md` di repo KB internal (privat): staging F0 = lane CI `staging-smoke`, `ENV=prod` = lingkungan PoC ORG, produksi = Kubernetes (F1). ADR itu tidak men-supersede ADR ini.
+- **Lokasi akhir:** `docs/adr/0001-arsitektur-poolrouter.md` di akar repo `org-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service` (folder `docs/adr/` sesuai struktur ADR-0003 §5; rev 5 keliru menulis `backend/docs/adr/`), di commit kerangka repo pertama. Sampai saat itu, lampiran rev 15 di SHAA-218 adalah salinan resmi, dan errata terpisah tidak perlu diterapkan lagi. Rev 15 menggantikan rev 14 (SHAA-218). Rev 14 menggantikan rev 13 (SHAA-217). Rev 13 menggantikan rev 12 (SHAA-218). Rev 12 menggantikan rev 11 (SHAA-189, balasan ke contract v0.8.0 Klaus). Rev 11 menggantikan rev 10 (SHAA-184). Rev 10 menggantikan rev 9 (SHAA-184). Rev 9 menggantikan rev 8 (SHAA-189), rev 7 (SHAA-184), dan rev 6 (SHAA-165). **Lampiran berjudul "ADR-0001 rev 7" yang diunggah di SHAA-189 pukul 11.43 WIB tidak berlaku**: dokumen itu dihasilkan run paralel dari konteks sebelum jawaban owner "per hit", dan isinya bertentangan dengan rev 8 yang sudah diterima Fitcher.
 
 ## 1. Konteks
 
@@ -40,7 +40,7 @@ Angka ukuran (perkiraan Shu dari K-22, untuk perencanaan, bukan target):
 
 ```mermaid title="Komponen PoolRouter F0"
 flowchart LR
-  subgraph Client BGN
+  subgraph Client ORG
     C[MPM / LKS / SIPHR]
   end
   UI[Web UI admin & client]
@@ -437,7 +437,7 @@ Sumber: laporan riset SHAA-184 v1.2 final (Apple), verifikasi teknis Shu, dan ke
    - semaphore per pool diisi dari request `dispatched` dan `in_flight`, masing-masing dengan TTL slot penuh (konservatif);
    - bucket GCRA upstream pool dan limiter penolakan client dimulai **kosong** (tanpa burst), sehingga pemulihan tidak menghasilkan lonjakan ke Dukcapil.
 4. Restart Redis dan kehilangan Redis total memakai jalur yang sama. Istilah "saat Redis pulih" di §5 dibaca sebagai jalur ini.
-5. **Asumsi:** Redis terkelola di lingkungan BGN (mis. Huawei DCS) mengizinkan `INFO server` **[asumsi]**. Platform & SRE memverifikasinya sebelum PoC. Jika tidak diizinkan, ADR ini dibuka kembali sebelum PoC. Tidak ada fallback diam-diam.
+5. **Asumsi:** Redis terkelola di lingkungan ORG (mis. Huawei DCS) mengizinkan `INFO server` **[asumsi]**. Platform & SRE memverifikasinya sebelum PoC. Jika tidak diizinkan, ADR ini dibuka kembali sebelum PoC. Tidak ada fallback diam-diam.
 
 **Uji wajib:** chaos promosi replika saat beban sync dan async berjalan, dengan hasil 0 percobaan di atas `kuota_efektif`; restart Redis dengan AOF, dengan hasil rebuild selesai sebelum token pertama diberikan; uji skrip dengan `run_id` salah, dengan hasil `belum_siap`.
 
@@ -548,10 +548,10 @@ Dashboard tetap F1 (US-11). Ambang alert ditetapkan Platform & SRE.
 
 - Opsi "tanpa backup" **ditolak**, karena log C-01 adalah bukti kepatuhan. Keputusan scope Fitcher, SHAA-184.
 - **Hanya PostgreSQL yang di-backup.** Redis dan RabbitMQ dibangun ulang dari PostgreSQL menurut desain (§2, §5, §5a.2). Secret infrastruktur ada di secret manager, bukan di backup aplikasi.
-- **Default:** backup terkelola RDS dengan PITR, retensi 7 hari, terenkripsi (KMS lingkungan BGN, T-5), dan RTO ≤ 4 jam. RPO ≤ 5 menit **[asumsi]** sampai kemampuan PITR Huawei RDS dikonfirmasi Platform & SRE.
+- **Default:** backup terkelola RDS dengan PITR, retensi 7 hari, terenkripsi (KMS lingkungan ORG, T-5), dan RTO ≤ 4 jam. RPO ≤ 5 menit **[asumsi]** sampai kemampuan PITR Huawei RDS dikonfirmasi Platform & SRE.
 - **Satu restore drill sebelum NIK asli dipakai** (gerbang PoC, bukan gerbang hand-off). Restore dilakukan ke lingkungan terpisah, lalu DQ-05 dan DQ-06 dijalankan pada data hasil restore. Drill dinyatakan lulus hanya bila dua syarat contract v0.7.7 §8.4 juga terbukti (rev 11): **B-03**, purge dan retensi dijalankan ulang pada data hasil restore sebelum akses dibuka, dan hasilnya 0 baris yang melewati retensi; **B-04**, baris yang hilang karena RPO dicatat sebagai insiden M-03, dan counter kuota tidak diturunkan (rebuild tetap `max(snapshot, COUNT log)`, §5a.2). Hasilnya dilaporkan di issue gerbang PoC.
 - Retensi backup tidak boleh melebihi retensi data online (contract v0.7.7 §8.4). Ini keputusan desain, bukan kutipan pasal (errata E-3).
-- Eksekusinya oleh Platform & SRE bersama BGN. Agent Shaal tidak punya akses ke lingkungan BGN (contract §8.1).
+- Eksekusinya oleh Platform & SRE bersama ORG. Agent Shaal tidak punya akses ke lingkungan ORG (contract §8.1).
 - Backup dan DR produksi (PITR berkala, uji restore terjadwal) ada di F1 (R-22).
 
 ## 6. Abstraksi antrean dan hasil spike
@@ -645,7 +645,7 @@ Uji wajib: NIK sintetis berprefiks `00` (contract §6.1) dicari di log aplikasi,
 
 ### 7.2 Role database dan role Web UI (A-01 contract)
 
-> **Amandemen 2026-11-19: satu akun database.** BGN Infrastruktur melarang akses superuser di deploy dan tidak membuat role, jadi migrate, webserver, controller, worker, dan `backend-cli` memakai **satu** login PostgreSQL (`POOLROUTER_DB_USER`, `POOLROUTER_DB_PASSWORD`) yang memiliki database. Tidak ada role `pr_*` dan tidak ada `poolrouter_owner` lagi; migrasi tidak memuat GRANT/REVOKE per role. Pool yang terpisah (admin, webhook, arsip) tetap ada, dengan kredensial yang sama. Diterima owner 2026-11-19 demi batasan Infrastruktur. Tabel dan uji di bawah menggambarkan rancangan semula dan **tidak lagi berlaku**; yang hilang:
+> **Amandemen 2026-11-19: satu akun database.** ORG Infrastruktur melarang akses superuser di deploy dan tidak membuat role, jadi migrate, webserver, controller, worker, dan `backend-cli` memakai **satu** login PostgreSQL (`POOLROUTER_DB_USER`, `POOLROUTER_DB_PASSWORD`) yang memiliki database. Tidak ada role `pr_*` dan tidak ada `poolrouter_owner` lagi; migrasi tidak memuat GRANT/REVOKE per role. Pool yang terpisah (admin, webhook, arsip) tetap ada, dengan kredensial yang sama. Diterima owner 2026-11-19 demi batasan Infrastruktur. Tabel dan uji di bawah menggambarkan rancangan semula dan **tidak lagi berlaku**; yang hilang:
 > - **Hak kolom dan tabel per komponen.** Webserver, worker, dan controller kini bisa membaca `nik` dan payload di tabel mana pun; pemisahan itu tinggal di kode aplikasi, fungsi `SECURITY DEFINER` hanya menjadi jalur beraudit, bukan satu-satunya jalan.
 > - **DDL tidak lagi terbatas ke job migrate.** Akun yang sama ada di container aplikasi, jadi aplikasi yang dibobol bisa mengubah skema.
 > - **Audit append-only** (`audit_akses`, `audit_konfigurasi`, `transaction_log`) kini hanya dijaga trigger; pemilik tabel bisa menonaktifkannya. Tidak ada lagi penolakan lewat hak.
@@ -671,7 +671,7 @@ Penegakan peran Web UI (contract §8.1):
 - **Tanpa pencarian NIK untuk operator dan client owner.** Filter berbasis NIK, lengkap maupun sebagian (termasuk 4 digit akhir), tidak ada di API mereka. Permintaan seperti itu dijawab 403 dan dicatat `audit_akses.aksi = akses_ditolak`. Kunci penelusuran operator: `kode_transaksi`, `queue_id`, client, dan rentang waktu.
 - **Audit tampilan tersamar.** Setiap tampilan, pencarian, dan ekspor log oleh peran mana pun ditulis ke `audit_akses` (`lihat_log`, dengan `filter_kueri` dan `jumlah_record`) oleh middleware admin API dalam transaksi yang sama dengan kuerinya. Middleware yang sama menulis access log aplikasi (tanpa NIK) per request admin, yang dicocokkan DQ-21 dengan `audit_akses`.
 - **NIK utuh dan payload hanya lewat fungsi database `SECURITY DEFINER`** yang menerima `pengguna_id`, peran, dan alasan wajib, menulis baris `audit_akses`, lalu mengembalikan data dalam transaksi yang sama. Dengan begitu tidak ada jalur baca NIK utuh tanpa jejak audit, walaupun ada bug di aplikasi. Pencarian per NIK (US-14, hanya auditor) memakai fungsi yang sama dan mencatat `nik_hmac`. Akses auditor atas permintaan operator mengisi `atas_permintaan_pengguna_id`.
-- Pemisahan tugas (A-02): pemberian peran auditor atau operator diajukan platform admin dan disetujui platform admin aktif lain. Penanggung jawab adalah peran organisasi BGN (penandatangan SPTJM), bukan status di sistem: buktinya rujukan SPTJM di alasan, dan yang ditegakkan sistem adalah penyetuju = platform admin aktif lain (penjelasan Operator 10 November 2026, ARC-238). Admin API menolak jika penyetuju sama dengan pengaju atau dengan penerima peran. Semua perubahan peran dicatat (`audit_akses.aksi = ubah_peran`). Catatan 2026-11-17: aturan penyetuju di butir ini digantikan oleh ADR-0012. Login admin F0 sudah diputuskan di ADR-0003 §3.6 (sesi opaque PoolRouter); yang masih T-2 hanya integrasi IdP/OIDC BGN.
+- Pemisahan tugas (A-02): pemberian peran auditor atau operator diajukan platform admin dan disetujui platform admin aktif lain. Penanggung jawab adalah peran organisasi ORG (penandatangan SPTJM), bukan status di sistem: buktinya rujukan SPTJM di alasan, dan yang ditegakkan sistem adalah penyetuju = platform admin aktif lain (penjelasan Operator 10 November 2026, ARC-238). Admin API menolak jika penyetuju sama dengan pengaju atau dengan penerima peran. Semua perubahan peran dicatat (`audit_akses.aksi = ubah_peran`). Catatan 2026-11-17: aturan penyetuju di butir ini digantikan oleh ADR-0012. Login admin F0 sudah diputuskan di ADR-0003 §3.6 (sesi opaque PoolRouter); yang masih T-2 hanya integrasi IdP/OIDC ORG.
 - Uji wajib: `pr_admin_api`, `pr_controller`, dan `pr_webhook` yang menjalankan `SELECT nik FROM transaction_log` harus gagal dengan permission denied; `pr_controller` yang membaca `output_payload` dan `pr_webhook` yang membaca `input_payload` juga harus gagal; `pr_webhook` yang membaca ciphertext atau data key terbungkus secret provider harus gagal dengan permission denied; setiap pemanggilan fungsi auditor menambah tepat satu baris `audit_akses`.
 - Uji wajib webhook (blocking), dengan angka harapan yang hanya tercatat di contract v0.6.1: U-23 (hak role: permission denied `pr_webhook` atas secret provider dan tabel client, penolakan SELECT `webhook_url` dan kolom secret `client_webhook` oleh `pr_api`, `pr_worker`, `pr_controller`, penolakan SELECT kolom secret oleh `pr_admin_api` (write-only), dan kontrol positif 8 kolom W-02), U-24 (redaksi secret webhook, termasuk kegagalan dekripsi), U-25 (host dicabut dari allowlist setelah URL disimpan), U-28 (redirect tidak diikuti, W-06), dan U-29 (DNS rebinding ke `127.0.0.1` dan `169.254.169.254`, W-07).
 
@@ -711,9 +711,9 @@ Crate pendukung ditetapkan mengikat di ADR-0004 (stack crate Rust, SHAA-165), ya
 |---|---|---|
 | **R1. Dua repo di org GitHub `ideas-data-ecosystem`: `poolrouter-backend` (Rust workspace, OpenAPI, Compose, `docs/`) dan `poolrouter-frontend`** | Konsisten dengan pola repo yang sudah ada (`portal-adpem-backend`/`-frontend`); CI dan reviewer terpisah per stack | Kontrak OpenAPI harus disinkronkan lintas repo |
 | R2. Satu monorepo `poolrouter` | Perubahan API dan UI dalam satu PR | Berbeda dari pola yang ada; CI lebih kompleks |
-| R3. GitLab internal BGN (seperti trino-cms) | Dekat dengan lingkungan PoC/produksi; data dan kode di bawah kendali BGN | Akses agent Shaal dan CI perlu disiapkan; belum ada di workspace |
+| R3. GitLab internal ORG (seperti trino-cms) | Dekat dengan lingkungan PoC/produksi; data dan kode di bawah kendali ORG | Akses agent Shaal dan CI perlu disiapkan; belum ada di workspace |
 
-Rekomendasi Shu: R1, atau R3 dengan struktur yang sama jika owner mewajibkan GitLab BGN. Sumber kebenaran kontrak API adalah OpenAPI di repo backend; frontend membangkitkan client dari situ.
+Rekomendasi Shu: R1, atau R3 dengan struktur yang sama jika owner mewajibkan GitLab ORG. Sumber kebenaran kontrak API adalah OpenAPI di repo backend; frontend membangkitkan client dari situ.
 
 Lingkungan (usulan):
 
@@ -721,8 +721,8 @@ Lingkungan (usulan):
 |---|---|---|---|
 | dev lokal | Podman Compose: webserver, controller, worker, PostgreSQL 17, Redis, RabbitMQ, mock Dukcapil | Sintetis saja | Platform & SRE (K2) |
 | CI | Build, uji unit, uji integrasi dengan container yang sama, uji kontrak antrean | Sintetis saja | Platform & SRE (K2) |
-| PoC (Juknis III) | Di jaringan BGN. Egress dari IP tetap yang didaftarkan ke Dukcapil (parameter IP_USER), TLS penuh | NIK asli hanya dengan persetujuan tertulis pemilik produk | Platform & SRE bersama BGN |
-| Produksi | Kubernetes (mis. Huawei CCE), RDS PG17 HA, Redis HA, RabbitMQ 3 node quorum, bucket OBS/S3 privat | Asli | Platform & SRE bersama BGN |
+| PoC (Juknis III) | Di jaringan ORG. Egress dari IP tetap yang didaftarkan ke Dukcapil (parameter IP_USER), TLS penuh | NIK asli hanya dengan persetujuan tertulis pemilik produk | Platform & SRE bersama ORG |
+| Produksi | Kubernetes (mis. Huawei CCE), RDS PG17 HA, Redis HA, RabbitMQ 3 node quorum, bucket OBS/S3 privat | Asli | Platform & SRE bersama ORG |
 
 Biaya infrastruktur belum dihitung karena hosting belum terverifikasi (risiko 11). Komponen berbayar minimal produksi: cluster Kubernetes, RDS PG17 HA, Redis HA, RabbitMQ (managed atau 3 pod), dan object storage. Estimasi angka dikerjakan Platform & SRE setelah Q-05 dan lokasi hosting dijawab. Infrastruktur produksi akan diputuskan di ADR terpisah.
 
@@ -758,11 +758,11 @@ Biaya infrastruktur belum dihitung karena hosting belum terverifikasi (risiko 11
 | ID | Pertanyaan | Untuk | Dampak bila belum dijawab |
 |---|---|---|---|
 | T-1 | ~~Lokasi repo dan aturan deploy (Q-05)~~ | Owner | **Ditutup 2026-11-03:** monorepo PoolRouter (K-33), deploy sementara lokal lewat Podman (ADR-0003). Aturan deploy produksi tetap ADR infrastruktur terpisah |
-| T-2 | SSO/IdP BGN untuk login admin Web UI (OIDC) dan apakah client memakai IdP BGN atau token dari PoolRouter | Owner/BGN, lewat Fitcher | F0 memakai token PoolRouter sendiri; login admin belum diputuskan. Dijawab 2026-11-17 oleh ADR-0011: login admin juga lewat SSO BGN (Ory Hydra), login kata sandi tetap sebagai jalur darurat; autentikasi client tidak berubah |
+| T-2 | SSO/IdP ORG untuk login admin Web UI (OIDC) dan apakah client memakai IdP ORG atau token dari PoolRouter | Owner/ORG, lewat Fitcher | F0 memakai token PoolRouter sendiri; login admin belum diputuskan. Dijawab 2026-11-17 oleh ADR-0011: login admin juga lewat SSO ORG (Ory Hydra), login kata sandi tetap sebagai jalur darurat; autentikasi client tidak berubah |
 | T-3 | ~~Batas hari kuota Dukcapil dan apakah percobaan ulang dihitung~~ | — | **Ditutup 2026-11-03 (rev 8):** cara hitung "per hit" dijawab owner; pertanyaan jam reset tidak dikirim (arahan owner lewat Luca). Ditangani desain: jendela bergulir 24 jam, `reset_kuota` dapat dikonfigurasi, margin 1% (§5a.1) |
 | T-4 | Latensi, timeout, dan rate per detik Dukcapil | PoC | Default §5a.4 (connect 5 s, total 20 s); ditetapkan ulang dari p99 terukur |
-| T-5 | KMS yang tersedia di lingkungan BGN | Platform & SRE / BGN | KEK dari secret manager Kubernetes sebagai sementara |
-| T-6 | IP egress tetap untuk PoC (IP_USER) | BGN | PoC tidak bisa memanggil Dukcapil |
+| T-5 | KMS yang tersedia di lingkungan ORG | Platform & SRE / ORG | KEK dari secret manager Kubernetes sebagai sementara |
+| T-6 | IP egress tetap untuk PoC (IP_USER) | ORG | PoC tidak bisa memanggil Dukcapil |
 
 ## Rujukan
 

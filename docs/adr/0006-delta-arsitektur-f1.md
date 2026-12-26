@@ -4,7 +4,7 @@
 
 - **Pemilik:** Shu
 - **Tanggal:** 2026-11-04
-- **Status:** final (rev 3), 2026-11-04. Difinalkan Shu sebagai leader Engineering sesuai arahan owner SHAA-180 dan `shaal-playbook` bagian 3; Luca menegaskan di SHAA-295 bahwa ADR project tidak diputuskan Luca. Jalur review: review keamanan D7 oleh Hauser (B1 dan B2 tertutup di rev 2, tanpa temuan blocking baru) dan quality gate Ridley (approve, tiga catatan non-blocking). Rev 3 memasukkan ketiga catatan Ridley (§3 butir 2 dan 6, uji wajib §3, §9 butir 6, §12). Nilai berlabel [asumsi] tetap berlaku sampai owner/BGN menjawab D-08, D-10, dan Q-02 (§14); perubahan nilai default tidak membuka ulang keputusan ini.
+- **Status:** final (rev 3), 2026-11-04. Difinalkan Shu sebagai leader Engineering sesuai arahan owner SHAA-180 dan `shaal-playbook` bagian 3; Luca menegaskan di SHAA-295 bahwa ADR project tidak diputuskan Luca. Jalur review: review keamanan D7 oleh Hauser (B1 dan B2 tertutup di rev 2, tanpa temuan blocking baru) dan quality gate Ridley (approve, tiga catatan non-blocking). Rev 3 memasukkan ketiga catatan Ridley (§3 butir 2 dan 6, uji wajib §3, §9 butir 6, §12). Nilai berlabel [asumsi] tetap berlaku sampai owner/ORG menjawab D-08, D-10, dan Q-02 (§14); perubahan nilai default tidak membuka ulang keputusan ini.
 - **Issue:** SHAA-295 (induk SHAA-290)
 - **Difinalkan oleh:** Shu
 - **Lokasi akhir:** `docs/adr/0006-delta-arsitektur-f1.md` di repo `digital/data-products/internal-projects/poolrouter-api-middleware-service`, di-commit pelaksana saat hand-off F1. Sampai saat itu, lampiran di SHAA-295 adalah salinan resmi.
@@ -35,7 +35,7 @@ Di luar lingkup ADR ini: R-21…R-33 dari roadmap pra-produksi, C-07, C-08, dan 
 
 ```mermaid title="Delta komponen F1 (hijau = baru di F1)"
 flowchart LR
-  C[Client BGN] --> W[webserver]
+  C[Client ORG] --> W[webserver]
   UI[Web UI] --> W
   W --> PG[(PostgreSQL)]
   W --> R[(Redis)]
@@ -147,7 +147,7 @@ Atribut alokasi disimpan **per baris `downstream_pool_rute`** (pasangan downstre
 |---|---|---|---|
 | A. Tunggu D-08 sebelum membangun apa pun | Tanpa kerja ulang | Seluruh US-13 terblokir; rekaman H-01 makin lama tertahan online | Tinggi (jadwal, minimisasi data) |
 | **B. Bangun mesin batch di balik port `PengirimDataBalikan`; adapter Dukcapil menyusul setelah D-08** | Penjadwalan, penyusunan, idempotensi, retry, pelepasan H-01, dan alert bisa selesai dan diuji dengan adapter mock | Adapter dan pemetaan format menjadi issue kecil terpisah yang terblokir D-08 | Rendah |
-| C. Ekspor berkas untuk dikirim manual oleh BGN | Cepat | NIK keluar sistem tanpa kendali akses dan tanpa audit pengiriman | Ditolak |
+| C. Ekspor berkas untuk dikirim manual oleh ORG | Cepat | NIK keluar sistem tanpa kendali akses dan tanpa audit pengiriman | Ditolak |
 
 **Keputusan: B.**
 1. **Lokasi eksekusi.** Controller hanya menjadi penjadwal: saat pemicu `jumlah_n` atau `periode` terpenuhi (dihitung dari kolom tanpa NIK), ia menerbitkan pesan berisi `job_id` ke antrean job `pr.jobs` lewat port antrean F0. Penyusunan dan pengiriman dijalankan **worker** dengan role `pr_job_balikan` di pool koneksi tersendiri. Alasan: (a) invarian F0 "controller tidak membaca NIK" tetap berlaku; (b) egress ke Dukcapil tetap hanya dari worker dan webserver lewat IP tetap (ADR-0002 D4), sehingga tidak ada batas kepercayaan baru; (c) resolve secret provider sudah ada di worker. Pesan job hanya membawa id (K-17).
@@ -175,7 +175,7 @@ Atribut alokasi disimpan **per baris `downstream_pool_rute`** (pasangan downstre
 2. **Degradasi.** Bila Prometheus tidak bisa dijangkau, endpoint menjawab `503`, dan UI menampilkan "data tidak tersedia", bukan nol (AC US-11). Jalur request inti tidak bergantung pada Prometheus.
 3. **Ambang alert yang bisa diubah admin (AC US-11 butir 5).** Ambang disimpan di konfigurasi PoolRouter, dicatat di audit konfigurasi, dan diekspor sebagai gauge `poolrouter_ambang_alert{nama}`. Aturan Prometheus bersifat statis di repo (IaC, Platform & SRE) dan membandingkan metrik dengan gauge itu. Admin mengubah angka tanpa menyentuh aturan, dan perubahan berlaku pada evaluasi berikutnya.
 4. **Alert awal** (ambang dan durasi default ditetapkan Platform & SRE, direview Huan): error rate upstream per `error_class` (US-11); `kuota_terpakai / kuota_efektif` ≥ 80% dan ≥ 95%, per upstream pool dan per anggaran; Redis fail-closed; umur antrean tertua; rasio webhook `gagal`; batch data balikan `gagal_permanen` dan item eligible yang menunggu terlalu lama (DQ-20); job arsip gagal atau tertunda; `poolrouter_dlq_pesan > 0`; kredensial kedaluwarsa ≤ 30 hari (F0); platform admin ber-MFA kurang dari 2 (D7). Pengelompokan, inhibisi, dan pesan pulih (resolved) memakai Alertmanager.
-5. **Kanal dan penerima** (OQ-F1-05): ditetapkan Platform & SRE bersama BGN. Isi notifikasi hanya label yang diizinkan dan nilai metrik.
+5. **Kanal dan penerima** (OQ-F1-05): ditetapkan Platform & SRE bersama ORG. Isi notifikasi hanya label yang diizinkan dan nilai metrik.
 6. **Chart di Web UI.** ADR-0003 §3.5 menunda pustaka chart ke F1 lewat aturan §6. Pustaka dipilih pelaksana frontend dengan syarat ADR-0003 §6 butir 3: lisensi MIT/Apache, tanpa skrip atau aset eksternal, dan alternatif tabel yang aksesibel untuk setiap chart (WCAG 2.2 AA). Keputusan akhirnya diajukan ke Shu.
 
 ## 8. D6 — Arsip log dan pencarian arsip (K-04, US-14B, OQ-F1-06)
@@ -326,7 +326,7 @@ Catatan 2026-11-17: baris MFA di tabel ini memuat kontrol kode pendaftaran di lu
 
 ## 13. Konsekuensi
 
-- **Lebih mudah:** F0 berjalan ke PoC tanpa perubahan; kontrak client BGN stabil; reserved punya jaminan konstruksi; data balikan, arsip, dan alert bisa diuji ujung ke ujung sebelum D-08 dijawab; controller tetap tanpa akses NIK.
+- **Lebih mudah:** F0 berjalan ke PoC tanpa perubahan; kontrak client ORG stabil; reserved punya jaminan konstruksi; data balikan, arsip, dan alert bisa diuji ujung ke ujung sebelum D-08 dijawab; controller tetap tanpa akses NIK.
 - **Lebih sulit atau perlu dikerjakan:** skrip Lua dan property test kuota menjadi lebih kompleks (D2 adalah butir berisiko tertinggi di F1); worker menjalankan dua jenis beban (request dan job) dengan pool koneksi dan role terpisah; Prometheus dan Alertmanager menjadi komponen produksi; dua crate besar baru (`parquet`/`arrow`, `object_store`) beserta risiko keselarasan versi `rustls`.
 - **Biaya infrastruktur:** tambahan object storage arsip (perkiraan kasar ±90 GB/bulan mentah untuk full payload sebelum kompresi, ADR-0001 §1), serta Prometheus dan Alertmanager. Angkanya dihitung Platform & SRE di ADR infrastruktur produksi setelah lokasi hosting diketahui. ADR ini tidak membuat komitmen biaya.
 - **Perkiraan kasar implementasi** (hari kerja, satu pelaksana, belum termasuk review): D2 4–6; D1 1–2; D3 2–3; D4 4–6 (tanpa adapter Dukcapil, yang menyusul 2–3 setelah D-08); D6 6–8; D7 4–5; D5 backend 2–3 dan aturan alert Platform & SRE 2–3; Web UI F1 8–12. Total backend ±23–33 hari. Kapasitas ini tidak boleh ditumpuk pada Flik selama F0 berjalan; pembagian Flik dan Camus diputuskan Shu saat hand-off. Tanggal tetap menunggu Q-01.
@@ -336,11 +336,11 @@ Catatan 2026-11-17: baris MFA di tabel ini memuat kontrol kode pendaftaran di lu
 
 | ID | Pertanyaan | Untuk | Dampak bila belum dijawab |
 |---|---|---|---|
-| F1-T1 | Format, transport, autentikasi, ack, dan dedupe API Data Balikan (D-08) | Owner/BGN lewat Luca | Adapter Dukcapil terblokir; risiko kirim ganda |
+| F1-T1 | Format, transport, autentikasi, ack, dan dedupe API Data Balikan (D-08) | Owner/ORG lewat Luca | Adapter Dukcapil terblokir; risiko kirim ganda |
 | F1-T2 | Default aging dan jumlah tingkat (D-10) | Owner lewat Luca | Dipakai default §3 [asumsi] |
 | F1-T3 | Retensi online dan arsip (Q-02) | Owner lewat Luca | Jadwal arsip memakai usulan 90 hari |
 | F1-T4 | Dukungan object lock dan versioning di layanan object storage target | Platform & SRE | Perlindungan penghapusan hanya lewat IAM |
-| F1-T5 | Kanal dan penerima alert (OQ-F1-05) | Platform & SRE bersama BGN | Alert tidak terkirim ke siapa pun |
+| F1-T5 | Kanal dan penerima alert (OQ-F1-05) | Platform & SRE bersama ORG | Alert tidak terkirim ke siapa pun |
 | F1-T6 | Urutan R-24 (enkripsi NIK tingkat aplikasi) terhadap go-live arsip | Fitcher bersama Klaus | Objek arsip awal berisi NIK yang hanya dilindungi enkripsi bucket; bila R-24 menyusul, perlu arsip ulang atau penerimaan risiko |
 
 ## Amandemen 2026-11-18: dua kredensial bucket untuk arsip (mengubah §8 butir 5)

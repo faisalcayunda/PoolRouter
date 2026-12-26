@@ -996,7 +996,7 @@ async fn tanpa_verifikasi_create_update_ok_dan_bahan_422() {
 /// Blok `data_balikan` sah (skema 2, AC-15): hanya dua field wajib, sisanya default.
 fn data_balikan_sah(secret: &str) -> Value {
     serde_json::json!({
-        "endpoint": "https://bgn.example.go.id/balikan",
+        "endpoint": "https://org.example.go.id/balikan",
         "rujukan_secret": format!("{{{{secret.{secret}}}}}")
     })
 }
@@ -1061,7 +1061,7 @@ async fn create_provider_config_schema_v2_invalid_data_balikan_422() {
     b["config_schema_version"] = Value::Number(2.into());
     // endpoint bukan https: ditolak parser AC-15 dengan pointer /data_balikan/endpoint.
     let mut blok = data_balikan_sah(&s);
-    blok["endpoint"] = Value::String("http://bgn.example.go.id/balikan".into());
+    blok["endpoint"] = Value::String("http://org.example.go.id/balikan".into());
     b["data_balikan"] = blok;
 
     let (st, _, prob) = u.kirim(Method::POST, PROVIDERS, Some(&pa), Some(b)).await;

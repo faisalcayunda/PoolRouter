@@ -8,7 +8,7 @@
 - **Nomor:** dokumen ini bernama ADR-0003 di rev 1. Nomor 0003 kini milik ADR stack Web UI (SHAA-178, rev 2 di SHAA-183). Rujukan "ADR-0003 rev 1 (crate)" dibaca sebagai dokumen ini.
 - **Issue:** SHAA-165 (induk SHAA-162). Permintaan: Fitcher, SHAA-165, 2026-11-03.
 - **Reviewer:** Shu (lead). Implementasi, `Cargo.toml`, `deny.toml`, dan CI direview Ridley.
-- **Lokasi akhir:** `docs/adr/0004-stack-crate-rust.md` di akar repo `sipgn-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service` (folder `docs/adr/` sesuai ADR-0003 §5; rev 2 keliru menulis `backend/docs/adr/`), di commit kerangka repo pertama. Sampai saat itu, lampiran rev 4 di SHAA-184 adalah salinan resmi (menggantikan lampiran rev 3 di SHAA-165).
+- **Lokasi akhir:** `docs/adr/0004-stack-crate-rust.md` di akar repo `org-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service` (folder `docs/adr/` sesuai ADR-0003 §5; rev 2 keliru menulis `backend/docs/adr/`), di commit kerangka repo pertama. Sampai saat itu, lampiran rev 4 di SHAA-184 adalah salinan resmi (menggantikan lampiran rev 3 di SHAA-165).
 - **Menggantikan:** paragraf "Default crate pendukung (usulan; pelaksana boleh mengganti …)" di ADR-0001 §8.1. ADR-0001 rev 5–6 §8.1 sudah merujuk dokumen ini.
 
 ## 1. Konteks

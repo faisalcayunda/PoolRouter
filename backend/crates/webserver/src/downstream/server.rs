@@ -486,7 +486,7 @@ mod tests {
             "grant_type=client_credentials&client_id={}&client_secret=s3cret",
             Uuid::now_v7()
         );
-        let bad_id = "grant_type=client_credentials&client_id=bgn-mpm-prod&client_secret=s3cret";
+        let bad_id = "grant_type=client_credentials&client_id=org-mpm-prod&client_secret=s3cret";
         let mut seen = vec![];
         for b in [wrong.as_str(), unknown.as_str(), bad_id] {
             let res = h.app.clone().oneshot(form(b)).await.unwrap();
@@ -511,7 +511,7 @@ mod tests {
             .app
             .clone()
             .oneshot(form(
-                "grant_type=client_credentials&client_id=bgn-mpm&client_secret=x",
+                "grant_type=client_credentials&client_id=org-mpm&client_secret=x",
             ))
             .await
             .unwrap();

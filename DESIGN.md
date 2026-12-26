@@ -1,6 +1,6 @@
 ---
 name: PoolRouter
-description: One visual system for the PoolRouter admin UI and the downstream API docs site, in BGN navy and SIPGN interaction blue.
+description: One visual system for the PoolRouter admin UI and the downstream API docs site, in ORG navy and ORG interaction blue.
 colors:
   brand-navy: "#071e49"
   accent: "#0968f6"
@@ -226,7 +226,7 @@ Status: Phase 2a target system, written 2026-11-16 from the shipped tokens (`fro
 
 **Creative North Star: "The Guarded Ledger"**
 
-PoolRouter is the single door BGN applications pass through to reach Dukcapil, so every surface reads like a ledger kept by a careful clerk: each request, quota count and failure is written down plainly, in one navy-and-blue hand, with nothing decorative between the reader and the fact. The one exception is the sign-in screen, which carries a quiet line drawing of the routing itself. The admin UI and the docs site are two books of the same ledger. They share colour, type, radius, focus and motion, and differ only in mode and density.
+PoolRouter is the single door ORG applications pass through to reach Dukcapil, so every surface reads like a ledger kept by a careful clerk: each request, quota count and failure is written down plainly, in one navy-and-blue hand, with nothing decorative between the reader and the fact. The one exception is the sign-in screen, which carries a quiet line drawing of the routing itself. The admin UI and the docs site are two books of the same ledger. They share colour, type, radius, focus and motion, and differ only in mode and density.
 
 Surface modes:
 
@@ -249,8 +249,8 @@ The look is a serious internal government tool, neutral and restrained (PRODUCT.
 A cool, low-chroma palette: deep government navy, one saturated interaction blue, grey-blue neutrals, and the shipped status hues.
 
 ### Primary
-- **BGN Navy** (`brand-navy`): headings, wordmark, navigation text, table headers, active nav and tab labels, inline code text, the active lane and provider node of the sign-in motif. Source: BGN SIPGN `--BGN-Navy`. 16.27:1 on white, so it is safe at any size on any light surface.
-- **SIPGN Interaction Blue** (`accent`): primary buttons, links, focus ring, selected checkbox, radio and switch, progress bars. Source: SIPGN `--ina-blue-500`. 4.86:1 on white, the narrowest AA pass in the system; treat it as text-capable only on white and `surface-container-low`.
+- **ORG Navy** (`brand-navy`): headings, wordmark, navigation text, table headers, active nav and tab labels, inline code text, the active lane and provider node of the sign-in motif. Source: ORG ORG `--ORG-Navy`. 16.27:1 on white, so it is safe at any size on any light surface.
+- **ORG Interaction Blue** (`accent`): primary buttons, links, focus ring, selected checkbox, radio and switch, progress bars. Source: ORG `--ina-blue-500`. 4.86:1 on white, the narrowest AA pass in the system; treat it as text-capable only on white and `surface-container-low`.
 - **Blue Hover / Pressed** (`accent-hover`, `accent-pressed`): button fill on hover (5.94:1 with white) and on press (7.52:1). Hover is gated by `(hover: hover) and (pointer: fine)`.
 - **Pale Blue** (`accent-container`): selected table row, active nav item, active tab, inline code, info callout. Text on it is always navy (14.09:1), never blue (4.21:1, fails).
 

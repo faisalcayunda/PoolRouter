@@ -1,6 +1,6 @@
 ## Ringkasan
 
-Runbook ini menjelaskan cara menyalakan, memeriksa, mengupgrade, dan membersihkan stack PoolRouter untuk lingkungan `dev`, `staging`, dan `prod` memakai Docker Compose v2. Dev berjalan sebagai container Podman di mesin owner lewat provider P3 (`deploy/compose/bin/compose-provider`). Staging F0 adalah lane CI efemeral `staging-smoke` di runner `ubuntu-latest` (Docker Engine), bukan host persisten. `ENV=prod` dan `compose.prod.yaml` dipakai untuk lingkungan PoC BGN, dan produksi F1 berjalan di Kubernetes. Dasar keputusan ada di ADR-0001 §8.3 dan ADR-0009 (KB `products/poolrouter/adr/0009-definisi-f0-beres-dan-platform-staging.md`) serta kontrak env backend v1.
+Runbook ini menjelaskan cara menyalakan, memeriksa, mengupgrade, dan membersihkan stack PoolRouter untuk lingkungan `dev`, `staging`, dan `prod` memakai Docker Compose v2. Dev berjalan sebagai container Podman di mesin owner lewat provider P3 (`deploy/compose/bin/compose-provider`). Staging F0 adalah lane CI efemeral `staging-smoke` di runner `ubuntu-latest` (Docker Engine), bukan host persisten. `ENV=prod` dan `compose.prod.yaml` dipakai untuk lingkungan PoC ORG, dan produksi F1 berjalan di Kubernetes. Dasar keputusan ada di ADR-0001 §8.3 dan ADR-0009 (KB `products/poolrouter/adr/0009-definisi-f0-beres-dan-platform-staging.md`) serta kontrak env backend v1.
 
 Tim Infrastruktur yang men-deploy ke Kubernetes: mulai dari [panduan-deploy-infra.md](panduan-deploy-infra.md) (ringkasan berurutan; rincian tetap di runbook ini).
 
@@ -12,7 +12,7 @@ Tim Infrastruktur yang men-deploy ke Kubernetes: mulai dari [panduan-deploy-infr
 
 - Podman 5.0 atau lebih baru dengan `podman machine` yang sudah berjalan (di mesin owner: Podman 6.1.2). Podman dan machine disediakan owner; jangan dipasang, di-upgrade, atau diubah dari runbook ini.
 - Tidak ada instalasi native. Jangan memasang `docker-compose`, `podman-compose`, atau Docker Engine di mesin owner. Provider Compose berjalan dari image `docker.io/library/docker:27-cli` yang di-pin dengan digest.
-- Di staging F0 (`staging-smoke`) dan lingkungan PoC BGN (`ENV=prod`): Docker Engine 27 atau lebih baru dan Docker Compose 2.30 atau lebih baru. Lane staging memakai Docker Engine bawaan runner `ubuntu-latest`; tidak ada host persisten. Host PoC BGN ditetapkan di Gerbang PoC (ADR-0009 §2.4 P-1). Akses pull ke GHCR privat memakai token read-only yang disimpan di credential store engine (`docker login`), bukan di repo.
+- Di staging F0 (`staging-smoke`) dan lingkungan PoC ORG (`ENV=prod`): Docker Engine 27 atau lebih baru dan Docker Compose 2.30 atau lebih baru. Lane staging memakai Docker Engine bawaan runner `ubuntu-latest`; tidak ada host persisten. Host PoC ORG ditetapkan di Gerbang PoC (ADR-0009 §2.4 P-1). Akses pull ke GHCR privat memakai token read-only yang disimpan di credential store engine (`docker login`), bukan di repo.
 - Secret datang sebagai variabel environment dari satu file env di luar repo, mode `0600` (ADR-0013, `docs/adr/0013-secret-lewat-env-dan-admin-awal.md`). Tidak ada direktori secret lagi. Nilai password, KEK, dan kunci HMAC ditulis hex atau base64, tanpa spasi, `$`, `#`, atau tanda kutip, karena `--env-file` menginterpolasi `$`. Kunci JWT berupa base64 dari PEM satu baris. Isi file tidak pernah ditulis di issue, komentar, atau repo.
 - `example.env` di akar repo adalah template lengkap untuk dev lokal (isinya identik dengan `deploy/compose/env/dev.env.example`, dijaga `make compose-lint`).
 - Untuk lingkungan baru, `sh scripts/dev-env.sh gen <file env>` (atau `make dev-env OUT=<file di luar repositori>`) menulis file env lengkap dengan nilai acak dan mode `0600`, dan menolak menimpa file yang ada. Untuk lingkungan lama yang masih punya direktori secret, `sh scripts/dev-env.sh from-dir <direktori secret> <file env>` mengubahnya dengan nilai yang sama persis, sehingga password role di volume, KEK, dan kunci HMAC tetap berlaku. Jangan pakai `gen` di volume yang sudah berisi data: KEK dan password role baru tidak cocok dengan isi volume itu.
@@ -319,23 +319,23 @@ Jika DinD tidak bisa berjalan di Podman rootless, catat kegagalannya di komentar
 
 ## Gerbang deploy
 
-- **Lingkungan PoC BGN (`ENV=prod`):** `make compose-up` hanya dijalankan setelah ada issue yang menyebut host PoC BGN dan approval Huan, serta host itu disetujui. Tanpa keduanya, jangan jalankan perintah apa pun di host PoC. Lane `staging-smoke` tidak lewat gerbang ini: ia berjalan di runner CI dan stack-nya dihapus di akhir job. Deploy produksi F1 tetap G3 (CEO).
+- **Lingkungan PoC ORG (`ENV=prod`):** `make compose-up` hanya dijalankan setelah ada issue yang menyebut host PoC ORG dan approval Huan, serta host itu disetujui. Tanpa keduanya, jangan jalankan perintah apa pun di host PoC. Lane `staging-smoke` tidak lewat gerbang ini: ia berjalan di runner CI dan stack-nya dihapus di akhir job. Deploy produksi F1 tetap G3 (CEO).
 - Dev di mesin owner tidak butuh gerbang ini.
 
-## Lingkungan: staging F0, PoC BGN, dan produksi F1
+## Lingkungan: staging F0, PoC ORG, dan produksi F1
 
 Staging F0 adalah lane CI efemeral `staging-smoke` (ADR-0009 §2.2). Runner `ubuntu-latest` menyediakan Docker Engine dan Compose yang memenuhi prasyarat di atas; image ditarik dari GHCR berdasarkan digest, profile `mock` aktif, dan tidak ada `build:`. Secret dibuat acak per run, stack dihapus di akhir job, tidak ada port publik, dan tidak ada data asli. Nilai yang dicetak lane ini (latensi, throughput) berlabel relatif, bukan angka absolut.
 
-`prod` di repo ini berarti lingkungan PoC BGN, bukan produksi (ADR-0009 §2.3). `ENV=prod` dan `compose.prod.yaml` menyalakan Compose di Docker Engine host PoC dengan image berdigest dan tanpa mock. Nama `prod` dipertahankan supaya Makefile, `compose-lint`, fixture, dan workflow tidak berubah.
+`prod` di repo ini berarti lingkungan PoC ORG, bukan produksi (ADR-0009 §2.3). `ENV=prod` dan `compose.prod.yaml` menyalakan Compose di Docker Engine host PoC dengan image berdigest dan tanpa mock. Nama `prod` dipertahankan supaya Makefile, `compose-lint`, fixture, dan workflow tidak berubah.
 
 Produksi F1 berjalan di Kubernetes (PRD §10, ADR-0001 §8.3). Manifest, lane staging F1, dan ADR infrastruktur produksi masuk F1, sebelum G3.
 
-Bagian ini belum final. Keputusan berikut menunggu owner dan ADR infrastruktur lingkungan PoC BGN:
+Bagian ini belum final. Keputusan berikut menunggu owner dan ADR infrastruktur lingkungan PoC ORG:
 
-- Host PoC BGN dan arsitektur CPU (asumsi `linux/amd64`, Q-A2).
+- Host PoC ORG dan arsitektur CPU (asumsi `linux/amd64`, Q-A2).
 - Bundled atau managed PostgreSQL, Redis, dan RabbitMQ (`POOLROUTER_DB_HOST`, `POOLROUTER_REDIS_HOST`, `POOLROUTER_RABBITMQ_HOST` kosong di template prod). Nilai `POOLROUTER_DB_SSLMODE` ditetapkan bersama ADR hosting PostgreSQL (ARC-211). Template memakai `require` sebagai placeholder.
 - Reverse proxy atau load balancer di depan port 8080, serta TLS.
-- Registry mirror BGN untuk lingkungan PoC BGN (digest disalin dengan `skopeo copy --preserve-digests`).
+- Registry mirror ORG untuk lingkungan PoC ORG (digest disalin dengan `skopeo copy --preserve-digests`).
 - Restart setelah reboot host dan rotasi log di Docker rootful (sudah diatur di compose; verifikasi di host PoC).
 
 ## Serah terima deploy ke Infrastruktur (staging dan produksi)

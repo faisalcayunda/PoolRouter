@@ -1,4 +1,4 @@
-/* Skema terang admin UI (DESIGN.md, "The Guarded Ledger"): navy BGN untuk identitas, biru interaksi SIPGN untuk yang bisa diklik. Nama token M3 tetap; peran `brand-navy`, `placeholder`, `accent-hover` dan `accent-pressed` ditambahkan. Tema gelap bukan target putaran ini: nama peran dibiarkan netral supaya blok `[data-theme='dark']` bisa ditambah tanpa menyentuh komponen. */
+/* Skema terang admin UI (DESIGN.md, "The Guarded Ledger"): navy ORG untuk identitas, biru interaksi ORG untuk yang bisa diklik. Nama token M3 tetap; peran `brand-navy`, `placeholder`, `accent-hover` dan `accent-pressed` ditambahkan. Tema gelap bukan target putaran ini: nama peran dibiarkan netral supaya blok `[data-theme='dark']` bisa ditambah tanpa menyentuh komponen. */
 :root {
   /* Aksi utama dan interaksi: biru `#0968f6` (4,86:1 di putih, label putih di atasnya 4,86:1). */
   --md-sys-color-primary: #0968f6;

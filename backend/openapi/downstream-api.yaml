@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: PoolRouter Downstream API
-  description: API publik PoolRouter untuk klien BGN. Errors use RFC 9457 problem+json with a closed list of `code` values. There is no `type` member (absent means `about:blank`), `title` is the HTTP reason phrase of `status`, `detail` is an English sentence, and `errors[]` items have `loc`, `type`, `msg` and optional `ctx` (never the submitted value); `code` identifies the problem, and the meaning of each `code` is in the API documentation. Semua respons selalu `no-store`; respons tidak boleh disimpan cache.
+  description: API publik PoolRouter untuk klien ORG. Errors use RFC 9457 problem+json with a closed list of `code` values. There is no `type` member (absent means `about:blank`), `title` is the HTTP reason phrase of `status`, `detail` is an English sentence, and `errors[]` items have `loc`, `type`, `msg` and optional `ctx` (never the submitted value); `code` identifies the problem, and the meaning of each `code` is in the API documentation. Semua respons selalu `no-store`; respons tidak boleh disimpan cache.
   license:
     name: UNLICENSED
     identifier: UNLICENSED
@@ -1519,4 +1519,4 @@ components:
           scopes: {}
 tags:
 - name: downstream
-  description: Endpoint yang dipanggil aplikasi BGN (MPM/LKS/SIPHR)
+  description: Endpoint yang dipanggil aplikasi ORG (MPM/LKS/SIPHR)

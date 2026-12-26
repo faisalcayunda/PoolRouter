@@ -10,24 +10,24 @@ web
 
 Two audiences of equal weight (confirmed by the owner):
 
-- **Internal BGN operators of the admin UI.** Four roles from the contract: `platform_admin`, `operator`, `auditor`, `client_owner`. They configure providers, pools and endpoints, manage clients and credentials, watch quota, and search logs and audit trails. Auditors may see NIK; other roles may not.
-- **Developers of BGN applications that call the downstream API** (the contract names MPM, LKS and SIPHR). They read the docs site to get a token, send sync or async requests, handle errors and verify webhooks.
+- **Internal ORG operators of the admin UI.** Four roles from the contract: `platform_admin`, `operator`, `auditor`, `client_owner`. They configure providers, pools and endpoints, manage clients and credentials, watch quota, and search logs and audit trails. Auditors may see NIK; other roles may not.
+- **Developers of ORG applications that call the downstream API** (the contract names MPM, LKS and SIPHR). They read the docs site to get a token, send sync or async requests, handle errors and verify webhooks.
 
 ## Product Purpose
 
-PoolRouter is a quota-based API gateway (`README.md`). BGN applications send verification requests through one entry point, synchronously or asynchronously. The gateway enforces the provider's quota, keeps NIK and credentials safe, and must not lose a request (ADR-0001). The first provider is Dukcapil "Verify By Element".
+PoolRouter is a quota-based API gateway (`README.md`). ORG applications send verification requests through one entry point, synchronously or asynchronously. The gateway enforces the provider's quota, keeps NIK and credentials safe, and must not lose a request (ADR-0001). The first provider is Dukcapil "Verify By Element".
 
 Success: a consuming application integrates from the docs alone, and operators can see and control quota, state and failures without reading code or logs.
 
 ## Positioning
 
-Confirmed by the owner: a quota gateway for Dukcapil, the single door that guards quota and NIK when BGN applications verify data against Dukcapil. It should look like a serious internal government tool, neutral and restrained.
+Confirmed by the owner: a quota gateway for Dukcapil, the single door that guards quota and NIK when ORG applications verify data against Dukcapil. It should look like a serious internal government tool, neutral and restrained.
 
 ## Operating Context
 
 - On-prem. Local and dev run on Podman through Compose; the runbook places production F1 on Kubernetes.
 - No production environment exists yet (owner, 2026-11-16), so contracts may still change freely.
-- The repo is on GitLab (`sipgn-git.example.com`). The PoC phase waits on facts from Dukcapil that are still open (certificate, latency, error codes; ADR-0002 P-3).
+- The repo is on GitLab (`org-git.example.com`). The PoC phase waits on facts from Dukcapil that are still open (certificate, latency, error codes; ADR-0002 P-3).
 - Docs and UI copy: Indonesian prose with English technical terms (owner's rule, 2026-11-16).
 
 ## Capabilities and Constraints

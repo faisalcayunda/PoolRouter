@@ -1,4 +1,4 @@
-//! Downstream API (consumed by BGN applications outside this repo). After
+//! Downstream API (consumed by ORG applications outside this repo). After
 //! SHAA-175 closes, breaking changes need a new API version.
 //!
 //! Handlers are 501 stubs until SHAA-19x implements them; annotations are the
@@ -623,7 +623,7 @@ pub fn rapi_retry_after(openapi: &mut utoipa::openapi::OpenApi) {
 
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "PoolRouter Downstream API", description = "API publik PoolRouter untuk klien BGN. Errors use RFC 9457 problem+json with a closed list of `code` values. There is no `type` member (absent means `about:blank`), `title` is the HTTP reason phrase of `status`, `detail` is an English sentence, and `errors[]` items have `loc`, `type`, `msg` and optional `ctx` (never the submitted value); `code` identifies the problem, and the meaning of each `code` is in the API documentation. Semua respons selalu `no-store`; respons tidak boleh disimpan cache."),
+    info(title = "PoolRouter Downstream API", description = "API publik PoolRouter untuk klien ORG. Errors use RFC 9457 problem+json with a closed list of `code` values. There is no `type` member (absent means `about:blank`), `title` is the HTTP reason phrase of `status`, `detail` is an English sentence, and `errors[]` items have `loc`, `type`, `msg` and optional `ctx` (never the submitted value); `code` identifies the problem, and the meaning of each `code` is in the API documentation. Semua respons selalu `no-store`; respons tidak boleh disimpan cache."),
     paths(issue_token, get_endpoint_contract, submit_sync, enqueue_async, get_request, cancel_request),
     components(schemas(
         TokenRequest, TokenResponse, EndpointContract, InputField, MetadataField,
@@ -635,7 +635,7 @@ pub fn rapi_retry_after(openapi: &mut utoipa::openapi::OpenApi) {
         super::problem::WithheldNameCount, super::enums::ObjectKind
     ), responses(Problem401, Problem400, Problem404, Problem403ObjectInactive, Problem503ServiceUnavailable)),
     modifiers(&SecurityAddon),
-    tags((name = "downstream", description = "Endpoint yang dipanggil aplikasi BGN (MPM/LKS/SIPHR)"))
+    tags((name = "downstream", description = "Endpoint yang dipanggil aplikasi ORG (MPM/LKS/SIPHR)"))
 )]
 pub struct DownstreamDoc;
 

@@ -1022,7 +1022,7 @@ pub struct Rute {
 #[serde(deny_unknown_fields)]
 pub struct DownstreamPoolConfig {
     /// Pool name; unique across downstream pools (schema `NOT NULL UNIQUE`).
-    #[schema(example = "BGN MPM")]
+    #[schema(example = "ORG MPM")]
     pub nama: String,
     /// Queue TTL in seconds; default 86_400 (24 hours). Column
     /// `ttl_antrean_detik`.
@@ -1099,7 +1099,7 @@ pub struct DownstreamPool {
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientConfig {
-    #[schema(example = "BGN MPM Production")]
+    #[schema(example = "ORG MPM Production")]
     pub nama: String,
     /// 1..=1000, default 20 (L-04).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1119,7 +1119,7 @@ pub struct ClientConfig {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Client {
     pub client_id: Uuid,
-    #[schema(example = "BGN MPM Production")]
+    #[schema(example = "ORG MPM Production")]
     pub nama: String,
     pub limiter_penolakan_burst: i64,
     pub limiter_penolakan_isi_ulang_per_detik: f64,
@@ -1244,7 +1244,7 @@ pub struct Endpoint {
     pub nama: String,
     pub provider_id: Uuid,
     pub downstream_pool_id: Uuid,
-    /// Literal parameters, including `TRESHOLD` (BGN mandate).
+    /// Literal parameters, including `TRESHOLD` (ORG mandate).
     pub parameter_literal: BTreeMap<String, String>,
     /// Never looser than the provider's `log_mode`.
     pub log_mode: LogMode,
@@ -1272,7 +1272,7 @@ pub struct EndpointConfig {
     pub nama: Option<String>,
     pub provider_id: Uuid,
     pub downstream_pool_id: Uuid,
-    /// Literal parameters, including `TRESHOLD` (BGN mandate).
+    /// Literal parameters, including `TRESHOLD` (ORG mandate).
     pub parameter_literal: BTreeMap<String, String>,
     /// Never looser than the provider's `log_mode` (`full_payload` on a
     /// `metadata_only` provider is 422).
@@ -1669,7 +1669,7 @@ pub struct LogBaris {
     pub queue_id: Uuid,
     pub client_id: Uuid,
     /// Client name joined by the server (F-4); UI needs it for pagination.
-    #[schema(example = "BGN MPM Production")]
+    #[schema(example = "ORG MPM Production")]
     pub client_nama: String,
     /// The provider the attempt went to. The auditor console prefills the archive restore form with it.
     pub provider_id: Uuid,
@@ -1792,7 +1792,7 @@ pub struct LogEntry {
     pub kode_transaksi: String,
     pub queue_id: Uuid,
     pub client_id: Uuid,
-    #[schema(example = "BGN MPM Production")]
+    #[schema(example = "ORG MPM Production")]
     pub client_nama: String,
 }
 

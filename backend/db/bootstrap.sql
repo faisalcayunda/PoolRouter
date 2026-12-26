@@ -1,7 +1,7 @@
 -- Dev bootstrap for the PoolRouter database (ADR-0001 section 7.2, amendment of 2026-11-19: one account).
 --
 -- Only for the bundled dev/test PostgreSQL, where POSTGRES_USER is a superuser: create the ONE login the migrate job and
--- every component use, and hand the database to it. In staging and prod BGN Infra does the same by hand
+-- every component use, and hand the database to it. In staging and prod ORG Infra does the same by hand
 -- (docs/runbook/deploy.md, "Serah terima database"); this script is not part of that path.
 -- Idempotent: re-running rotates the password to the value in the environment.
 --

@@ -6,7 +6,7 @@
 #
 # Both variables are required. A value starting with GANTI- is the public template placeholder and is refused. Values are
 # never printed or put on a command line: bootstrap.sql reads them with \getenv.
-# Staging and prod do not use this script: BGN Infra creates the login and the database by hand (docs/runbook/deploy.md).
+# Staging and prod do not use this script: ORG Infra creates the login and the database by hand (docs/runbook/deploy.md).
 set -eu
 
 dbname="${1:?usage: bootstrap.sh <database>}"

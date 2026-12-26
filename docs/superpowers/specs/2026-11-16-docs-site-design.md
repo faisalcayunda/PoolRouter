@@ -4,7 +4,7 @@ Status: approved by the owner in conversation, 2026-11-16. Not committed.
 
 ## Intent
 
-Consumers of the PoolRouter downstream API (BGN applications such as MPM, LKS and SIPHR) get a documentation site styled after docs.strapi.io: left sidebar, centre content, right table of contents, local search, dark mode. The reference pages come from the existing OpenAPI contract so they cannot drift from the code.
+Consumers of the PoolRouter downstream API (ORG applications such as MPM, LKS and SIPHR) get a documentation site styled after docs.strapi.io: left sidebar, centre content, right table of contents, local search, dark mode. The reference pages come from the existing OpenAPI contract so they cannot drift from the code.
 
 ## Goals
 

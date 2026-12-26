@@ -9,7 +9,7 @@
 //! - **absolut, 8 hours**: measured from login. **Never** moves — not on
 //!   activity, not on `perpanjangSesi`. WCAG 2.2.1 asks for a way to extend the
 //!   timeout without losing data; the approved deviation for the absolute cap is
-//!   reviewed in F1 with BGN (W-4), and the whole point of the cap is that
+//!   reviewed in F1 with ORG (W-4), and the whole point of the cap is that
 //!   activity cannot defeat it.
 //!
 //! This module is pure arithmetic on `DateTime<Utc>`: the database has the

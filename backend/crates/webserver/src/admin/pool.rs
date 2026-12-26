@@ -1829,12 +1829,12 @@ mod tests {
     #[test]
     fn lokasi_alokasi_pertama_mengikuti_bentuk() {
         let (_, lama) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()] })),
+            &dp(json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()] })),
             false,
         );
         assert_eq!(lokasi_alokasi_pertama(&lama), "alokasi_nilai");
         let (_, baru) =
-            periksa_downstream(&dp(json!({ "nama": "BGN", "rute": [rute_id(1)] })), false);
+            periksa_downstream(&dp(json!({ "nama": "ORG", "rute": [rute_id(1)] })), false);
         assert_eq!(lokasi_alokasi_pertama(&baru), "rute/0/alokasi_nilai");
         assert_eq!(lokasi_alokasi_pertama(&[]), "alokasi_nilai");
     }
@@ -2015,7 +2015,7 @@ mod tests {
     #[test]
     fn downstream_memeriksa_check_alokasi() {
         let (g, a) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()] })),
+            &dp(json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()] })),
             false,
         );
         assert!(g.is_empty());
@@ -2023,7 +2023,7 @@ mod tests {
 
         let (g, _) = periksa_downstream(
             &dp(
-                json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()], "alokasi_jenis": "exact" }),
+                json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()], "alokasi_jenis": "exact" }),
             ),
             false,
         );
@@ -2034,14 +2034,14 @@ mod tests {
 
         let (g, _) = periksa_downstream(
             &dp(
-                json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()], "boleh_pinjam": false }),
+                json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()], "boleh_pinjam": false }),
             ),
             false,
         );
         assert_eq!(field(&g), vec![("boleh_pinjam", "not_allowed")]);
 
         let (g, a) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()],
+            &dp(json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()],
                         "alokasi_jenis": "exact", "alokasi_nilai": 2.5, "sifat": "reserved" })),
             false,
         );
@@ -2055,7 +2055,7 @@ mod tests {
         );
 
         let (g, _) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()],
+            &dp(json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()],
                         "alokasi_jenis": "persen", "alokasi_nilai": 100.5, "sifat": "shareable" })),
             false,
         );
@@ -2110,12 +2110,12 @@ mod tests {
     #[test]
     fn downstream_bentuk_lama_dan_baru_menghasilkan_rute_yang_sama() {
         let (g, lama) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::from_u128(1)] })),
+            &dp(json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::from_u128(1)] })),
             false,
         );
         assert!(g.is_empty(), "{g:?}");
         let (g, baru) =
-            periksa_downstream(&dp(json!({ "nama": "BGN", "rute": [rute_id(1)] })), false);
+            periksa_downstream(&dp(json!({ "nama": "ORG", "rute": [rute_id(1)] })), false);
         assert!(g.is_empty(), "{g:?}");
         assert_eq!(lama.len(), 1);
         assert_eq!(
@@ -2139,7 +2139,7 @@ mod tests {
     fn downstream_kedua_bentuk_sekaligus_tidak_diizinkan() {
         let (g, _) = periksa_downstream(
             &dp(
-                json!({ "nama": "BGN", "upstream_pool_ids": [Uuid::nil()], "rute": [rute_id(1)],
+                json!({ "nama": "ORG", "upstream_pool_ids": [Uuid::nil()], "rute": [rute_id(1)],
                         "alokasi_jenis": "exact", "alokasi_nilai": 5, "sifat": "reserved" }),
             ),
             false,
@@ -2153,30 +2153,30 @@ mod tests {
                 ("sifat", "not_allowed"),
             ]
         );
-        let (g, _) = periksa_downstream(&dp(json!({ "nama": "BGN" })), false);
+        let (g, _) = periksa_downstream(&dp(json!({ "nama": "ORG" })), false);
         assert_eq!(field(&g), vec![("rute", "missing")]);
     }
 
     #[test]
     fn downstream_rute_jumlah_ganda_rentang_dan_minimal_satu_aktif() {
-        let (g, _) = periksa_downstream(&dp(json!({ "nama": "BGN", "rute": [] })), false);
+        let (g, _) = periksa_downstream(&dp(json!({ "nama": "ORG", "rute": [] })), false);
         assert_eq!(field(&g), vec![("rute", "invalid_count")]);
         let sebelas: Vec<Value> = (1..=11).map(rute_id).collect();
-        let (g, _) = periksa_downstream(&dp(json!({ "nama": "BGN", "rute": sebelas })), false);
+        let (g, _) = periksa_downstream(&dp(json!({ "nama": "ORG", "rute": sebelas })), false);
         assert_eq!(field(&g), vec![("rute", "invalid_count")]);
         let sepuluh: Vec<Value> = (1..=10).map(rute_id).collect();
-        let (g, r) = periksa_downstream(&dp(json!({ "nama": "BGN", "rute": sepuluh })), false);
+        let (g, r) = periksa_downstream(&dp(json!({ "nama": "ORG", "rute": sepuluh })), false);
         assert!(g.is_empty(), "{g:?}");
         assert_eq!(r.len(), 10);
 
         let (g, _) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "rute": [rute_id(1), rute_id(1)] })),
+            &dp(json!({ "nama": "ORG", "rute": [rute_id(1), rute_id(1)] })),
             false,
         );
         assert_eq!(field(&g), vec![("rute/1/upstream_pool_id", "repeated")]);
 
         let (g, _) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "rute": [
+            &dp(json!({ "nama": "ORG", "rute": [
                 { "upstream_pool_id": Uuid::from_u128(1), "prioritas_rute": 0, "bobot": 1001 },
                 { "upstream_pool_id": Uuid::from_u128(2), "prioritas_rute": 101 }] })),
             false,
@@ -2191,7 +2191,7 @@ mod tests {
         );
 
         let (g, _) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "rute": [
+            &dp(json!({ "nama": "ORG", "rute": [
                 { "upstream_pool_id": Uuid::from_u128(1), "aktif": false },
                 { "upstream_pool_id": Uuid::from_u128(2), "aktif": false }] })),
             false,
@@ -2204,7 +2204,7 @@ mod tests {
         // One route: allocation stays valid, per route and with the route path in the error.
         let (g, r) = periksa_downstream(
             &dp(
-                json!({ "nama": "BGN", "rute": [{ "upstream_pool_id": Uuid::from_u128(1),
+                json!({ "nama": "ORG", "rute": [{ "upstream_pool_id": Uuid::from_u128(1),
                 "alokasi_jenis": "exact", "alokasi_nilai": 5, "sifat": "reserved" }] }),
             ),
             false,
@@ -2213,7 +2213,7 @@ mod tests {
         assert!(!r[0].alokasi.boleh_pinjam);
         let (g, _) = periksa_downstream(
             &dp(
-                json!({ "nama": "BGN", "rute": [{ "upstream_pool_id": Uuid::from_u128(1),
+                json!({ "nama": "ORG", "rute": [{ "upstream_pool_id": Uuid::from_u128(1),
                 "alokasi_jenis": "exact" }] }),
             ),
             false,
@@ -2229,7 +2229,7 @@ mod tests {
         // Two routes: any allocation member is refused (ADR-0014 D12); a route without allocation may not opt out of
         // borrowing, the same rule as a single route.
         let (g, r) = periksa_downstream(
-            &dp(json!({ "nama": "BGN", "rute": [
+            &dp(json!({ "nama": "ORG", "rute": [
                 { "upstream_pool_id": Uuid::from_u128(1), "alokasi_jenis": "persen",
                   "alokasi_nilai": 10, "sifat": "shareable" },
                 { "upstream_pool_id": Uuid::from_u128(2), "boleh_pinjam": false }] })),

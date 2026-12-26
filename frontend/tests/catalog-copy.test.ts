@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import id from '../src/i18n/messages/id.json';
 import en from '../src/i18n/messages/en.json';
 
-/** Internal work references mean nothing to a BGN admin and must not reach the screen. */
+/** Internal work references mean nothing to a ORG admin and must not reach the screen. */
 const INTERNAL_REFERENCE = /\b(OQ|SHAA|ADR)-\d+/;
 
 function strings(node: unknown, path = ''): [string, string][] {

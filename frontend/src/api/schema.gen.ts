@@ -1838,7 +1838,7 @@ export interface components {
             limiter_penolakan_burst: number;
             /** Format: double */
             limiter_penolakan_isi_ulang_per_detik: number;
-            /** @example BGN MPM Production */
+            /** @example ORG MPM Production */
             nama: string;
         };
         /** @description Client configuration body (US-02; L-04 limiter ranges). */
@@ -1857,7 +1857,7 @@ export interface components {
              * @example 1
              */
             limiter_penolakan_isi_ulang_per_detik?: number | null;
-            /** @example BGN MPM Production */
+            /** @example ORG MPM Production */
             nama: string;
         };
         /**
@@ -2187,7 +2187,7 @@ export interface components {
             boleh_pinjam?: boolean | null;
             /**
              * @description Pool name; unique across downstream pools (schema `NOT NULL UNIQUE`).
-             * @example BGN MPM
+             * @example ORG MPM
              */
             nama: string;
             /**
@@ -2256,7 +2256,7 @@ export interface components {
              * @example dukcapil-sync-utama
              */
             nama: string;
-            /** @description Literal parameters, including `TRESHOLD` (BGN mandate). */
+            /** @description Literal parameters, including `TRESHOLD` (ORG mandate). */
             parameter_literal: {
                 [key: string]: string;
             };
@@ -2293,7 +2293,7 @@ export interface components {
              * @example dukcapil-sync-utama
              */
             nama?: string | null;
-            /** @description Literal parameters, including `TRESHOLD` (BGN mandate). */
+            /** @description Literal parameters, including `TRESHOLD` (ORG mandate). */
             parameter_literal: {
                 [key: string]: string;
             };
@@ -2457,7 +2457,7 @@ export interface components {
             client_id: string;
             /**
              * @description Client name joined by the server (F-4); UI needs it for pagination.
-             * @example BGN MPM Production
+             * @example ORG MPM Production
              */
             client_nama: string;
             /** Format: int32 */
@@ -2518,7 +2518,7 @@ export interface components {
         LogEntry: {
             /** Format: uuid */
             client_id: string;
-            /** @example BGN MPM Production */
+            /** @example ORG MPM Production */
             client_nama: string;
             kode_transaksi: string;
             /** @example ************1234 */

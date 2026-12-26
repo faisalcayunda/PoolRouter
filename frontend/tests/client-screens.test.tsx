@@ -469,14 +469,14 @@ describe('S08 detail client', () => {
     ).toBeInTheDocument();
     expect(client.updateClient).not.toHaveBeenCalled();
 
-    await paste('Alasan perubahan limiter', 'Lonjakan musiman sesuai surat BGN.');
+    await paste('Alasan perubahan limiter', 'Lonjakan musiman sesuai surat ORG.');
     await user.click(screen.getByRole('button', { name: 'Simpan' }));
     await waitFor(() => expect(client.updateClient).toHaveBeenCalledTimes(1));
     expect(client.updateClient).toHaveBeenCalledWith(CLIENT_ID, {
       nama: 'Aplikasi Contoh A',
       limiter_penolakan_burst: 50,
       limiter_penolakan_isi_ulang_per_detik: 1,
-      alasan: 'Lonjakan musiman sesuai surat BGN.',
+      alasan: 'Lonjakan musiman sesuai surat ORG.',
     });
     expect(await screen.findByText('Perubahan client tersimpan.')).toBeInTheDocument();
   });

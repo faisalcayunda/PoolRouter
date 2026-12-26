@@ -13,7 +13,7 @@
 
 Aturan lama terdiri dari beberapa lapis yang saling menguatkan:
 
-- ADR-0003 §3.6c menyatakan bahwa platform admin tidak bisa memberi dirinya peran auditor, dan bahwa peran auditor dan operator diberikan admin lain atas persetujuan platform admin aktif lain, dengan penanggung jawab (penandatangan SPTJM, peran organisasi BGN) dibuktikan lewat rujukan SPTJM di `--alasan` (`docs/adr/0003-stack-web-ui.md` baris 224). ADR-0001 baris 660 memuat rumusan yang sama untuk Admin API.
+- ADR-0003 §3.6c menyatakan bahwa platform admin tidak bisa memberi dirinya peran auditor, dan bahwa peran auditor dan operator diberikan admin lain atas persetujuan platform admin aktif lain, dengan penanggung jawab (penandatangan SPTJM, peran organisasi ORG) dibuktikan lewat rujukan SPTJM di `--alasan` (`docs/adr/0003-stack-web-ui.md` baris 224). ADR-0001 baris 660 memuat rumusan yang sama untuk Admin API.
 - `Peran::butuh_persetujuan` di `backend/crates/core/src/audit.rs` (baris 62 sampai 64) bernilai true untuk `auditor` dan `operator`. Komentar di atasnya menyebut penyetuju adalah platform admin aktif lain dan SPTJM dibuktikan di `alasan` (keputusan Operator 10 November 2026, ARC-238).
 - `periksa_pemberian` di `backend/crates/core/src/admin/kelola_pengguna.rs` (baris 528 sampai 553) menolak pemberian kepada diri sendiri (`PeranDiriSendiri`), menolak tanpa penyetuju (`PenyetujuWajib`), dan menolak penyetuju yang sama dengan pelaku atau target (`PenyetujuTidakSah`).
 - Constraint `peran_pemisahan_tugas` pada tabel `admin_user_peran` (`backend/migrations/20261103000001_config.sql` baris 44 sampai 50) mewajibkan `disetujui_oleh` terisi dan berbeda dari `diajukan_oleh` dan `pengguna_id` untuk peran `auditor` dan `operator`. Uji constraint ada di `backend/db/test/20_constraints.sql` baris 268 sampai 277.
@@ -33,7 +33,7 @@ Tujuan aturan itu adalah mencegah satu orang menaikkan haknya sendiri ke peran y
 
 | Teks lama | Lokasi | Status |
 |---|---|---|
-| "contract §8.1 A-02 tetap berlaku: platform admin tidak bisa memberi dirinya peran auditor, peran auditor dan operator diberikan admin lain atas persetujuan platform admin aktif lain, dengan penanggung jawab (penandatangan SPTJM, peran organisasi BGN) dibuktikan lewat rujukan SPTJM di `--alasan`" | ADR-0003 §3.6c, konteks, baris 224 | Digantikan (butir 1 dan 2). Penegasan SPTJM di `--alasan` dipertahankan (butir 3) |
+| "contract §8.1 A-02 tetap berlaku: platform admin tidak bisa memberi dirinya peran auditor, peran auditor dan operator diberikan admin lain atas persetujuan platform admin aktif lain, dengan penanggung jawab (penandatangan SPTJM, peran organisasi ORG) dibuktikan lewat rujukan SPTJM di `--alasan`" | ADR-0003 §3.6c, konteks, baris 224 | Digantikan (butir 1 dan 2). Penegasan SPTJM di `--alasan` dipertahankan (butir 3) |
 | "Ditolak bila pelaku tidak aktif atau bukan platform admin, atau bila pelaku memberi dirinya peran auditor (A-02)" | ADR-0003 §3.6c, baris 234 | Klausa terakhir (larangan memberi diri sendiri) digantikan; syarat pelaku aktif dan platform admin tetap |
 | Opsi A dan B di tabel §3.6c yang menyebut "aturan A-02" sebagai kelebihan jalur CLI | ADR-0003 §3.6c, baris 228 dan 229 | Tidak berlaku sebagai argumen; pilihan A tetap |
 | "Pemisahan tugas (A-02): pemberian peran auditor atau operator diajukan platform admin dan disetujui platform admin aktif lain ... Admin API menolak jika penyetuju sama dengan pengaju atau dengan penerima peran." | ADR-0001, baris 660 | Digantikan. Kalimat "Semua perubahan peran dicatat (`audit_akses.aksi = ubah_peran`)" tetap benar |

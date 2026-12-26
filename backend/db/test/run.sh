@@ -44,7 +44,7 @@ psql_su() { $ENGINE exec -i "$NAME" psql -U postgres -h 127.0.0.1 --no-psqlrc -q
 
 echo "==> the one database account"
 # Mirrors the deployment (ADR-0001 section 7.2, amendment of 2026-11-19): a non-superuser login owns the database and is
-# the only account the migrations and the assertions use. The superuser only creates it (BGN Infra does the same by hand).
+# the only account the migrations and the assertions use. The superuser only creates it (ORG Infra does the same by hand).
 APP_PW=$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')
 psql_su -d postgres -c "CREATE ROLE poolrouter LOGIN PASSWORD '$APP_PW'" -c 'CREATE DATABASE poolrouter_test OWNER poolrouter'
 psql_app() { $ENGINE exec -i -e PGPASSWORD="$APP_PW" "$NAME" psql -U poolrouter -h 127.0.0.1 --no-psqlrc -q -v ON_ERROR_STOP=1 "$@"; }

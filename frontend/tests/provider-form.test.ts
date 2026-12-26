@@ -33,7 +33,7 @@ const PROVIDER_V2 = {
 
 describe('toProviderConfig (PUT penggantian penuh, ARC-101)', () => {
   it('round-trips every ProviderConfig field of a v2 provider, including data_balikan', () => {
-    const draft = { ...draftFromProvider(PROVIDER_V2), alasan: 'Ganti pin TLS sesuai surat BGN.' };
+    const draft = { ...draftFromProvider(PROVIDER_V2), alasan: 'Ganti pin TLS sesuai surat ORG.' };
     const built = toProviderConfig(draft, 'update');
 
     expect(built.ok).toBe(true);
@@ -49,7 +49,7 @@ describe('toProviderConfig (PUT penggantian penuh, ARC-101)', () => {
       body_template: PROVIDER_V2.body_template,
       parameters: PROVIDER_V2.parameters,
       data_balikan: PROVIDER_V2.data_balikan,
-      alasan: 'Ganti pin TLS sesuai surat BGN.',
+      alasan: 'Ganti pin TLS sesuai surat ORG.',
     });
     // Field baca-saja tidak ikut: kontrak `ProviderConfig` menolak properti tambahan.
     expect(built.body).not.toHaveProperty('provider_id');

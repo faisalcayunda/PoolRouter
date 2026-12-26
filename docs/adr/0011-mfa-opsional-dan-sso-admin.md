@@ -1,11 +1,11 @@
-# ADR-0011: MFA TOTP opsional untuk semua peran dan SSO BGN untuk login admin
+# ADR-0011: MFA TOTP opsional untuk semua peran dan SSO ORG untuk login admin
 
-**Ringkasan:** Owner memutuskan (2026-11-17) dua hal untuk login admin Web UI. Pertama, MFA TOTP tidak wajib untuk peran mana pun di lingkungan mana pun, termasuk auditor dan platform admin. Setiap pengguna boleh mengaktifkan, melepas, dan mengganti kode pemulihan TOTP-nya sendiri dari halaman pengaturan akun. Tidak ada setelan `POOLROUTER_MFA_WAJIB` lagi, dan proses menolak start bila setelan itu masih terisi. Kedua, login admin juga bisa lewat SSO BGN (Ory Hydra) dengan authorization code, PKCE, dan sesi PoolRouter sendiri. Login kata sandi tetap ada sebagai jalur darurat. Langkah kode ditentukan oleh status pendaftaran pengguna, bukan oleh peran. Bagi pengguna yang punya TOTP, operasi sensitif mensyaratkan verifikasi kode paling lama 15 menit. ADR ini menggantikan K-37, ADR-0006 §9 (sebagian), dan dua baris ADR-0003 §3.6 (MFA dan jalur ke OIDC BGN). Desain rincinya ada di `docs/superpowers/specs/2026-11-17-mfa-optional-and-sso-design.md`.
+**Ringkasan:** Owner memutuskan (2026-11-17) dua hal untuk login admin Web UI. Pertama, MFA TOTP tidak wajib untuk peran mana pun di lingkungan mana pun, termasuk auditor dan platform admin. Setiap pengguna boleh mengaktifkan, melepas, dan mengganti kode pemulihan TOTP-nya sendiri dari halaman pengaturan akun. Tidak ada setelan `POOLROUTER_MFA_WAJIB` lagi, dan proses menolak start bila setelan itu masih terisi. Kedua, login admin juga bisa lewat SSO ORG (Ory Hydra) dengan authorization code, PKCE, dan sesi PoolRouter sendiri. Login kata sandi tetap ada sebagai jalur darurat. Langkah kode ditentukan oleh status pendaftaran pengguna, bukan oleh peran. Bagi pengguna yang punya TOTP, operasi sensitif mensyaratkan verifikasi kode paling lama 15 menit. ADR ini menggantikan K-37, ADR-0006 §9 (sebagian), dan dua baris ADR-0003 §3.6 (MFA dan jalur ke OIDC ORG). Desain rincinya ada di `docs/superpowers/specs/2026-11-17-mfa-optional-and-sso-design.md`.
 
 - **Pemilik:** owner PoolRouter
 - **Tanggal:** 2026-11-17
 - **Status:** Diputuskan owner 2026-11-17 dan sudah diimplementasikan: MFA mandiri, SSO (OIDC), dan pengelolaan pengguna lewat API ada di kode (commit di §8). Perubahan keputusan owner pada hari yang sama menghapus setelan `POOLROUTER_MFA_WAJIB` dari rancangan awal, jadi bila desain di atas masih menyebut setelan itu atau "mode ON", ADR ini yang berlaku.
-- **Hubungan dengan ADR lain:** menggantikan ADR-0006 §9 butir 3 (cabang login `daftar_mfa`), 3a, 4, dan 5 serta baris K-37 di tabel §1, dan mengubah butir 6 (reset MFA tidak lagi menerbitkan kode pendaftaran). Menggantikan ADR-0003 §3.6 baris "MFA", baris "Kontrol kompensasi PoC" (bagian yang menyebut "selama MFA belum ada" dan K-37), dan baris "Jalur ke OIDC BGN (T-2)"; W-1 di ADR-0003 §9 dan T-2 di ADR-0001 §10 dijawab di sini. Butir ADR-0006 §9 yang tidak disebut di atas tidak berubah.
+- **Hubungan dengan ADR lain:** menggantikan ADR-0006 §9 butir 3 (cabang login `daftar_mfa`), 3a, 4, dan 5 serta baris K-37 di tabel §1, dan mengubah butir 6 (reset MFA tidak lagi menerbitkan kode pendaftaran). Menggantikan ADR-0003 §3.6 baris "MFA", baris "Kontrol kompensasi PoC" (bagian yang menyebut "selama MFA belum ada" dan K-37), dan baris "Jalur ke OIDC ORG (T-2)"; W-1 di ADR-0003 §9 dan T-2 di ADR-0001 §10 dijawab di sini. Butir ADR-0006 §9 yang tidak disebut di atas tidak berubah.
 - **Nomor:** nomor 0011, bukan 0008. Repo ini hanya memuat ADR-0001 sampai ADR-0004, ADR-0006, dan ADR-0007. Nomor 0005, 0008, 0009, dan 0010 dipakai di repo KB internal (ADR-0003 baris 3 merujuk ADR-0008 untuk UI v2 dan ADR-0010 untuk UI v3; `docs/adr/0001-arsitektur-poolrouter.md` baris 10 merujuk ADR-0009), dan `PRODUCT.md` serta berkas `frontend/` menyebut ADR-0008 dalam arti UI v2. Memakai 0008 di sini akan menimbulkan dua keputusan berbeda dengan nomor sama. Bahwa 0011 belum dipakai di repo KB belum diperiksa (lihat §7).
 - **Acuan:** K-37 (PRD v0.4.7 §12), ADR-0006 §9 dan §12, ADR-0003 §3.6 dan §9 (W-1), ADR-0001 §10 (T-2), TM-0001 RS-03, desain `docs/superpowers/specs/2026-11-17-mfa-optional-and-sso-design.md`.
 
@@ -16,9 +16,9 @@ K-37 mewajibkan MFA TOTP untuk auditor dan platform admin sebelum produksi, dan 
 Owner memutuskan aturan itu tidak lagi berlaku. Dua temuan desain menentukan bentuk keputusan:
 
 - `login.rs` baris 102 kembali lebih awal bila `!s.mfa_wajib`. Jika bawaan dibalik tanpa mengubah ini, pengguna yang sudah mendaftar TOTP berhenti ditanya kodenya. Karena itu status pendaftaran harus menentukan langkah kode.
-- ADR-0003 §3.6 sudah memutuskan jalur OIDC BGN (T-2) sebagai authorization code + PKCE dengan tombol yang menggantikan form login. ADR ini menggantikan baris itu, bukan menambah keputusan baru di sebelahnya.
+- ADR-0003 §3.6 sudah memutuskan jalur OIDC ORG (T-2) sebagai authorization code + PKCE dengan tombol yang menggantikan form login. ADR ini menggantikan baris itu, bukan menambah keputusan baru di sebelahnya.
 
-IdP BGN adalah Ory Hydra (host issuer `auth-sipgn.example.com`) dengan Ory Kratos sebagai penyimpan identitas. Belum ada bukti bahwa Hydra atau Kratos menegakkan atau menyatakan faktor kedua, jadi SSO diperlakukan sebagai faktor pertama.
+IdP ORG adalah Ory Hydra (host issuer `auth-org.example.com`) dengan Ory Kratos sebagai penyimpan identitas. Belum ada bukti bahwa Hydra atau Kratos menegakkan atau menyatakan faktor kedua, jadi SSO diperlakukan sebagai faktor pertama.
 
 ## 2. Keputusan
 
@@ -57,7 +57,7 @@ Detail kontrak (endpoint, kode masalah, skema audit, konfigurasi `POOLROUTER_OID
 | ADR-0006 §9 butir 6, jalur normal: reset MFA menerbitkan kode pendaftaran baru | ADR-0006 §9 | Diubah: reset tidak menerbitkan kode (butir 5) |
 | ADR-0003 §3.6, baris "MFA": wajib di F1 sebelum produksi untuk auditor dan platform admin | `docs/adr/0003-stack-web-ui.md` baris 181 | Digantikan |
 | ADR-0003 §3.6, baris "Kontrol kompensasi PoC": berlaku selama MFA belum ada; K-37 tetap berlaku | baris 182 | Alasan "selama MFA belum ada" dan rujukan K-37 tidak berlaku lagi; kontrol itu sendiri dipertahankan |
-| ADR-0003 §3.6, baris "Jalur ke OIDC BGN (T-2)" | baris 183 | Digantikan oleh butir 10 sampai 15 |
+| ADR-0003 §3.6, baris "Jalur ke OIDC ORG (T-2)" | baris 183 | Digantikan oleh butir 10 sampai 15 |
 | ADR-0003 §9, W-1 | baris 689 | Ditutup ulang oleh keputusan ini |
 | ADR-0001 §10, T-2: "login admin belum diputuskan" | `docs/adr/0001-arsitektur-poolrouter.md` baris 747 | Dijawab oleh butir 10 sampai 15 |
 
@@ -89,11 +89,11 @@ Mitigasi ini tidak mencegah pengambilalihan; ia membuatnya terdeteksi dan dapat 
 
 ## 6. Konsekuensi
 
-- **Lebih mudah:** login lewat akun BGN tanpa kata sandi lokal sehari-hari; pengguna mengelola TOTP sendiri tanpa platform admin menerbitkan kode; tidak ada setelan lingkungan yang bisa membuat MFA wajib berubah diam-diam.
+- **Lebih mudah:** login lewat akun ORG tanpa kata sandi lokal sehari-hari; pengguna mengelola TOTP sendiri tanpa platform admin menerbitkan kode; tidak ada setelan lingkungan yang bisa membuat MFA wajib berubah diam-diam.
 - **Lebih sulit atau perlu dikerjakan:** migrasi audit baru (`nonaktifkan_mfa`, `ganti_kode_pemulihan`, `verifikasi_mfa`, `tautkan_sso`, `lepas_sso`), kolom `metode_login`, tabel `admin_user_sso`, modul OIDC, perintah CLI `mfa reset` dan `pengguna tautkan-sso`, perubahan OpenAPI admin (operasi pendaftaran pra-sesi hilang; operasi mandiri `…/me/mfa/*` dan `GET /admin/v1/auth/metode` ditambah), layar `/keamanan`, dan runbook. Perubahan bawaan konfigurasi dan penegakan menyentuh berkas yang sama dengan pekerjaan monitoring F1, jadi pekerjaan monitoring perlu di-commit lebih dulu.
 - **Dokumen yang ikut berubah:** `docs/runbook/deploy.md` (login pertama pengguna ber-MFA), TM-0001 RS-03, dan, di luar `docs/`, `backend/openapi/DESIGN.md` §3.1 serta README fitur auth di frontend.
 - **Pengguna yang sudah ada:** baris MFA berstatus aktif tetap aktif dan tetap melewati langkah kode; baris tertunda tidak berbahaya karena TTL menolaknya; sesi yang sudah berstempel tetap sah; kode pendaftaran yang belum terpakai gugur dalam 24 jam; tidak ada migrasi data.
-- **Biaya infrastruktur:** tidak ada komponen baru. Egress dari webserver ke `auth-sipgn.example.com:443` perlu dibuka, hanya untuk webserver (pola ADR-0002 baris 126: egress ditegakkan di lapisan jaringan).
+- **Biaya infrastruktur:** tidak ada komponen baru. Egress dari webserver ke `auth-org.example.com:443` perlu dibuka, hanya untuk webserver (pola ADR-0002 baris 126: egress ditegakkan di lapisan jaringan).
 
 ## 7. Risiko sisa yang diterima
 

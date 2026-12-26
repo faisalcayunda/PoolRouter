@@ -290,7 +290,7 @@ describe('S03–S04 form provider', () => {
       JSON.stringify(PROVIDER.data_balikan, null, 2),
     );
     await openTab('Umum');
-    await paste('Alasan perubahan', 'Ganti alamat sesuai surat BGN.');
+    await paste('Alasan perubahan', 'Ganti alamat sesuai surat ORG.');
     await user.click(screen.getByRole('button', { name: 'Simpan perubahan' }));
 
     await waitFor(() => expect(updateProvider).toHaveBeenCalledTimes(1));
@@ -306,7 +306,7 @@ describe('S03–S04 form provider', () => {
       body_template: PROVIDER.body_template,
       parameters: PROVIDER.parameters,
       data_balikan: PROVIDER.data_balikan,
-      alasan: 'Ganti alamat sesuai surat BGN.',
+      alasan: 'Ganti alamat sesuai surat ORG.',
     });
     await waitFor(() => expect(screen.getByLabelText('Alasan perubahan')).toHaveValue(''));
     expect(screen.getByLabelText('Alamat endpoint (URL)')).toHaveValue('https://b.test');
@@ -847,7 +847,7 @@ describe('S03 detail provider: tab dan susunan layar Penpot', () => {
       />,
     );
     await screen.findByRole('heading', { level: 1, name: 'provider-contoh-a' });
-    await paste('Alasan perubahan', 'Ganti pola sesuai surat BGN.');
+    await paste('Alasan perubahan', 'Ganti pola sesuai surat ORG.');
     await openTab('Parameter');
     await user.click(screen.getByRole('button', { name: 'Simpan rule' }));
 
@@ -1235,7 +1235,7 @@ describe('S04 editor rule terstruktur (ARC-252)', () => {
       />,
     );
     await screen.findByRole('heading', { level: 1, name: 'provider-contoh-a' });
-    await paste('Alasan perubahan', 'Ubah rule sesuai surat BGN.');
+    await paste('Alasan perubahan', 'Ubah rule sesuai surat ORG.');
     await openTab('Parameter');
     return updateProvider;
   }
@@ -1326,7 +1326,7 @@ describe('S04 editor rule terstruktur (ARC-252)', () => {
       />,
     );
     await screen.findByRole('heading', { level: 1, name: 'provider-contoh-a' });
-    await paste('Alasan perubahan', 'Ubah rule sesuai surat BGN.');
+    await paste('Alasan perubahan', 'Ubah rule sesuai surat ORG.');
     await openTab('Parameter');
 
     const table = within(screen.getByRole('table', { name: 'Parameter dan rule provider' }));

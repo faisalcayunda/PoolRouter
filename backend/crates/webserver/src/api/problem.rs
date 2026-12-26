@@ -28,7 +28,7 @@ pub(crate) fn title_dari_status(status: u16) -> String {
 }
 
 // Catatan internal (sengaja bukan doc comment, karena doc comment ikut ke YAML
-// yang diserahkan ke BGN): menambah nilai di enum ini membekukan ulang daftar kode
+// yang diserahkan ke ORG): menambah nilai di enum ini membekukan ulang daftar kode
 // dan memerlukan keputusan versi API; kode khusus admin tidak boleh ditambahkan ke
 // enum ini.
 

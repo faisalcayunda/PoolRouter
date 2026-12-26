@@ -1362,7 +1362,7 @@ fn temuan_rujukan_dokumen_kerja(baris: &str) -> Option<String> {
     None
 }
 
-/// Penjaga: `downstream-api.yaml` diserahkan ke BGN sebagai lampiran
+/// Penjaga: `downstream-api.yaml` diserahkan ke ORG sebagai lampiran
 /// dokumentasi, jadi seluruh teksnya, beserta `docs/masalah.md`, harus terbaca
 /// tanpa dokumen internal. Rujukan di komentar kode Rust tetap boleh ada;
 /// `admin-api.yaml` tidak diperiksa karena tidak diserahkan.

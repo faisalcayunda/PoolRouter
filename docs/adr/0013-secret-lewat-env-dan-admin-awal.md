@@ -11,7 +11,7 @@
 
 ## 1. Konteks
 
-Sebelum keputusan ini, tiap secret adalah berkas di direktori di luar repo (`POOLROUTER_SECRETS_DIR`, mode `0700`, berkas `0444`), dipasang Compose lewat blok `secrets: file:` ke `/run/secrets/<nama>`, dan biner backend hanya menerima `<NAMA>_FILE`. Pemuat konfigurasi menolak nilai secret yang diberikan langsung. Pola itu menuntut direktori terpisah per lingkungan dan mount tambahan untuk provider Compose di Podman (`POOLROUTER_EXTRA_MOUNTS`), sementara tim lain di BGN memakai variabel environment dari satu file env.
+Sebelum keputusan ini, tiap secret adalah berkas di direktori di luar repo (`POOLROUTER_SECRETS_DIR`, mode `0700`, berkas `0444`), dipasang Compose lewat blok `secrets: file:` ke `/run/secrets/<nama>`, dan biner backend hanya menerima `<NAMA>_FILE`. Pemuat konfigurasi menolak nilai secret yang diberikan langsung. Pola itu menuntut direktori terpisah per lingkungan dan mount tambahan untuk provider Compose di Podman (`POOLROUTER_EXTRA_MOUNTS`), sementara tim lain di ORG memakai variabel environment dari satu file env.
 
 ## 2. Keputusan
 

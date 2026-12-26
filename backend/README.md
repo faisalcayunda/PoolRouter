@@ -86,18 +86,18 @@ tidak ada perubahan yang tersimpan.
 # CT = container yang menjalankan backend-cli (service `backend-cli`, bukan container webserver atau worker).
 # Platform admin pertama di basis data baru.
 podman exec -it "$CT" backend-cli bootstrap \
-  --username admin-bgn --alasan "Bootstrap lingkungan PoC, BA-2026-001"
+  --username admin-org --alasan "Bootstrap lingkungan PoC, BA-2026-001"
 
 # Pengguna baru lalu peran auditor.
 podman exec -it "$CT" backend-cli pengguna buat \
-  --username auditor-satu --oleh admin-bgn --alasan "Penugasan auditor, SPTJM-2026-014"
+  --username auditor-satu --oleh admin-org --alasan "Penugasan auditor, SPTJM-2026-014"
 podman exec -it "$CT" backend-cli peran beri \
-  --username auditor-satu --peran auditor --oleh admin-bgn \
+  --username auditor-satu --peran auditor --oleh admin-org \
   --berlaku-sampai 2026-12-31 --alasan "Penugasan auditor, SPTJM-2026-014"
 
 # Password dari stdin (mis. dari pengelola secret), tanpa TTY.
 printf '%s\n' "$PASSWORD_BARU" | podman exec -i "$CT" backend-cli pengguna buat \
-  --username operator-satu --oleh admin-bgn --alasan "Penugasan operator, NDA-2026-007"
+  --username operator-satu --oleh admin-org --alasan "Penugasan operator, NDA-2026-007"
 
 podman exec "$CT" backend-cli daftar
 ```
@@ -146,7 +146,7 @@ Di Compose dev: `make compose-seed ENV=dev` menjalankan kedua seed berurutan lew
 
 ## SSO (OIDC)
 
-Login admin UI juga bisa lewat SSO BGN (Ory Hydra) dengan authorization code, PKCE, dan sesi PoolRouter sendiri (ADR-0011, desain `docs/superpowers/specs/2026-11-17-mfa-optional-and-sso-design.md`). Akun dibuat dan diberi peran di PoolRouter lebih dulu, lalu ditautkan ke `sub` di IdP; peran tidak pernah datang dari klaim IdP, dan tidak ada pembuatan atau penautan akun otomatis. Login kata sandi tetap ada sebagai jalur darurat. Kontrak operasi dan tujuan redirect: `openapi/DESIGN.md` §3.1.
+Login admin UI juga bisa lewat SSO ORG (Ory Hydra) dengan authorization code, PKCE, dan sesi PoolRouter sendiri (ADR-0011, desain `docs/superpowers/specs/2026-11-17-mfa-optional-and-sso-design.md`). Akun dibuat dan diberi peran di PoolRouter lebih dulu, lalu ditautkan ke `sub` di IdP; peran tidak pernah datang dari klaim IdP, dan tidak ada pembuatan atau penautan akun otomatis. Login kata sandi tetap ada sebagai jalur darurat. Kontrak operasi dan tujuan redirect: `openapi/DESIGN.md` §3.1.
 
 ### Konfigurasi
 

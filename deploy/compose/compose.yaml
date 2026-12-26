@@ -126,7 +126,7 @@ services:
 
   # Satu login database untuk migrate dan semua komponen (backend/db/bootstrap.sh). Ikut setiap `up` HANYA dengan profile
   # `bundled-infra`: di sana PostgreSQL kita sendiri dan POSTGRES_USER adalah superuser-nya, jadi login aplikasi (BUKAN
-  # superuser) dan kepemilikan database diberikan di sini. Dengan database managed (tanpa profile itu) BGN Infra membuat
+  # superuser) dan kepemilikan database diberikan di sini. Dengan database managed (tanpa profile itu) ORG Infra membuat
   # login dan database itu satu kali (docs/runbook/deploy.md), dan `migrate` melewati service ini (`required: false`).
   # Aman diulang: login dibuat bila belum ada, lalu passwordnya diset ke nilai file env, jadi mengganti
   # POOLROUTER_DB_PASSWORD di file env lalu `up` sudah merotasinya.

@@ -4,7 +4,7 @@ slug: /pengantar
 sidebar_position: 1
 ---
 
-PoolRouter adalah API yang dipakai aplikasi BGN seperti MPM, LKS, dan SIPHR untuk mengirim request pemeriksaan ke provider lewat satu pintu. Dokumentasi ini membahas API downstream: enam operasi dan satu webhook.
+PoolRouter adalah API yang dipakai aplikasi ORG seperti MPM, LKS, dan SIPHR untuk mengirim request pemeriksaan ke provider lewat satu pintu. Dokumentasi ini membahas API downstream: enam operasi dan satu webhook.
 
 ## Isi dokumentasi
 

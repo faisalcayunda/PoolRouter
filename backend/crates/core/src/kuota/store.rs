@@ -23,7 +23,7 @@
 //! one `redis` service, and addendum D1.7 states the assumption. Per-pool keys
 //! carry a `{pool}` hash tag, but `pr:siap` (`KEYS[1]` of every script) and
 //! `pr:rebuild` are global, so a script touching `pr:siap` and a pool key would
-//! raise `CROSSSLOT` on Redis Cluster. If BGN's managed Redis turns out to be a
+//! raise `CROSSSLOT` on Redis Cluster. If ORG's managed Redis turns out to be a
 //! cluster, ADR-0001 is reopened before the PoC (section 5a.2 point 5); there
 //! is no silent fallback.
 //!

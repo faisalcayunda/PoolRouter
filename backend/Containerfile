@@ -36,7 +36,7 @@ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e790
 ARG VERSION
 ARG REVISION
 ARG CREATED
-LABEL org.opencontainers.image.source="https://sipgn-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service" \
+LABEL org.opencontainers.image.source="https://org-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.created="${CREATED}" \

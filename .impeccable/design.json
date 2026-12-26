@@ -6,7 +6,7 @@
     "colorMeta": {
       "brand-navy": {
         "role": "primary",
-        "displayName": "BGN Navy",
+        "displayName": "ORG Navy",
         "tonalRamp": [
           "#041028",
           "#06183a",
@@ -20,7 +20,7 @@
       },
       "accent": {
         "role": "primary",
-        "displayName": "SIPGN Interaction Blue",
+        "displayName": "ORG Interaction Blue",
         "tonalRamp": [
           "#053987",
           "#074eb8",
@@ -371,7 +371,7 @@
   ],
   "narrative": {
     "northStar": "The Guarded Ledger",
-    "overview": "PoolRouter is the single door BGN applications pass through to reach Dukcapil, so every surface reads like a ledger kept by a careful clerk: each request, quota count and failure is written down plainly, in one navy-and-blue hand, with nothing decorative between the reader and the fact. The admin UI and the docs site are two books of the same ledger. They share colour, type, radius, focus and motion, and differ only in mode and density.\n\nSurface modes:\n\n- **Admin UI, mode Operate.** Roles `platform_admin`, `operator`, `auditor`, `client_owner`. Dense, scannable, keyboard-first. Tables and forms carry the screen. Almost no motion. WCAG 2.2 AA.\n- **Docs landing, mode Persuade-lite.** One hero that says what PoolRouter does and where to start, then routes into guides. No marketing claims, no invented numbers (PRODUCT.md: no customers or benchmarks exist).\n- **Docs guides and API reference, mode Read.** The docs.strapi.io layout and function stay as they are (sidebar, 720 px article, TOC, API Explorer). Only colour, type and shared tokens converge with the admin UI.\n\nThe look is a serious internal government tool, neutral and restrained (PRODUCT.md, Positioning). Brand navy carries identity, the interaction blue marks only what can be clicked or is focused, and status colours appear only where a state exists.",
+    "overview": "PoolRouter is the single door ORG applications pass through to reach Dukcapil, so every surface reads like a ledger kept by a careful clerk: each request, quota count and failure is written down plainly, in one navy-and-blue hand, with nothing decorative between the reader and the fact. The admin UI and the docs site are two books of the same ledger. They share colour, type, radius, focus and motion, and differ only in mode and density.\n\nSurface modes:\n\n- **Admin UI, mode Operate.** Roles `platform_admin`, `operator`, `auditor`, `client_owner`. Dense, scannable, keyboard-first. Tables and forms carry the screen. Almost no motion. WCAG 2.2 AA.\n- **Docs landing, mode Persuade-lite.** One hero that says what PoolRouter does and where to start, then routes into guides. No marketing claims, no invented numbers (PRODUCT.md: no customers or benchmarks exist).\n- **Docs guides and API reference, mode Read.** The docs.strapi.io layout and function stay as they are (sidebar, 720 px article, TOC, API Explorer). Only colour, type and shared tokens converge with the admin UI.\n\nThe look is a serious internal government tool, neutral and restrained (PRODUCT.md, Positioning). Brand navy carries identity, the interaction blue marks only what can be clicked or is focused, and status colours appear only where a state exists.",
     "keyCharacteristics": [
       "Two colours of intent: navy for identity and headings, blue for interaction. Nothing else is \"brand\".",
       "Flat surfaces separated by 1 px lines and tonal steps; shadows only on layers that float.",

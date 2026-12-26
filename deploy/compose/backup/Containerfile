@@ -18,7 +18,7 @@ FROM docker.io/library/postgres:17-bookworm@sha256:665dc7b37ac52a17e298511414c21
 ARG VERSION=0.1.0
 ARG REVISION=unknown
 ARG CREATED=unknown
-LABEL org.opencontainers.image.source="https://sipgn-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service" \
+LABEL org.opencontainers.image.source="https://org-git.example.com/digital/data-products/internal-projects/poolrouter-api-middleware-service" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.created="${CREATED}" \

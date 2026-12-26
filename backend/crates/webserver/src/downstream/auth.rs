@@ -395,7 +395,7 @@ mod tests {
         let e = env();
         for bad in [
             "",
-            "bgn-mpm-prod",
+            "org-mpm-prod",
             "0193b8a2",
             "not-a-uuid-at-all-not-a-uuid-at-all!",
             " ",

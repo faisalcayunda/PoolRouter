@@ -15,7 +15,7 @@
 //!
 //! Satu platform_admin aktif boleh memberi peran apa pun, juga kepada dirinya sendiri, tanpa
 //! penyetuju (ADR-0012, menggantikan A-02). "Penanggung jawab" (penandatangan SPTJM) adalah peran
-//! organisasi BGN yang dibuktikan lewat rujukan SPTJM di `alasan`, bukan status di basis data
+//! organisasi ORG yang dibuktikan lewat rujukan SPTJM di `alasan`, bukan status di basis data
 //! (keputusan Operator 10 November 2026, ARC-238); sistem tidak memeriksa orang kedua. Operasi baca
 //! (`daftar`, `ambil_pengguna`) tidak butuh pelaku maupun alasan; operasi tulis butuh keduanya.
 //!

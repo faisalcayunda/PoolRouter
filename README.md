@@ -1,6 +1,6 @@
 # PoolRouter
 
-PoolRouter is a quota-based API gateway (gateway API berkuota). BGN applications send verification requests to Dukcapil through one entry point, and the gateway enforces the provider quota and keeps NIK and credentials safe. See `PRODUCT.md` for purpose and users.
+PoolRouter is a quota-based API gateway (gateway API berkuota). ORG applications send verification requests to Dukcapil through one entry point, and the gateway enforces the provider quota and keeps NIK and credentials safe. See `PRODUCT.md` for purpose and users.
 
 ## Status
 

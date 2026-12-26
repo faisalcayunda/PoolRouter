@@ -155,7 +155,7 @@ Folder ini menggantikan `src/i18n/id.ts` di ADR-0003 rev 5 §5.
 | Bahasa UI | `lang` di `<html>` | Locale format (`Intl`, RAC `I18nProvider`) | Alasan |
 |---|---|---|---|
 | `id` | `id` | `id-ID` | Sama dengan rev 5 §7.6 |
-| `en` | `en` | `en-GB` | Urutan tanggal `dd/mm/yyyy`, jam 24 jam, dan minggu mulai Senin sama dengan `id-ID`. Dengan begitu input tanggal manual (handoff spec v0.3.2, `dd/mm/yyyy`) dan kebiasaan pengguna BGN tidak berubah saat ganti bahasa. `en-US` (`mm/dd/yyyy`, 12 jam) berisiko salah baca tanggal di data audit |
+| `en` | `en` | `en-GB` | Urutan tanggal `dd/mm/yyyy`, jam 24 jam, dan minggu mulai Senin sama dengan `id-ID`. Dengan begitu input tanggal manual (handoff spec v0.3.2, `dd/mm/yyyy`) dan kebiasaan pengguna ORG tidak berubah saat ganti bahasa. `en-US` (`mm/dd/yyyy`, 12 jam) berisiko salah baca tanggal di data audit |
 
 Locale format adalah properti registri (`locales.ts`), bukan bagian kode komponen. Tag bahasa i18next tetap `id`/`en`; locale format hanya dipakai `format.ts` dan `I18nProvider` RAC. Ejaan teks English di katalog ditentukan Nanami dan dipakai konsisten.
 

@@ -35,12 +35,12 @@ function Card({ title, text, to }: CardData): ReactNode {
 
 export default function Home(): ReactNode {
   return (
-    <Layout title="Beranda" description="Dokumentasi API downstream PoolRouter untuk aplikasi BGN">
+    <Layout title="Beranda" description="Dokumentasi API downstream PoolRouter untuk aplikasi ORG">
       <main className="pr-home">
         <header className="pr-hero">
           <h1 className="pr-hero__title">Hubungkan aplikasi ke PoolRouter.</h1>
           <p className="pr-hero__lead">
-            Panduan dan referensi untuk aplikasi BGN yang mengirim request pemeriksaan lewat satu pintu, secara
+            Panduan dan referensi untuk aplikasi ORG yang mengirim request pemeriksaan lewat satu pintu, secara
             sync atau lewat queue.
           </p>
           <div className="pr-hero__actions">

@@ -2,7 +2,7 @@
 
 Rencana uji beban dan performa F0 untuk SHAA-205 (NFR-01/02, M-08). Harness sudah siap dan sudah diuji mandiri: skrip k6 dengan profil K-22 (11,6 request/s rata-rata), mock Dukcapil dengan latensi yang bisa diatur (0,5 s, 2 s, 5 s) dan penghitung percobaan per pool, serta skrip run yang membersihkan resource berlabel `shaal.issue=SHAA-205`. Eksekusi belum jalan: gateway (SHAA-198) dan worker/controller (SHAA-199) masih `backlog`, dan hash `main` yang diuji belum diisi Shu. Dampak satu `EXISTS` di gerbang T-01 terhadap throughput worker diukur dengan A/B di PostgreSQL setelah SHAA-199 ada.
 
-Versi ini menambahkan target dari PRD v0.4.7 §4a dan §9 (bagian Target), memperbaiki angka kuota K-22 (kuota efektif 990.000, bukan 9.900), dan mengubah durasi run utama ke minimal 30 menit sesuai M-08. Bukti M-08 hanya sah dari lingkungan PoC BGN; hasil dari Podman lokal berstatus smoke test dan relatif.
+Versi ini menambahkan target dari PRD v0.4.7 §4a dan §9 (bagian Target), memperbaiki angka kuota K-22 (kuota efektif 990.000, bukan 9.900), dan mengubah durasi run utama ke minimal 30 menit sesuai M-08. Bukti M-08 hanya sah dari lingkungan PoC ORG; hasil dari Podman lokal berstatus smoke test dan relatif.
 
 - Pemilik: Stallion (Platform & SRE). Reviewer laporan: Huan. Reviewer kode harness: Ridley.
 - Tanggal: 2026-11-03. Status: draft, persiapan (menunggu SHAA-198/199 `done` dan hash `main`).
@@ -104,7 +104,7 @@ Setiap skenario mengukur:
 - Baseline minimal tiga ulangan per skenario. Laporkan rata-rata, min, max, dan koefisien variasi (CV) untuk p95. Jika CV p95 di atas 10%, ulangan keempat dan kelima dijalankan dan dilaporkan terpisah. Angka jangan dipilih dari ulangan terbaik.
 - Warm-up (skenario W) dijalankan sebelum ulangan pertama tiap nilai latensi dan dibuang.
 - Semua angka dari mesin yang sama (Podman VM 2 CPU, 3,7 GiB, lihat keterbatasan).
-- Angka lokal diberi label "smoke/relatif". PRD M-08 menyatakan Compose lokal tidak dipakai sebagai bukti metrik. Status M-08 tetap "belum dibuktikan" sampai ada run di lingkungan PoC BGN. Laporan tidak memakai kata "lulus" untuk NFR-01/02 dari angka lokal.
+- Angka lokal diberi label "smoke/relatif". PRD M-08 menyatakan Compose lokal tidak dipakai sebagai bukti metrik. Status M-08 tetap "belum dibuktikan" sampai ada run di lingkungan PoC ORG. Laporan tidak memakai kata "lulus" untuk NFR-01/02 dari angka lokal.
 - **Overhead (definisi laporan).** Overhead tidak dihitung dari `LAT_MS` nominal. Langkahnya:
   1. Run kontrol K0 pada latensi yang sama, dengan k6 langsung ke mock. Dari `mock-stats.json`, ambil `latency_actual_ms` (count, mean, min, p50, p95, p99, max; rata-rata latensi aktual mock di server, dari terima request sampai tulis respons). Mock tidak menghitung stdev. Catat `LAT_AKTUAL_MEAN_MS` yang dicetak `run-uji-beban.sh`.
   2. Untuk tiap run S, overhead p95 = p95(`sync_latency_ms`) − `LAT_AKTUAL_MEAN_MS` dari K0 pada latensi itu. Hal yang sama untuk p99 dan untuk enqueue async (`async_enqueue_ms`).
@@ -143,8 +143,8 @@ Gerbang T-01 menambah satu predikat `EXISTS` ke transaksi compare-and-set `dispa
 ## Lingkungan dan keterbatasan
 
 - Semua dependensi runtime (gateway, PostgreSQL, Redis, RabbitMQ, mock, k6) jalan sebagai container Podman di VM lokal yang sama (2 vCPU, 3,7 GiB). Konkurensi antar-container saling mengambil CPU. Angka absolut tidak bisa dipakai sebagai kapasitas produksi, dan tidak bisa dipakai sebagai bukti M-08.
-- Staging F0 adalah lane CI efemeral `staging-smoke` (ADR-0009 §2.2): runner `ubuntu-latest` dengan Docker Engine, image berdigest dari GHCR, dan mock Dukcapil aktif. Hasil dari lane ini berlabel relatif, bukan angka absolut, karena spesifikasi runner tidak setara lingkungan PoC BGN. Kewajiban tiga ulangan dan run kontrol K0 di "Metode dan kebenaran angka" tetap berlaku di lane.
-- PRD M-08 mensyaratkan lingkungan PoC BGN dengan spesifikasi setara produksi. Lingkungan itu belum ada (PRD Q-05: target deploy PoC/produksi BGN masih terbuka). Ini eskalasi ke Huan (`shaal-playbook` bagian 2): lingkungan lokal tidak representatif untuk M-08. M-08 tetap dinilai di Gerbang PoC (ADR-0009 §2.4 P-4), bukan dari lane staging atau mesin lokal.
+- Staging F0 adalah lane CI efemeral `staging-smoke` (ADR-0009 §2.2): runner `ubuntu-latest` dengan Docker Engine, image berdigest dari GHCR, dan mock Dukcapil aktif. Hasil dari lane ini berlabel relatif, bukan angka absolut, karena spesifikasi runner tidak setara lingkungan PoC ORG. Kewajiban tiga ulangan dan run kontrol K0 di "Metode dan kebenaran angka" tetap berlaku di lane.
+- PRD M-08 mensyaratkan lingkungan PoC ORG dengan spesifikasi setara produksi. Lingkungan itu belum ada (PRD Q-05: target deploy PoC/produksi ORG masih terbuka). Ini eskalasi ke Huan (`shaal-playbook` bagian 2): lingkungan lokal tidak representatif untuk M-08. M-08 tetap dinilai di Gerbang PoC (ADR-0009 §2.4 P-4), bukan dari lane staging atau mesin lokal.
 - Latensi dan envelope asli Dukcapil belum diketahui (T-4). Default timeout ADR-0001 rev 15 §5a.4 (connect 5 s, total 20 s) ditetapkan ulang setelah PoC.
 - Data: NIK sintetis yang dibangkitkan di k6 (berawalan 3201, dibuat acak). Tidak ada data penduduk nyata.
 - Kredensial: `POOLROUTER_API_KEY` dan `ENDPOINT_ID` dibaca dari environment, tidak ditulis di repo atau log.
@@ -189,7 +189,7 @@ Bukti kesiapan (diulang 2026-11-03 dengan body mock baru; `dropped_iterations` =
 
 1. **Target usulan** (overhead p99, enqueue p99, error ≤ 0,1%, throughput). Ke Huan untuk persetujuan. NFR-01/02 p95 sudah dari PRD. Sampai disetujui, laporan menandai angka itu "usulan", bukan lulus atau gagal.
 2. **Faktor puncak.** Tidak ada nilai resmi. Huan mengizinkan 1×/2×/4× dan 20% sebagai stres tambahan yang dilaporkan terpisah. Konfirmasi di laporan.
-3. **Lingkungan M-08.** Lingkungan PoC BGN belum ada. Ke Huan: terima hasil lokal sebagai smoke/relatif dengan status M-08 "belum dibuktikan", atau tunda pembuktian M-08 sampai PoC BGN tersedia.
+3. **Lingkungan M-08.** Lingkungan PoC ORG belum ada. Ke Huan: terima hasil lokal sebagai smoke/relatif dengan status M-08 "belum dibuktikan", atau tunda pembuktian M-08 sampai PoC ORG tersedia.
 4. **Envelope respons Dukcapil.** Placeholder sekarang mengikuti ADR-0002 D3. Kunci pagination dan elemen selain `NAMA_LGKP` belum ada di acuan. Ke Klaus (contract) dan pelaksana adapter SHAA-199.
 5. **Pemetaan pool ke base URL** (`/p/<pool>`) dan konfirmasi bahwa satu panggilan ke mock = satu percobaan `attempt_count`. Ke pelaksana SHAA-198/199 saat kode ada.
 6. **Pemisahan 502/504/429 di k6.** Kodenya sudah ada. Selftest dengan mock yang menginjeksi status adalah prasyarat (lihat Gating). Nama field alasan 429 di body (`error`, `code`, atau `reason`) masih asumsi sampai kontrak gateway SHAA-198 ada. Bila tidak cocok, alasannya `tanpa_kode` dan itu harus ditandai di laporan.
