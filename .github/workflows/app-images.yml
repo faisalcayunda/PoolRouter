@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: app-images-${{ github.ref }}
+  group: "app-images-${{ github.sha }}"
   cancel-in-progress: false
 
 jobs:

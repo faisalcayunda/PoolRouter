@@ -12,13 +12,13 @@ name: backend
 
 on:
   pull_request:
-    branches: [main]
+    branches: [staging, main]
     paths:
       - "backend/**"
       - ".github/workflows/backend.yml"
       - "Makefile"
   push:
-    branches: [main]
+    branches: [staging, main]
     paths:
       - "backend/**"
       - ".github/workflows/backend.yml"
@@ -29,8 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: backend-${{ github.ref }}
-  # PR: run lama untuk PR yang sama dibatalkan; push ke main tidak pernah dibatalkan.
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+  # PR: run lama untuk PR yang sama dibatalkan; push ke staging/main tidak pernah dibatalkan.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
