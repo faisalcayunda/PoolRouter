@@ -2,3 +2,5 @@
 d24e1197cb596b36259e6f1e455b0bcd9a5af55e:frontend/tests/mfa-screens.test.tsx:generic-api-key:31
 # Fixture sintetis di branch lama #104 (ditutup, digantikan); CI memindai semua ref.
 ab09f073479e09e21bf7e72dc33ff88104113004:backend/crates/cli/src/lib.rs:generic-api-key:498
+# False positive: curl --user value is only Compose env references, not a credential (POOLROUTER-CI-GREEN-20261230).
+39686bb29452ed40eb54e243052c53a326f32538:deploy/compose/compose.dev.yaml:curl-auth-user:100
