@@ -4,23 +4,23 @@ name: security
 
 on:
   pull_request:
-    branches: [main]
+    branches: [staging, main]
   push:
-    branches: [main]
+    branches: [staging, main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: security-${{ github.ref }}
-  # PR: run lama untuk PR yang sama dibatalkan; push ke main tidak pernah dibatalkan.
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
+  # PR: run lama untuk PR yang sama dibatalkan; push ke staging/main tidak pernah dibatalkan.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   sbom:
     # Hanya push ke main: SBOM adalah artifact rilis, tidak dipakai sebagai gate PR (ARC-212).
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     # Ambang: tidak ada. Job gagal hanya jika SBOM tidak bisa dibuat. SBOM dihasilkan per build (artifact 90 hari).
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -79,7 +79,7 @@ jobs:
 
   image-scan:
     # Berat (empat build image); hanya push ke main dan manual, bukan gate PR (ARC-212).
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     # Ambang: gagal pada CVE HIGH atau CRITICAL yang punya perbaikan (--ignore-unfixed --exit-code 1).
     # Mencakup empat image F0: backend, frontend, mock Dukcapil (ARC-76), dan PostgreSQL + pgBackRest (ARC-215).
     # Build dan push image-nya ada di workflow backend-image.yml dan app-images.yml.
