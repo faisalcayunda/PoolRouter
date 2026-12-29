@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.run_id }}"
+  group: "app-images-${{ github.sha }}"
   cancel-in-progress: false
 
 jobs:

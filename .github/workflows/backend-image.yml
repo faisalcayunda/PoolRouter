@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.run_id }}"
+  group: "backend-image-${{ github.sha }}"
   cancel-in-progress: false
 
 env:
